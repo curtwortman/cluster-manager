@@ -1,0 +1,258 @@
+---
+# Playbook: Update and Upgrade Ubuntu Servers
+#
+# Usage examples:
+#  - To run full workflow including reboot if needed:
+#      ansible-playbook update_upgrade.yaml --tags all
+#  - To run only update without upgrade:
+#      ansible-playbook update_upgrade.yaml --tags update
+#  - To run upgrade tasks (including update):
+#      ansible-playbook update_upgrade.yaml --tags upgrade
+#  - To run upgrade-hwe tasks (including update):
+#      ansible-playbook update_upgrade.yaml --tags upgrade_hwe -e upgrade_hwe=true
+#  - To run upgrade-hwe tasks with specified kernel:
+#      ansible-playbook update_upgrade.yaml --tags kernel -e "kernel_hold=true kernel_version=6.8.0-65-generic"
+#  - Toi unhold all held packages:
+#      ansible-playbook update_upgrade.yaml --tags unhold
+#
+# Tags:
+#  - update: Update apt cache only
+#  - upgrade: Perform regular upgrade (apt-get upgrade)
+#  - dist_upgrade: Perform dist-upgrade (apt-get dist-upgrade)
+#  - upgrade_hwe: Install Ubuntu HWE kernel
+#  - reboot: Explicitly reboot system if specified or if needed
+#  - all: Run all tasks sequentially (default)
+#
+- name: Update and Upgrade Ubuntu servers
+  hosts: all
+  become: yes
+  vars:
+    cache_valid_time: 3600
+    reboot_params:
+      timeout: 600
+      pre_reboot_delay: 5
+      post_reboot_delay: 60
+    services_to_restart:
+      - ssh
+      - systemd-resolved
+    upgrade_enable: true          # default enables apt-get upgrade
+    dist_upgrade_enable: false    # default disables apt-get dist-upgrade
+    upgrade_hwe: false            # default disables HWE kernel upgrade
+    kernel_hold: false            # hold specific kernel
+    kernel_version: "6.8.0-65-generic"
+  handlers:
+    - name: Update GRUB
+      command: update-grub
+      listen: Update GRUB
+
+    - name: Reboot system
+      ansible.builtin.reboot:
+        msg: "Reboot triggered by grub update"
+        connect_timeout: "{{ reboot_params.timeout }}"
+        reboot_timeout: "{{ reboot_params.timeout }}"
+        pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
+        post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
+        test_command: uptime
+      listen: Reboot system
+  tasks:
+    - name: Verify Ubuntu 22.04 or later
+      assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+          - ansible_distribution_version is version("22.04", ">=")
+        fail_msg: "Playbook requires Ubuntu 22.04 or later"
+      tags: always
+
+    - name: Show system info
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          Uptime: {{ ansible_uptime_seconds // 3600 }} hours
+      tags: always
+
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: "{{ cache_valid_time }}"
+      register: apt_cache_update
+      tags: update, all
+
+    - name: Display apt cache update result
+      debug:
+        msg: "APT cache updated successfully"
+      when: apt_cache_update.changed
+      tags: update, all
+
+    - name: Perform regular upgrade (apt-get upgrade)
+      apt:
+        upgrade: yes
+      register: regular_upgrade
+      when: upgrade_enable | bool
+      tags: upgrade, all
+
+    - name: Perform dist-upgrade (apt-get dist-upgrade)
+      apt:
+        upgrade: dist
+      register: dist_upgrade
+      when: dist_upgrade_enable | bool
+      tags: dist_upgrade, all
+
+    - name: Install Ubuntu HWE kernel
+      apt:
+        name: linux-generic-hwe-{{ ansible_distribution_version }}
+        state: latest
+        update_cache: yes
+      register: hwe_upgrade
+      when: upgrade_hwe | bool
+      tags: upgrade_hwe, all
+
+    - block:
+        - name: Check kernel package availability
+          command: apt-cache policy "linux-image-{{ kernel_version }}"
+          register: kernel_check
+          failed_when: >
+            ('Candidate: (none)' in kernel_check.stdout) or
+            ('Unable to locate package' in kernel_check.stderr) or
+            ("Couldn't find any package" in kernel_check.stderr)
+          changed_when: false
+
+        - name: Install specified kernel version
+          apt:
+            name:
+              - "linux-image-{{ kernel_version }}"
+              - "linux-headers-{{ kernel_version }}"
+              - "linux-modules-extra-{{ kernel_version }}"
+            state: present
+            update_cache: yes
+          when: kernel_check is defined and 'none' not in kernel_check.stdout
+          register: kernel_install
+
+        - name: Hold kernel packages when requested
+          ansible.builtin.dpkg_selections:
+            name: "{{ item }}"
+            selection: hold
+          loop:
+            - "linux-image-{{ kernel_version }}"
+            - "linux-headers-{{ kernel_version }}"
+            - "linux-modules-extra-{{ kernel_version }}"
+          when: kernel_hold | default(false) | bool
+
+        - name: Verify kernel installed
+          stat:
+            path: "/boot/vmlinuz-{{ kernel_version }}"
+          when: kernel_install is defined and kernel_install.changed
+      when: kernel_hold | default(false) | bool
+      tags: kernel
+
+    - name: Get list of held packages
+      ansible.builtin.command: apt-mark showhold
+      register: held_packages
+      changed_when: false
+      when: ('unhold' in ansible_run_tags)
+      tags: unhold
+
+    - name: Unhold all marked packages
+      ansible.builtin.shell: apt-mark unhold {{ item }}
+      args:
+        warn: false
+      loop: "{{ held_packages.stdout.split('\n') | select('truthy') | list }}"
+      when: held_packages.stdout is defined and (held_packages.stdout.split('\n') | select('length') | list | length > 0)
+      become: true
+      tags: unhold
+
+    - name: Set GRUB_DEFAULT to held kernel version
+      lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_DEFAULT='
+        line: 'GRUB_DEFAULT="Advanced options for Ubuntu>Ubuntu, with Linux {{ kernel_version }}"'
+        backrefs: yes
+      when: kernel_hold | bool and kernel_version is defined and kernel_version | length > 0
+      notify: Update GRUB
+      tags: kernel
+
+    - name: Update GRUB configuration
+      command: update-grub
+      when: kernel_hold | bool and kernel_version is defined and kernel_version | length > 0
+      register: grub_update
+      notify: Reboot system
+      tags: kernel
+
+    - name: Restart core services
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ services_to_restart }}"
+      ignore_errors: yes
+      tags: upgrade, dist_upgrade, upgrade_hwe, all
+
+    - name: List all installed Linux kernel images
+      shell: |
+        apt list --installed |
+        grep 'linux-image-[0-9]' |
+        awk '{print $1}' |
+        sort -V |
+        tail -1 |
+        sed 's/linux-image-//' |
+        sed 's/\/.*//'
+      register: installed_kernels
+      changed_when: false
+      tags: [always]
+
+    - name: Show current and available kernel versions
+      debug:
+        msg: |
+          Current running kernel: {{ ansible_kernel }}
+          Most recent kernel installed: {{ installed_kernels.stdout }}
+          If you upgraded the kernel above, you may want to reboot to use the latest version.
+      tags: [always]
+
+    - name: Prompt user to confirm reboot if reboot is likely required
+      pause:
+        prompt: "Reboot may be required. Type 'yes' to confirm allow reboot, or press Enter to skip (yes/No)"
+      register: reboot_confirm
+      when: >
+        (('reboot' in ansible_run_tags) or
+        (upgrade_hwe | bool and hwe_upgrade.changed) or
+        (regular_upgrade is defined and regular_upgrade.changed) or
+        (dist_upgrade is defined and dist_upgrade.changed))
+      run_once: true
+      delegate_to: localhost
+      tags:
+        - reboot
+
+    - name: Reboot system if required or explicitly tagged and user confirmed
+      ansible.builtin.reboot:
+        msg: "Reboot started by Ansible after upgrade"
+        connect_timeout: "{{ reboot_params.timeout }}"
+        reboot_timeout: "{{ reboot_params.timeout }}"
+        pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
+        post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
+        test_command: uptime
+      when: >
+        (('reboot' in ansible_run_tags) or
+        ((upgrade_hwe | bool and hwe_upgrade.changed) or
+        (regular_upgrade is defined and regular_upgrade.changed) or
+        (dist_upgrade is defined and dist_upgrade.changed)))
+        and (reboot_confirm.user_input | lower == 'yes')
+      register: reboot_result
+      tags:
+        - reboot
+
+    - name: Gather facts after reboot
+      setup:
+      when: reboot_result is defined and reboot_result.changed
+      register: post_reboot_facts
+      tags: reboot, all
+
+    - name: Display post-reboot info
+      debug:
+        msg: |
+          --- Update and Upgrade Complete ---
+          Host: {{ inventory_hostname }}
+          OS: {{ post_reboot_facts.ansible_facts.ansible_distribution }} {{ post_reboot_facts.ansible_facts.ansible_distribution_version }}
+          Kernel: {{ post_reboot_facts.ansible_facts.ansible_kernel }}
+          Uptime: {{ post_reboot_facts.ansible_facts.ansible_uptime_seconds // 3600 }} hours
+      when: reboot_result is defined and reboot_result.changed
+      tags: reboot, all

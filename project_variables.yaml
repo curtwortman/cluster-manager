@@ -1,0 +1,20 @@
+docker_images:
+  mi300x:
+    - lmsysorg/sglang:v0.5.2-rocm700-mi30x
+    - lmsysorg/sglang:v0.5.3rc0-rocm700-mi30x
+  mi350x:
+    - lmsysorg/sglang:v0.5.2-rocm700-mi35x
+    - lmsysorg/sglang:v0.5.3rc0-rocm700-mi35x
+    - rocm/sgl-dev:v0.5.2-rocm700-mi35x-20250915-rc
+
+hf_models:
+  - amd/Llama-3.1-8B-Instruct-FP8-KV
+  - amd/Llama-3.1-70B-Instruct-FP8-KV
+  - amd/grok-1-W4A8KV8
+  - Xenova/grok-1-tokenizer
+  - deepseek-ai/DeepSeek-R1
+
+agfhc:
+  ubuntu2204:
+    - /data/agfhc/agfhc-mi300x_1.23.7_ub2204.tar.bz2
+

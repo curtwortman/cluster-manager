@@ -1,0 +1,148 @@
+---
+# =====================================================================
+# File: benchmark_ib.yaml
+# Description:
+#   Automates InfiniBand (IB) benchmark (ib_write_bw) for CPU2CPU RDMA testing.
+#   Includes pre-checks for:
+#     - IP connectivity between AI-NIC devices
+#     - MTU set to 9000 on ethernet interfaces
+#     - AI-NIC Host Tools (ib_write_bw) installed verification
+#     - Priority Flow Control (PFC) configuration placeholder
+#   Runs duration-based IB bandwidth test with numa-node CPU binding.
+#   Fetches benchmark log files back to the Ansible controller.
+#
+# Usage:
+#   ansible-playbook -i <inventory> ib_benchmark_with_prechecks.yaml \
+#       -e "role=server|client eth_int=<eth_int> roce_int=<roce_int> server_mgmt=<ip>"
+#
+# Tags:
+#   - prechecks  : Run pre-check validations
+#   - benchmark  : Run ib_write_bw benchmark
+#   - fetch      : Fetch logs to controller
+# =====================================================================
+
+- name: InfiniBand Benchmark
+  hosts: all
+  become: yes
+  gather_facts: no
+
+  vars:
+    playname: "benchmark-ib"
+    common_build: "/opt"
+    common_bin: "/usr/local/bin"
+    local_results_dir: "./results"
+    remote_results_dir: "/data/results"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+    # Benchmark parameters
+    duration: 60
+    q_depth: 4
+    msg_size: 1M
+    port: 5001
+    gid_index: 1
+    tclass: 96
+
+    # Inputs - must be passed in extra vars
+    eth_int: ""
+    roce_int: ""
+    server_mgmt: ""
+    role: ""
+
+  pre_tasks:
+    - name: Ensure local results directory exists on controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: '0775'
+      tags: [always]
+
+    - name: Ensure remote results directory exists on host
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: '0777'
+      tags: [always]
+
+  tasks:
+
+    - name: Check connectivity to remote server mgmt IP (only on client)
+      ansible.builtin.ping:
+      delegate_to: "{{ server_mgmt }}"
+      when: role == "client" and server_mgmt != ""
+      register: connectivity_check
+      tags: prechecks
+
+    - name: Fail if connectivity check failed
+      fail:
+        msg: "Cannot reach server mgmt IP {{ server_mgmt }} from client."
+      when: connectivity_check is failed
+      tags: prechecks
+
+    - name: Check MTU is 9000 on ethernet interface
+      shell: ip link show {{ eth_int }} | grep mtu
+      register: mtu_output
+      changed_when: false
+      tags: prechecks
+
+    - name: Assert MTU is correct (9000) on {{ eth_int }}
+      assert:
+        that:
+          - "'mtu 9000' in mtu_output.stdout"
+        fail_msg: "MTU is NOT 9000 on interface {{ eth_int }}"
+      tags: prechecks
+
+    - name: Verify ib_write_bw binary exists in AI-NIC Host Tools
+      stat:
+        path: "/ainic_bundle-version/host_sw_pkg/ionic_driver/src/drivers-linux/perftest/ib_write_bw"
+      register: ib_bw_check
+      tags: prechecks
+
+    - name: Fail if ib_write_bw not found
+      fail:
+        msg: "ib_write_bw binary not found at expected path. Install AI-NIC Host Tools."
+      when: not ib_bw_check.stat.exists
+      tags: prechecks
+
+    - name: Check PFC configured - placeholder (customize check)
+      shell: ethtool -x {{ eth_int }} | grep -iq 'rx-flow-control on'
+      register: pfc_check
+      failed_when: pfc_check.rc != 0
+      changed_when: false
+      ignore_errors: yes
+      tags: prechecks
+
+    - name: Warn if PFC check failed
+      debug:
+        msg: "Warning: Priority Flow Control (PFC) may not be configured on {{ eth_int }}!"
+      when: pfc_check is failed
+      tags: prechecks
+
+    - name: Run IB server benchmark (duration-based)
+      shell: >
+        numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
+        ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
+        -q {{ q_depth }} --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -b -p {{ port }}
+        | tee {{ log }}
+      when: role == "server"
+      async: 0
+      poll: 0
+      tags: benchmark
+
+    - name: Run IB client benchmark (duration-based)
+      shell: >
+        numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
+        ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
+        -q {{ q_depth }} -b --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -p {{ port }} {{ server_mgmt }}
+        | tee {{ log }}
+      when: role == "client"
+      tags: benchmark
+
+    - name: Fetch benchmark log back to controller
+      fetch:
+        src: "{{ log }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
+        flat: yes
+      tags: fetch
+

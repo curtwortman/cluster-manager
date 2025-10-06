@@ -1,0 +1,401 @@
+---
+# Playbook: GPU System Health Check
+#
+# Description:
+#    Automates installation, build, and health testing of AMD ROCm-compatible GPUs.
+#
+# Usage Examples:
+# - Run all system and GPU tests, capturing output from each stage:
+#     ansible-playbook healthcheck_gpu.yaml
+# - Install ROCm, dev tools, openmpi, and all pre-reqs:
+#     ansible-playbook healthcheck_gpu.yaml --tags install
+# - Build and clone all test dependencies:
+#     ansible-playbook healthcheck_gpu.yaml --tags build
+# - Run a specific test, e.g. only BabelStream:
+#     ansible-playbook healthcheck_gpu.yaml --tags run_babelstream
+# - Dump logs and generate consolidated summary:
+#     ansible-playbook healthcheck_gpu.yaml --tags system_info
+#
+# Tag Reference:
+#
+#   install        Install ROCm stack, dev tools, MPI, and all prerequisites
+#   build          Clone, build, and assemble all test and validation binaries
+#   system_info    Gather detailed system and environment info
+#   <test>         Run a single test (e.g. babelstream, rvs, all_reduce, ...)
+#   system_info   Aggregate test output, summarize key metrics, and collect logs into one file
+#
+# Requirements:
+#   - Target node must have an AMD ROCm-compatible GPU
+#   - Privileged user (become: yes)
+#   - Debian-based system (Ubuntu recommended)
+#   - For best results, run with --tags as shown above
+#
+# All stages output their results to {{ log }}; a summary block is appended by the system_info phase.
+#
+
+- name: GPU System Health Check and Run
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set fixed datetime for log filename
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  vars:
+    playname: "healthcheck_gpu"
+    common_build: "/opt"
+    common_bin: "/usr/local/bin"
+    rocm_bin: "/opt/rocm/bin"
+    local_results_dir: "./results"
+    remote_results_dir: "/data/results"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    stats_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.stats"
+    dmesg_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.dmesg"
+    babel_conf: "/opt/rocm/share/rocm-validation-suite/conf/MI355X/babel.conf"
+
+  tasks:
+    # -----------------
+    # Install and Build Section
+    # -----------------
+    - name: Update system packages
+      apt:
+        update_cache: yes
+        upgrade: dist
+      become: yes
+      tags: [install]
+
+    - name: Install ROCm packages
+      apt:
+        name:
+          - rocm-dev
+          - rocm-validation-suite
+          - rocm-bandwidth-test
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Install development dependencies
+      apt:
+        name:
+          - git
+          - cmake
+          - build-essential
+          - ccache
+          - numactl
+          - libnuma-dev
+          - libibverbs-dev
+          - vim
+          - g++
+          - gcc
+          - g++-multilib
+          - libstdc++-12-dev
+          - libc++-dev
+          - libc++abi-dev
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Install OpenMPI and dependencies
+      apt:
+        name:
+          - openmpi-bin
+          - libopenmpi-dev
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Clone and build ROCm Validation Suite (RVS)
+      git:
+        repo: "https://github.com/ROCm/ROCmValidationSuite.git"
+        dest: "{{ common_build }}/ROCmValidationSuite"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Install RCCL package
+      apt:
+        name: rccl
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Clone RCCL-tests repo
+      git:
+        repo: "https://github.com/ROCm/rccl-tests.git"
+        dest: "{{ common_build }}/rccl-tests"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Build RCCL-tests
+      shell: ./install.sh
+      args:
+        chdir: "{{ common_build }}/rccl-tests"
+      become: yes
+      tags: [build]
+
+    - name: Copy rccl-tests build binaries to common bin
+      copy:
+        src: "{{ common_build}}/rccl-tests/build/"
+        dest: "{{ common_bin }}/"
+        remote_src: yes
+        mode: '0755'
+      become: yes
+      tags: [build]
+
+    - name: Clone TransferBench
+      git:
+        repo: "https://github.com/ROCm/TransferBench.git"
+        dest: "{{ common_build }}/TransferBench"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Build TransferBench using hipcc
+      shell: |
+        mkdir -p build
+        cd build
+        CXX=/opt/rocm/bin/hipcc cmake ..
+        make
+        make install
+      args:
+        chdir: "{{ common_build }}/TransferBench"
+      become: yes
+      tags: [build]
+
+    # -----------------
+    # Run Operations (each test output appended to log immediately after run)
+    # -----------------
+    - name: Run system info and environment check
+      shell: |
+        {
+          set -x
+          echo "======= CPU Detailed Information ======="
+          lscpu
+          uname -a
+          env
+          gcc --version
+          ldd --version
+          x86_64-linux-gnu-ld -v
+          python3 --version
+          pip list
+          pip check
+          cat /etc/lsb-release
+          cat /proc/cmdline
+          cat /proc/sys/kernel/numa_balancing
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+          cat /sys/kernel/mm/transparent_hugepage/defrag
+          cat /sys/devices/system/cpu/smt/control
+          cat /sys/devices/system/cpu/cpufreq/boost
+          sudo cpupower idle-info
+          sudo cpupower frequency-info
+          ulimit -a
+          sudo dmidecode
+          sudo lspci -vvv
+          echo "======= GPU Detailed Information ======="
+          rocm_agent_enumerator
+          apt show rocm -a
+          apt show amdgpu -a
+          apt show rocm-libs -a
+          apt list rocm*
+          apt list amdgpu*
+          ldd /opt/rocm/lib/librccl.so
+          amd-smi version
+          amd-smi static
+          amd-smi xgmi
+          sudo lspci -vvv -d 1002:
+          cat /opt/rocm/.info/version
+          hipconfig
+          rocminfo
+          rocm-smi
+          rocm-smi --showtopo
+          set +x
+        } 2>&1 # Redirect stderr to capture the command inline
+      register: system_info_out
+      tags: system_info
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      tags: system_info
+
+    - name: Copy system info (detailed) to log
+      copy:
+        content: |
+          ======= SYSTEM INFO OUTPUT =======
+          {{ system_info_json | to_nice_json }}
+          {{ system_info_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: system_info_out is defined
+      tags: system_info
+
+    - name: Start continuous GPU monitoring and save PID
+      async: 3600
+      poll: 0
+      shell: >
+        amd-smi monitor -putm --watch 1 --file "{{ stats_log }}" &
+        echo $! > /tmp/amd_smi_monitor.pid
+      tags: gpu_monitor
+
+    - name: Run all_reduce_perf test
+      shell: "{{ common_bin }}/all_reduce_perf -b 8 -e 8G -f 2 -g 8"
+      register: all_reduce_perf_out
+      tags: all_reduce
+
+    - name: Append all_reduce_perf to run log
+      shell: |
+        echo "======= all_reduce_perf =======" >> "{{ log }}"
+        echo "{{ all_reduce_perf_out.stdout }}" >> "{{ log }}"
+      when: all_reduce_perf_out is defined
+      tags: all_reduce
+
+    - name: Run gather_perf test
+      shell: "{{ common_bin }}/gather_perf -b 8M -e 256M -g 8 -n 250 -i 8388608"
+      register: gather_perf_out
+      tags: gather
+
+    - name: Append gather_perf to run log
+      shell: |
+        echo "======= gather_perf =======" >> "{{ log }}"
+        echo "{{ gather_perf_out.stdout }}" >> "{{ log }}"
+      when: gather_perf_out is defined
+      tags: gather
+
+    - name: Run TransferBench peer-to-peer test
+      shell: "{{ common_bin }}/TransferBench p2p"
+      register: transferbench_p2p_out
+      tags: transferbench_p2p
+
+    - name: Append TransferBench p2p to run log
+      shell: |
+        echo "======= TransferBench P2P =======" >> "{{ log }}"
+        echo "{{ transferbench_p2p_out.stdout }}" >> "{{ log }}"
+      when: transferbench_p2p_out is defined
+      tags: transferbench_p2p
+
+    - name: Run TransferBench all-to-all GPU test
+      shell: "{{ common_bin }}/TransferBench a2a"
+      register: transferbench_a2a_out
+      tags: transferbench_a2a
+
+    - name: Append TransferBench a2a to run log
+      shell: |
+        echo "======= TransferBench A2A =======" >> "{{ log }}"
+        echo "{{ transferbench_a2a_out.stdout }}" >> "{{ log }}"
+      when: transferbench_a2a_out is defined
+      tags: transferbench_a2a
+
+    - name: Run ROCm Validation Suite (RVS)
+      shell: "{{ rocm_bin }}/rvs -i all -p -l /tmp/rvs_debug.log"
+      register: rvs_out
+      tags: rvs
+
+    - name: Append RVS Suite to run log
+      shell: |
+        echo "======= RVS Suite =======" >> "{{ log }}"
+        cat /tmp/rvs_debug.log >> "{{ log }}"
+      when: rvs_out is defined
+      tags: rvs
+
+    - name: Run RVS with BabelStream test
+      shell: "{{ rocm_bin }}/rvs -i all -p -c {{ babel_conf }} -l /tmp/rvs_babel_debug.log"
+      register: babelstream_out
+      tags: babelstream
+
+    - name: Append BabelStream to run log
+      shell: |
+        echo "======= BabelStream =======" >> "{{ log }}"
+        cat /tmp/rvs_babel_debug.log >> "{{ log }}"
+      when: babelstream_out is defined
+      tags: babelstream
+
+    - name: Stop continuous GPU monitoring
+      shell: |
+        if [ -f /tmp/amd_smi_monitor.pid ]; then
+          PID=$(cat /tmp/amd_smi_monitor.pid)
+          if ps -p $PID > /dev/null 2>&1; then
+            kill $PID
+            echo "INFO: Stopped continuous GPU monitoring (PID $PID)"
+          else
+            echo "INFO: No running amd-smi monitor process with PID $PID"
+          fi
+          rm -f /tmp/amd_smi_monitor.pid
+        else
+          echo "INFO: No PID file for amd-smi monitor found."
+        fi
+      tags: gpu_monitor
+
+    # -----------------
+    # Collect Logs and Generate Summary Section
+    # -----------------
+    - name: Collect dmesg logs
+      shell: dmesg > "{{ dmesg_log }}"
+      tags: [system_info]
+
+    - name: Generate results summary to log file
+      shell: |
+        {
+          echo "===================== GPU HEALTH CHECK SUMMARY ====================="
+          echo "System Information:"
+          echo "  - OS: $(lsb_release -a | tr '\n' ' ')"
+          echo "  - Kernel: $(uname -r)"
+          echo "  - Boot: $(cat /proc/cmdline)"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
+          echo "# -----------------------"
+          echo "GPU Information:"
+          echo "  - GPU Model: $(lspci -d 1002: | grep 'Processing accelerators' | head -1 | cut -d: -f3)"
+          echo "  - ROCm Version: $(amd-smi version)"
+          amd-smi static -abV --csv | column -t -s,
+          echo "# -----------------------"
+          echo "GPU Monitor Statistics:"
+          metrics=(POWER PWR_CAP GPU_T MEM_T GFX_CLK GFX% MEM% MEM_CLOCK)
+          cols=(4 5 6 7 8 9 10 11)
+          cleaned=$(mktemp)
+          tail -n +2 {{ stats_log }} | sed 's/[^0-9. ]//g' > "$cleaned"
+          for i in {0..7}; do
+            metric=${metrics[i]}
+            col=${cols[i]}
+            max=$(awk -v c=$col '{print $c}' "$cleaned" | sort -n | tail -1)
+            echo "  - Peak $metric: $max"
+          done
+          rm -f "$cleaned"
+          echo "# -----------------------"
+          echo "Errors:"
+          grep -i error {{ log }} | sort | uniq
+          grep -i fail {{ log }} | sort | uniq
+          dmesg | grep -i error | sort | uniq
+          echo "============================== End of Summary ======================="
+        } >> "{{ log }}"
+      args:
+        executable: /bin/bash
+      tags: system_info
+
+    - name: Fetch remote log file to local results directory
+      fetch:
+        src: "{{ remote_results_dir }}/{{ log | basename }}"
+        dest: "{{ local_results_dir }}/{{ log | basename }}"
+        flat: yes
+      tags: system_info

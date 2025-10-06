@@ -1,0 +1,340 @@
+---
+# Playbook: AMD Instinct Platform BKC Update via Redfish
+#
+# Description:
+#   This Ansible playbook automates the update of the AMD Instinct platform
+#   BKC firmware using Redfish APIs. It covers:
+#   - Authentication to BMC Redfish interface
+#   - Validation of power supply status
+#   - Upload and installation of the BKC PLDM firmware file
+#   - System power cycling with configurable wait times
+#   - Clearing BMC/UBB logs optionally
+#   - Verification of BKC update completion
+#
+# Usage:
+#   Run the full update workflow (will prompt for required variables):
+#     ansible-playbook bkc_update_playbook.yml
+#
+#   Run only specific tasks via tags:
+#     Clear logs only:
+#       ansible-playbook bkc_update_playbook.yml --tags clear_logs
+#
+#     Perform BKC firmware upload and update steps only:
+#       ansible-playbook bkc_update_playbook.yml --tags bkc_update
+#
+#     Perform only system power cycle steps:
+#       ansible-playbook bkc_update_playbook.yml --tags power_cycle,final_power_cycle
+#
+# Tags:
+#   clear_logs       - Tasks to clear all UBB logs
+#   bkc_update       - Tasks that upload and verify BKC PLDM firmware update
+#   power_cycle      - Initial system power off/on cycle tasks
+#   final_power_cycle- Final power cycle tasks to generate new logs
+#   firmware_version - Check and display BMC firmware version
+#   power_check      - Validate power supply health status
+#
+# Requirements:
+#   - Python 3 and requests library on control node for custom scripts (if used)
+#   - Valid BMC IP address and credentials with appropriate Redfish access
+#   - PLDM firmware file accessible to the control node
+#
+# Notes:
+#   - Wait times for power off and programming are configurable via prompts
+#   - OEM-specific Redfish API paths are parameterized for flexibility
+
+- name: Update AMD Instinct platform BKC via Redfish
+  hosts: all
+  connection: local
+  gather_facts: no
+
+  vars:
+    redfish_base_url: "https://{{ bmc_ip }}:443"
+    retry_delay: 5
+    retry_attempts: 5
+    redfish_update_target: "/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+    redfish_oem_path: "redfish/v1/Oem/Supermicro/MI300X"
+    power_off_dwell: 300
+    programming_wait: 900
+    bkc_target_version: "01.25.01.03"
+    bkc_pldm_file: /data/system/AMD_MI350_355H_01.25.13.09.76.pldm
+
+  tasks:
+
+    ### -----------------------------------------------------------
+    ### PRE-CHECKS
+    ### -----------------------------------------------------------
+
+    - name: Check if PLDM firmware file exists on controller
+      stat:
+        path: "{{ bkc_pldm_file }}"
+      register: pldm_file_stat
+      failed_when: not pldm_file_stat.stat.exists
+      tags: always
+
+    - name: Authenticate to BMC Redfish Manager
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: auth_response
+      retries: "{{ retry_attempts }}"
+      delay: "{{ retry_delay }}"
+      until: auth_response.status == 200
+      failed_when: auth_response.status != 200
+      tags: always
+
+    ### -----------------------------------------------------------
+    ### SYSTEM VALIDATION
+    ### -----------------------------------------------------------
+
+    - name: Get BMC Firmware Version
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/BMC"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bmc_version_response
+      tags: firmware_version
+
+    - name: Display BMC Version
+      debug:
+        msg: "BMC Version: {{ bmc_version_response.json.Version | default('unknown') }}"
+      tags: firmware_version
+
+    - name: Check Power Supplies status
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Chassis/1/Power"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: power_response
+      tags: power_check
+
+    - name: Fail if more than half of power supplies are failing
+      fail:
+        msg: "More than half of the power supplies are failing or missing."
+      when: >
+        (power_response.json.PowerSupplies | selectattr('Status.Health', '!=', 'OK') | list | length) >
+        (power_response.json.PowerSupplies | length / 2)
+      tags: power_check
+
+    ### -----------------------------------------------------------
+    ### BKC UPDATE
+    ### -----------------------------------------------------------
+
+    - name: Get current BKC version
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bkc_version_response
+      tags: bkc_version
+
+    - name: Show current BKC version
+      debug:
+        msg: "Current BKC version: {{ bkc_version_response.json.Oem.AMD.VersionID.ComponentDetails | default('unknown') }}"
+      tags: bkc_version
+
+    - name: Load BKC PLDM firmware content on controller
+      set_fact:
+        pldm_file_content: "{{ lookup('file', bkc_pldm_file, wantbytes=True) }}"
+      delegate_to: localhost
+
+    - name: Upload PLDM firmware for BKC update
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/upload"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers:
+          Content-Type: multipart/form-data
+        body_format: form-multipart
+        body:
+          UpdateFile:
+            content: "{{ pldm_file_content }}"
+            filename: "{{ bkc_pldm_file | basename }}"
+            type: application/octet-stream
+          UpdateParameters: '{"Targets":["{{ redfish_update_target }}"],"@Redfish.OperationApplyTime":"OnReset"}'
+        status_code:
+          - 200
+          - 202
+      register: upload_response
+      retries: 5
+      delay: 120
+      until: "'status' in upload_response and upload_response.status in [200, 202]"
+      tags: bkc_update
+
+    - name: Upload PLDM firmware for BKC update
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/upload"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers:
+          Content-Type: multipart/form-data
+        body_format: form-multipart
+        body:
+          UpdateFile:
+            src: "{{ bkc_pldm_file }}"
+            filename: "{{ bkc_pldm_file | basename }}"
+            type: application/octet-stream
+          UpdateParameters: '{"Targets":["{{ redfish_update_target }}"],"@Redfish.OperationApplyTime":"OnReset"}'
+        status_code:
+          - 200
+          - 202
+      register: upload_response
+      retries: 5
+      delay: 120
+      until: "'status' in upload_response and upload_response.status in [200, 202]"
+      tags: bkc_update
+
+    - name: Wait for firmware update job to complete
+      uri:
+        url: "{{ redfish_base_url }}{{ upload_response.json.task.uri }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: job_status
+      retries: 60
+      delay: 15
+      until: job_status.json.TaskState in ['Completed', 'Exception', 'Killed'] or job_status.status != 200
+      tags: bkc_update
+
+    - name: Fail if firmware update job did not succeed
+      fail:
+        msg: "Firmware update job failed with state: {{ job_status.json.TaskState }}"
+      when: job_status.json.TaskState != 'Completed'
+      tags: bkc_update
+    ### -----------------------------------------------------------
+    ### POWER CYCLE PHASE I
+    ### -----------------------------------------------------------
+
+    - name: Power cycle system - Force Off
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"Action":"Reset","ResetType":"ForceOff"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202]
+      tags: power_cycle
+
+    - name: Wait dwell time after power off
+      pause:
+        seconds: "{{ power_off_dwell | int }}"
+      tags: power_cycle
+
+    - name: Power cycle system - Power On
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"Action":"Reset","ResetType":"On"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202]
+      tags: power_cycle
+
+    - name: Wait for programming time
+      pause:
+        seconds: "{{ programming_wait | int }}"
+      tags: power_cycle
+
+    - name: Confirm BKC was updated (with retries)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bkc_final_version_check
+      retries: 40
+      delay: 20
+      until: bkc_final_version_check.json.Oem.AMD.VersionID.ComponentDetails == bkc_target_version
+      failed_when: bkc_final_version_check.json.Oem.AMD.VersionID.ComponentDetails != bkc_target_version
+      tags: bkc_update
+
+    ### -----------------------------------------------------------
+    ### LOG CLEARING
+    ### -----------------------------------------------------------
+
+    - name: Clear UBB logs
+      uri:
+        url: "{{ redfish_base_url }}/{{ redfish_oem_path }}/Systems/UBB/LogServices/{{ item }}/Actions/LogService.ClearLog"
+        method: POST
+        body: "{}"
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202, 204]
+      loop:
+        - Dump
+        - EventLog
+        - DiagLogs
+      tags: clear_logs
+
+    ### -----------------------------------------------------------
+    ### FINAL POWER CYCLE
+    ### -----------------------------------------------------------
+
+    - name: Final power cycle - Force Off
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"Action":"Reset","ResetType":"ForceOff"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202]
+      tags: final_power_cycle
+
+    - name: Wait dwell time (final)
+      pause:
+        seconds: "{{ power_off_dwell | int }}"
+      tags: final_power_cycle
+
+    - name: Final power cycle - Power On
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"Action":"Reset","ResetType":"On"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202]
+      tags: final_power_cycle
+
+    - name: Wait programming time (final)
+      pause:
+        seconds: "{{ programming_wait | int }}"
+      tags: final_power_cycle
+
+    - name: Log completion
+      debug:
+        msg: "BKC update completed successfully."
+      tags: always
+
+

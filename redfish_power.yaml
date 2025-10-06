@@ -1,0 +1,145 @@
+---
+# Playbook: Server Power Management using Redfish APIs
+#
+# Description:
+#   This playbook manages server power state via Redfish.
+#   It supports querying power status and executing power actions
+#   including power off, graceful shutdown, restart, and power on.
+#
+# Variables Required:
+#   - bmc_ip: IP address of the BMC
+#   - bmc_user: BMC username
+#   - bmc_passwd: BMC password
+#
+# Usage Examples:
+#   - Show current power status (default task):
+#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags status
+#   - Power off servers immediately:
+#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags off
+#   - Graceful shutdown:
+#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags shutdown
+#   - Force restart:
+#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags restart
+#   - Power on servers:
+#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags on
+#
+# Tags:
+#   - validation: Validate required BMC variables
+#   - status: Query and display current power state
+#   - off: Immediate power off action
+#   - shutdown: Graceful shutdown action
+#   - restart: Force restart action
+#   - on: Power on action
+
+- name: Server Power Management using Redfish
+  hosts: all
+  gather_facts: false
+  collections:
+    - community.general
+
+  vars:
+    power_action_map:
+      off: ForceOff
+      shutdown: GracefulShutdown
+      restart: ForceRestart
+      on: On
+    system_id: "1"
+    timeout: 30
+    max_wait: 300
+
+  tasks:
+    - name: Validate BMC credentials
+      assert:
+        that:
+          - bmc_ip is defined
+          - bmc_user is defined
+          - bmc_passwd is defined
+        fail_msg: "Required variables bmc_ip, bmc_user, and bmc_passwd must be defined"
+      tags: validation
+
+    - name: Get current power state
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: "{{ timeout }}"
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: current_state
+      tags: status, off, shutdown, restart, on
+
+    - name: Display current power state
+      debug:
+        msg: "{{ inventory_hostname }}: {{ current_state.json.PowerState | default('Unknown') }}"
+      tags: status
+
+    - name: Set power_action based on tag
+      set_fact:
+        power_action: "{{ power_action_map[item] }}"
+      when: item in power_action_map
+      with_items:
+        - off
+        - shutdown
+        - restart
+        - on
+      tags:
+        - off
+        - shutdown
+        - restart
+        - on
+
+    - name: Execute power action
+      redfish_command:
+        baseuri: "https://{{ bmc_ip }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        validate_certs: false
+        category: Systems
+        command: Reset
+        id: "{{ system_id }}"
+        body:
+          ResetType: "{{ power_action }}"
+      register: power_result
+      when: power_action is defined
+      tags:
+        - off
+        - shutdown
+        - restart
+        - on
+
+    - name: Wait for power state change
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: "{{ timeout }}"
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: final_state
+      retries: "{{ (max_wait / 10) | int }}"
+      delay: 10
+      until: >
+        final_state.json.PowerState is defined and
+        (final_state.json.PowerState == 'Off' or final_state.json.PowerState == 'On')
+      when: power_action is defined
+      tags:
+        - off
+        - shutdown
+        - restart
+        - on
+
+    - name: Display final power state
+      debug:
+        msg: "{{ inventory_hostname }}: {{ final_state.json.PowerState | default('Unknown') }}"
+      tags: status
+

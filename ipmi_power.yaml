@@ -1,0 +1,25 @@
+---
+- name: Power Control via IPMITOOL
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Power on remote server via IPMI
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
+      register: power_on_result
+      ignore_errors: true
+
+    - debug:
+        var: power_on_result.stdout_lines
+
+    - name: Power off remote server via IPMI
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
+      register: power_off_result
+      ignore_errors: true
+
+    - debug:
+        var: power_off_result.stdout_lines
+

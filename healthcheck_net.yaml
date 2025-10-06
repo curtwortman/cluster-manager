@@ -1,0 +1,430 @@
+---
+# Playbook: Network Health Check (healthcheck_net.yaml)
+#
+# Description:
+#   Automates network health checks for GPU clusters, including RDMA device info,
+#   Perftest, TransferBench, OpenMPI, OSU Microbenchmark, and RCCL-tests evaluation.
+#
+# Usage Examples:
+#   - Install all prerequisites:
+#       ansible-playbook healthcheck_net.yaml --tags install
+#   - Build all benchmarks/clones:
+#       ansible-playbook healthcheck_net.yaml --tags build
+#   - Run specific benchmark, e.g., OSU Microbenchmark only:
+#       ansible-playbook healthcheck_net.yaml --tags run_osu
+#   - Collect logs and generate detailed summary:
+#       ansible-playbook healthcheck_net.yaml --tags system_info
+#
+# Tag Reference:
+#   install        Install all required packages and tools
+#   build          Clone or build all benchmarks and dependencies
+#   system_info    Gather detailed system and environment info
+#   <test>         Run individual test (rdma, perftest, transferbench, osu, rccl)
+#
+# Requirements:
+#   - AMD ROCm-compatible GPU nodes
+#   - Privileged user (become: yes)
+#   - Ubuntu or other Debian-based system
+#
+
+- name: Network Health Check Setup and Run
+  hosts: all
+  become: no
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set fixed datetime for log filename
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  vars:
+    playname: "healthcheck_net"
+    common_build: "/opt"
+    common_bin: "/usr/local/bin"
+    local_results_dir: "./results"
+    remote_results_dir: "/data/results"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  tasks:
+    # -----------------
+    # Install and Build Section
+    # -----------------
+    - name: Update system packages
+      apt:
+        update_cache: yes
+        upgrade: dist
+      become: yes
+      tags: [install]
+
+    - name: Install RDMA, build-essential, ROCm, MPI
+      apt:
+        name:
+          - build-essential
+          - git
+          - cmake
+          - autoconf
+          - automake
+          - libtool
+          - openmpi-bin
+          - libopenmpi-dev
+          - wget
+          - ibverbs-utils
+          - librdmacm1
+          - librdmacm-dev
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Install required RDMA and build dependencies for Perftest
+      apt:
+        name:
+          - libibumad3
+          - libibumad-dev
+          - libibverbs-dev
+          - librdmacm-dev
+          - libpci-dev
+          - libmlx5-1
+          - autoconf
+          - automake
+          - libtool
+          - pkg-config
+          - build-essential
+          - git
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Install networking packages
+      apt:
+        name:
+          - dpkg-dev
+          - device-tree-compiler
+          - dwarves
+          - net-tools
+          - sshpass
+          - expect
+          - gcc-12
+          - make-guile
+          - pssh
+          - policycoreutils
+          - pkg-config
+          - libnl-3-dev
+          - libnl-route-3-dev
+          - libtool
+          - libpci-dev
+        state: present
+      become: yes
+      tags: [install]
+
+    - name: Clone and build Perftest
+      git:
+        repo: "https://github.com/linux-rdma/perftest.git"
+        dest: "{{ common_build }}/perftest"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Build Perftest with ROCm support
+      shell: |
+        ./autogen.sh
+        ./configure --prefix="${PWD}/install" --enable-rocm --with-rocm=/opt/rocm
+        make -j$(nproc)
+        make install
+      args:
+        chdir: "{{ common_build }}/perftest"
+      become: yes
+      tags: [build]
+
+    - name: Clone and build TransferBench
+      git:
+        repo: "https://github.com/ROCm/TransferBench.git"
+        dest: "{{ common_build }}/TransferBench"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Build TransferBench using hipcc
+      shell: |
+        mkdir -p build
+        cd build
+        CXX=/opt/rocm/bin/hipcc cmake ..
+        make
+        make install
+      args:
+        chdir: "{{ common_build }}/TransferBench"
+      become: yes
+      tags: [build]
+
+    - name: Download OSU Micro-Benchmarks
+      shell: |
+        mkdir -p build
+        cd build
+        export OSU_VERSION=7.5.1
+        wget -nc --no-check-certificate http://mvapich.cse.ohio-state.edu/download/mvapich/osu-micro-benchmarks-${OSU_VERSION}.tar.gz
+        tar xf osu-micro-benchmarks-${OSU_VERSION}.tar.gz
+        cp -rf osu-micro-benchmarks-${OSU_VERSION} "{{ common_build }}/osu-micro-benchmarks"
+      become: yes
+      tags: [build]
+
+    - name: Build OSU Micro-Benchmarks
+      shell: |
+        ./autogen.sh || true
+        ./configure CC=mpicc CXX=mpicxx --enable-rocm --with-rocm=/opt/rocm
+        make -j$(nproc)
+      args:
+        chdir: "{{ common_build }}/osu-micro-benchmarks"
+      become: yes
+      tags: [build]
+
+    - name: Clone RCCL-tests
+      git:
+        repo: "https://github.com/ROCm/rccl-tests.git"
+        dest: "{{ common_build }}/rccl-tests"
+        update: yes
+      become: yes
+      tags: [build]
+
+    - name: Build RCCL-tests
+      shell: ./install.sh
+      args:
+        chdir: "{{ common_build }}/rccl-tests"
+      become: yes
+      tags: [build]
+
+    - name: Copy rccl-tests build binaries to common bin
+      copy:
+        src: "{{ common_build }}/rccl-tests/build/"
+        dest: "{{ common_bin }}/"
+        remote_src: yes
+        mode: '0755'
+      become: yes
+      tags: [build]
+
+    # -----------------
+    # Run Tests and Logging Section (Test result appended after each run)
+    # -----------------
+    - name: Run system info and environment check
+      shell: |
+        {
+          set -x
+          echo "======= CPU Detailed Information ======="
+          lscpu
+          uname -a
+          env
+          gcc --version
+          ldd --version
+          x86_64-linux-gnu-ld -v
+          python3 --version
+          pip list
+          pip check
+          cat /etc/lsb-release
+          cat /proc/cmdline
+          cat /proc/sys/kernel/numa_balancing
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+          cat /sys/kernel/mm/transparent_hugepage/defrag
+          cat /sys/devices/system/cpu/smt/control
+          cat /sys/devices/system/cpu/cpufreq/boost
+          sudo cpupower idle-info
+          sudo cpupower frequency-info
+          ulimit -a
+          sudo dmidecode
+          sudo lspci -vvv
+          echo "======= GPU Detailed Information ======="
+          rocm_agent_enumerator
+          apt show rocm -a
+          apt show amdgpu -a
+          apt show rocm-libs -a
+          apt list rocm*
+          apt list amdgpu*
+          ldd /opt/rocm/lib/librccl.so
+          amd-smi version
+          amd-smi static
+          amd-smi xgmi
+          sudo lspci -vvv -d 1002:
+          cat /opt/rocm/.info/version
+          hipconfig
+          rocminfo
+          rocm-smi
+          rocm-smi --showtopo
+          set +x
+        } 2>&1 # Redirect stderr to capture the command inline
+      register: system_info_out
+      tags: system_info
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      tags: system_info
+
+    - name: Copy system info (detailed) to log
+      copy:
+        content: |
+          ======= SYSTEM INFO OUTPUT =======
+          {{ system_info_json | to_nice_json }}
+          {{ system_info_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: system_info_out is defined
+      tags: system_info
+
+    - name: RDMA device info (ibv_devinfo)
+      shell: ibv_devinfo
+      register: ibv_devinfo_out
+      tags: rdma
+      ignore_errors: yes
+
+    - name: Append RDMA info to log
+      copy:
+        content: |
+          ======= RDMA DEVICE INFO =======
+          {{ ibv_devinfo_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: ibv_devinfo_out is defined
+      tags: rdma
+
+    - name: List Ethernet Controller devices (lspci)
+      shell: "lspci | egrep 'Ethernet controller'"
+      register: lspci_out
+      tags: rdma
+
+    - name: Append lspci output to log
+      copy:
+        content: |
+          ======= LSPCI OUTPUT =======
+          {{ lspci_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: lspci_out is defined
+      tags: rdma
+
+    - name: Run TransferBench GPU P2P
+      shell: "NUM_WARMUPS=10 {{ common_build }}/TransferBench/build/TransferBench p2p"
+      register: transferbench_p2p_out
+      tags: transferbench_p2p
+
+    - name: Append TransferBench P2P to log
+      copy:
+        content: |
+          ======= TRANSFERBENCH P2P =======
+          {{ transferbench_p2p_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: transferbench_p2p_out is defined
+      tags: transferbench_p2p
+
+    - name: Run OSU Microbenchmark (osu_bw host-host)
+      shell: "mpirun -n 2 {{ common_build }}/osu-micro-benchmarks/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
+      register: osu_bw_host_out
+      tags: osu
+
+    - name: Append OSU Microbenchmark host-host to log
+      copy:
+        content: |
+          ======= OSU MICROBENCHMARK HOST-HOST =======
+          {{ osu_bw_host_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: osu_bw_host_out is defined
+      tags: osu
+
+    - name: Run RCCL-tests allreduce single node
+      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 1G -f 2 -g 2 -w 50"
+      register: rccl_allreduce_out
+      tags: rccl
+
+    - name: Append RCCL allreduce to log
+      copy:
+        content: |
+          ======= RCCL ALLREDUCE =======
+          {{ rccl_allreduce_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: rccl_allreduce_out is defined
+      tags: rccl
+
+    - name: Run Perftest (host-to-host) with timeout
+      shell: "{{ common_build }}/perftest/ib_write_bw"
+      register: perftest_host_out
+      async: 300   # maximum runtime in seconds
+      poll: 300    # wait for task to complete within timeout
+      ignore_errors: yes
+      tags: perftest
+
+    - name: Append Perftest host-to-host to log
+      copy:
+        content: |
+          ======= PERFTETST HOST-HOST =======
+          {{ perftest_host_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: perftest_host_out is defined
+      tags: perftest
+
+    # -----------------
+    # Collect Logs and Generate Summary Section
+    # -----------------
+    - name: Generate network test summary
+      shell: |
+        {
+          echo "===================== NETWORK HEALTH CHECK SUMMARY ====================="
+          echo "System Information:"
+          echo "  - OS: $(lsb_release -a | tr '\n' ' ')"
+          echo "  - Kernel: $(uname -r)"
+          echo "  - Boot: $(cat /proc/cmdline)"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
+          echo "# -----------------------"
+          echo "Networking Information:"
+          echo "  - Detected NICs Summary (lspci):"
+          lspci | egrep 'Ethernet controller'
+          echo "  - RDMA Devices Summary (ibv_devinfo):"
+          ibv_devinfo | grep hca_id
+          echo "# -----------------------"
+          echo "Errors:"
+          grep -i error {{ log }} | sort | uniq
+          grep -i fail {{ log }} | sort | uniq
+          dmesg | grep -i error | tail -20
+          echo "============================== End of Summary ======================="
+        } >> "{{ log }}"
+      args:
+        executable: /bin/bash
+      tags: system_info
+
+    - name: Fetch remote log file to local results directory
+      fetch:
+        src: "{{ remote_results_dir }}/{{ log | basename }}"
+        dest: "{{ local_results_dir }}/{{ log | basename }}"
+        flat: yes
+      tags: system_info

@@ -1,0 +1,76 @@
+---
+# Playbook: User Access Setup with SSH Key and Group Configuration
+#
+# Description:
+#   This playbook automates the creation of a new user (or configuring an existing user),
+#   sets a secure default password, configures SSH key-based access from a centralized key file,
+#   adds the user to important system groups (docker, render, video, libvirt),
+#   and updates the SSH daemon configuration to allow login for the user.
+#
+# Usage:
+#   Run with the variable 'user' set to the desired username:
+#     ansible-playbook user_access.yml -e user=username
+#
+# Tags:
+#   - user_access: Tasks to create and configure the user account
+#   - ssh_key: Tasks managing the user's authorized SSH keys
+#   - groups: Tasks adding user to required groups
+#   - visudo: Tasks updating sudoers for passwordless sudo
+
+- name: Ensure user access and group membership
+  hosts: all
+  become: yes
+  vars:
+    user: "{{ ansible_env.USER }}"
+    additional_groups:
+      - docker
+      - render
+      - video
+  tasks:
+    - name: Gather current groups of user "{{ user }}"
+      ansible.builtin.command: id -nG "{{ user }}"
+      register: user_groups
+      changed_when: false
+      ignore_errors: true
+      tags: user
+
+    - name: Create user "{{ user }}" if not present
+      ansible.builtin.user:
+        name: "{{ user }}"
+        state: present
+        password: "{{ 'your_secure_password_here' | password_hash('sha512') }}"
+        groups: "{{ (user_groups.stdout.split() if user_groups.stdout is defined else []) | unique | join(',') }}"
+        append: yes
+      when: user_groups.failed or user_groups.stdout == ''
+      tags: user
+
+    - name: Create additional groups if they don't exist
+      ansible.builtin.group:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ additional_groups }}"
+      tags: groups
+
+    - name: Add user "{{ user }}" to additional groups
+      ansible.builtin.user:
+        name: "{{ user }}"
+        groups: "{{ ((user_groups.stdout.split() if user_groups.stdout is defined else []) + additional_groups) | unique | join(',') }}"
+        append: yes
+      tags: groups
+
+    - name: Install SSH public key for user "{{ user }}"
+      ansible.posix.authorized_key:
+        user: "{{ user }}"
+        state: present
+        key: "{{ lookup('file', lookup('env','HOME') + '/.ssh/id_rsa.pub') }}"
+      when: lookup('file', lookup('env','HOME') + '/.ssh/id_rsa.pub', errors='ignore') is defined
+      tags: ssh_key
+
+    - name: Configure passwordless sudo for sudo group
+      ansible.builtin.lineinfile:
+        path: /etc/sudoers
+        state: present
+        regexp: '^%sudo'
+        line: '%sudo ALL=(ALL) NOPASSWD: ALL'
+        validate: '/usr/sbin/visudo -cf %s'
+      tags: visudo

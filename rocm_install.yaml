@@ -1,0 +1,233 @@
+---
+# Playbook: Install or Uninstall AMD ROCm and AMDGPU Driver on Ubuntu
+#
+# Description:
+#   Supports uninstalling ROCm, installing ROCm package, installing AMDGPU driver.
+#   Allows optional reboot and optional grub update with dedicated tag.
+#   Designed for Ubuntu distros, parameterized by ROCm version and Debian codename.
+#
+# Usage examples:
+#   - Install ROCm stack:
+#       ansible-playbook rocm_amdgpu.yaml --tags rocm
+#   - Install AMDGPU driver only:
+#       ansible-playbook rocm_amdgpu.yaml --tags amdgpu
+#   - Update grub only:
+#       ansible-playbook rocm_amdgpu.yaml --tags grub_update
+#   - Uninstall ROCm:
+#       ansible-playbook rocm_amdgpu.yaml --tags uninstall
+#       (set rocm_uninstall: true in vars or extra-vars)
+#
+# Tags:
+#   - rocm: Install ROCm package and prerequisites
+#   - amdgpu: Install AMDGPU driver, DKMS, kernel headers
+#   - grub_update: Update grub config and prompt reboot
+#   - uninstall: Uninstall ROCm packages and clean repos
+
+- name: Install or Uninstall AMD ROCm and AMDGPU
+  hosts: all
+  become: yes
+
+  vars:
+    rocm_version: "7.0.1"
+    amdgpu_version: "30.10.1"
+    rocm_uninstall: false
+    update_grub: true
+    grub_cmdline_linux_default: 'pci=realloc=off amd_iommu=on iommu=pt numa_balancing=disable'
+    python_pkgs:
+      - python3-setuptools
+      - python3-wheel
+    ubuntu_codename_map:
+      "22.04": "jammy"
+      "24.04": "noble"
+
+  tasks:
+    - name: Set Ubuntu codename from distribution_version
+      set_fact:
+        deb_version: "{{ ubuntu_codename_map[ansible_facts['distribution_version']] | default('') }}"
+      tags: [rocm, amdgpu]
+
+    - name: Fail if unsupported Ubuntu version
+      fail:
+        msg: "Unsupported Ubuntu version {{ ansible_facts['distribution_version'] }}. Only 22.04 and 24.04 are supported."
+      when: deb_version == ''
+      tags: [rocm, amdgpu]
+
+    - name: Debug detected codename
+      debug:
+        msg: "Using codename {{ deb_version }} for Ubuntu {{ ansible_facts['distribution_version'] }}"
+      tags: [rocm, amdgpu]
+
+    - name: Create /etc/apt/keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+      tags: [rocm, amdgpu]
+
+    - name: Download ROCm GPG key into keyring
+      shell: |
+        wget https://repo.radeon.com/rocm/rocm.gpg.key -O - | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+      tags: [rocm, amdgpu]
+
+    - name: Configure ROCm apt repo (rocm.list)
+      copy:
+        dest: /etc/apt/sources.list.d/rocm.list
+        content: |
+          deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/{{ rocm_version }} {{ deb_version }} main
+          deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/graphics/{{ rocm_version }}/ubuntu {{ deb_version }} main
+      tags: rocm
+
+    - name: Configure ROCm pin priority
+      copy:
+        dest: /etc/apt/preferences.d/rocm-pin-600
+        content: |
+          Package: *
+          Pin: release o=repo.radeon.com
+          Pin-Priority: 600
+      tags: rocm
+
+    - name: Configure AMDGPU apt repo (amdgpu.list)
+      copy:
+        dest: /etc/apt/sources.list.d/amdgpu.list
+        content: |
+          deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/amdgpu/{{ amdgpu_version }}/ubuntu {{ deb_version }} main
+      tags: amdgpu
+
+    - name: Update apt cache after adding repos
+      apt:
+        update_cache: yes
+      tags: [rocm, amdgpu]
+
+    - name: Install Python setuptools and wheel
+      apt:
+        name: "{{ python_pkgs }}"
+        state: present
+      tags: rocm
+
+    - name: Add current user {{ ansible_user }} to render and video groups
+      user:
+        name: "{{ ansible_user | default(ansible_user_id) }}"
+        groups: render,video
+        append: yes
+      tags: rocm
+
+    - name: Install ROCm package
+      apt:
+        name: rocm
+        state: latest
+      tags: rocm
+
+    - name: Install ROCm validation packages
+      apt:
+        name:
+          - rocm-validation-suite
+          - rocm-bandwidth-test
+        state: latest
+      tags: rocm
+
+    - name: Install kernel headers and extra modules
+      apt:
+        name:
+          - "linux-headers-{{ ansible_kernel }}"
+          - "linux-modules-extra-{{ ansible_kernel }}"
+        state: present
+      tags: amdgpu
+
+    - name: Install AMDGPU dkms driver
+      apt:
+        name: amdgpu
+        state: latest
+      tags: amdgpu
+
+    - name: Update grub configuration if enabled
+      block:
+        - name: Set grub kernel command line
+          lineinfile:
+            path: /etc/default/grub
+            regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+            line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ grub_cmdline_linux_default }}"'
+            backup: yes
+        - name: Run update-grub command
+          command: update-grub
+      when: update_grub
+      tags: grub_update
+
+    - name: Uninstall ROCm and AMDGPU (if requested)
+      block:
+        - name: Remove ROCm and AMDGPU packages
+          apt:
+            name:
+              - rocm
+              - rocm-core
+              - amdgpu
+              - amdgpu-dkms
+            state: absent
+            autoremove: yes
+
+        - name: Remove repo lists and keys
+          file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/apt/sources.list.d/rocm.list
+            - /etc/apt/sources.list.d/amdgpu.list
+            - /etc/apt/preferences.d/rocm-pin-600
+            - /etc/apt/keyrings/rocm.gpg
+          ignore_errors: yes
+
+        - name: Remove repo extra list if it exists
+          shell: |
+            rm -rf /etc/apt/sources.list.d/amdgpu*
+            rm -rf /etc/apt/sources.list.d/rocm*
+          ignore_errors: yes
+
+        - name: Remove rocm directory if it exists
+          file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /opt/rocm-{{ rocm_version }}
+            - /opt/amdgpu
+          ignore_errors: yes
+
+        - name: Remove rocm directory if it exists
+          shell: rm -rf /usr/bin/amdgpu*
+          ignore_errors: yes
+
+        - name: Clean apt cache
+          apt:
+            autoclean: yes
+            autoremove: yes
+      when: ansible_run_tags is defined and 'uninstall' in ansible_run_tags
+      tags: uninstall
+
+    - name: Notify reboot suggestion
+      debug:
+        msg: "ROCm/AMDGPU installation complete. A reboot is recommended."
+      tags: always
+
+    - name: Prompt to reboot after ROCm install and uninstall
+      ansible.builtin.pause:
+        prompt: "ROCm installation completed. Type 'yes' to reboot and apply changes, or press Enter to skip (yes/No)"
+      register: reboot_confirm
+      run_once: true
+      delegate_to: localhost
+      tags: always
+
+    - name: Set reboot confirmation answer as global fact
+      set_fact:
+        reboot_confirm_input: "{{ reboot_confirm.user_input | default('') }}"
+      run_once: true
+      delegate_to: localhost
+      tags: always
+
+    - name: Reboot system if user confirmed
+      ansible.builtin.reboot:
+        msg: "Reboot initiated by Ansible after ROCm install/uninstall"
+        reboot_timeout: 600
+        pre_reboot_delay: 5
+        post_reboot_delay: 30
+        connect_timeout: 5
+        test_command: uptime
+      when: reboot_confirm_input | lower == 'yes'
+      tags: always

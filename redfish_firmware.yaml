@@ -1,0 +1,349 @@
+---
+# Playbook: Redfish Check Firmware Versions and Configure BIOS/BMC
+#
+# Description:
+# - Queries firmware info via Redfish (BKC, BIOS, BMC)
+# - Dumps/saves current BIOS attributes to a JSON file
+# - (Optional by tag) Loads/sets BIOS settings from file, resets BIOS to defaults
+# - Gets and sets BMC current date/time using Redfish Manager endpoint
+#
+# Variables Required:
+#   bmc_ip: IP address of the BMC
+#   bmc_user: Username for BMC authentication
+#   bmc_passwd: Password for BMC authentication
+#
+# Usage:
+#   ansible-playbook playbook.yaml --tags all
+#   ansible-playbook playbook.yaml --tags bios
+#   ansible-playbook playbook.yaml --tags bmc
+#   ansible-playbook playbook.yaml --tags bkc
+#   ansible-playbook playbook.yaml --tags bios_save
+#   ansible-playbook playbook.yaml --tags bios_load
+#   ansible-playbook playbook.yaml --tags bios_reset
+#   ansible-playbook playbook.yaml --tags bmc_time
+#   ansible-playbook playbook.yaml --tags bmc_time_set
+#   ansible-playbook playbook.yaml --tags boot
+#   ansible-playbook playbook.yaml --tags set_boot_order -e desired_boot_order='["Pxe", "Hdd", "Usb"]'
+#   ansible-playbook playbook.yaml --tags manager_nic
+#   ansible-playbook playbook.yaml --tags set_manager_nic -e manager_nic_id=eth0 -e new_ip_address=1.2.3.4 -e new_subnet_mask=255.255.255.0 -e new_gateway=1.2.3.1
+#
+# Tags:
+#   - all: Runs firmware checks, BIOS save, get BMC time
+#   - bios: Query and display BIOS firmware versions
+#   - bmc: Query and display BMC firmware versions
+#   - bkc: Query and display current firmware bundle info (BKC)
+#   - bios_save: Save/dump BIOS settings
+#   - bios_load: Load/apply BIOS settings from file (tag only, not default)
+#   - bios_reset: Reset BIOS settings to factory default (tag only, not default)
+#   - bmc_time: Get current BMC time
+#   - bmc_time_set: Set BMC current date/time (tag only, not default)
+#   - boot: Get and display current boot order
+#   - set_boot_order: Set boot order (tag only, not default)
+#   - manager_nic: Get and display BMC Manager NIC info
+#   - set_manager_nic: Set/change BMC Manager NIC IP address (tag only, not default)
+
+- name: Redfish Firmware/BIOS/BMC/Time Playbook
+  hosts: all
+  connection: local
+  gather_facts: false
+
+  vars:
+    bios_dumpfile: "./bios_{{ bmc_ip }}.json"
+    bios_loadfile: "./bios_to_load.json"
+    bios_reset_action: false
+    # Use UTC time, ISO8601 format; modify as needed
+    current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
+    datetime_local_offset: "+00:00"
+
+  tasks:
+    # --- Firmware Inventory ---
+    - name: Query Firmware Inventory Collection
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/UpdateService/FirmwareInventory"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_inventory
+      tags: inventory, bios, bmc, all
+
+    - name: Get detailed firmware info for each member
+      uri:
+        url: "https://{{ bmc_ip }}{{ item['@odata.id'] }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_member_details
+      loop: "{{ firmware_inventory.json.Members }}"
+      loop_control:
+        label: "{{ item['@odata.id'] }}"
+      tags: inventory, bios, bmc, all
+
+    - name: Save Redfish firmware inventory to local file
+      copy:
+        dest: "./redfish_inventory_{{ bmc_ip }}.json"
+        content: "{{ firmware_member_details.results | map(attribute='json') | list | to_nice_json }}"
+      tags: inventory, all
+
+    # --- BKC Info ---
+    - name: Get current firmware bundle info (BKC)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_status
+      tags: bkc, all
+
+    - name: Dump firmware bundle info (BKC)
+      debug:
+        var: firmware_status.json
+      tags: bkc, all
+
+    # --- BMC Info ---
+    #- name: Collect BMC firmware versions (e.g., BMCImage1, BMCImage2)
+    #  set_fact:
+    #    bmc_versions: "{{ bmc_versions | default({}) | combine({ item.json.Name: item.json.Version }) }}"
+    #  when: item.json.Name is defined and item.json.Name is search('BMCImage[12]') and item.json.Version is defined
+    #  loop: "{{ firmware_member_details.results }}"
+    #  tags: bmc, all
+
+    #- name: Display BMC firmware versions
+    #  debug:
+    #    msg: |
+    #      BMC Firmware Versions:
+    #      {% for name, version in bmc_versions.items() %}
+    #      - {{ name }}: {{ version }}
+    #      {% endfor %}
+    #  tags: bmc, all
+
+    # --- Get BMC Time ---
+    - name: Get BMC time (Redfish Manager)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: bmc_time_response
+      tags: bmc_time, all
+
+    - name: Show current BMC time value
+      debug:
+        msg: |
+          BMC Manager reported time: {{ bmc_time_response.json.DateTime | default('N/A') }}
+          Time zone offset: {{ bmc_time_response.json.DateTimeLocalOffset | default('N/A') }}
+      tags: bmc_time, all
+
+    # --- Set BMC Time ---
+    - name: Set current date/time on BMC Manager (Redfish)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/1"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Content-Type: "application/json" }
+        body: |
+          {
+            "DateTime": "{{ current_datetime }}",
+            "DateTimeLocalOffset": "{{ datetime_local_offset }}"
+          }
+        status_code: 200
+      tags: bmc_time_set
+
+    # --- BIOS Info ---
+    - name: Collect BIOS firmware versions
+      set_fact:
+        bios_versions: "{{ bios_versions | default([]) + [ item.json.Version ] }}"
+      when: item.json.Name is defined and 'BIOS' in item.json.Name and item.json.Version is defined
+      loop: "{{ firmware_member_details.results }}"
+      tags: bios, all
+
+    - name: Display BIOS firmware versions
+      debug:
+        msg: |
+          BIOS Firmware Versions:
+          {% for version in bios_versions %}
+          - {{ version }}
+          {% endfor %}
+      tags: bios, all
+
+    # --- BIOS Save ---
+    - name: Query current BIOS configuration
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: bios_settings
+      tags: bios, all
+
+    - name: Save BIOS settings to JSON file
+      copy:
+        dest: "{{ bios_dumpfile }}"
+        content: "{{ bios_settings.json | to_nice_json }}"
+      tags: bios, all
+
+    # --- BIOS Load ---
+    - name: Check if BIOS settings file exists for load
+      stat:
+        path: "{{ bios_loadfile }}"
+      register: stat_bios_load
+      tags: bios_load
+
+    - name: Load BIOS settings file for update
+      slurp:
+        src: "{{ bios_loadfile }}"
+      register: bios_load_json
+      when: stat_bios_load.stat.exists
+      tags: bios_load
+
+    - name: Apply loaded BIOS settings
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Content-Type: "application/json" }
+        body: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
+        status_code: 200
+      when: stat_bios_load.stat.exists and bios_load_json is defined
+      tags: bios_load
+
+    # --- BIOS Reset ---
+    - name: Reset BIOS settings to defaults
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings/Actions/Bios.ResetBios"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Content-Type: "application/json" }
+        body: "{}"
+        status_code: 200
+      tags: bios_reset
+
+    # --- Boot Order ---
+    - name: Get current Boot Order (Redfish)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: boot_order_info
+      tags: boot, all
+
+    - name: Show current boot order (UEFI Boot Order property if present)
+      debug:
+        msg: |
+          Boot Order:
+          {{ boot_order_info.json.Boot.BootOrder | default('No BootOrder property found') }}
+      tags: boot, all
+    - name: Set Boot Order (UEFI)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Content-Type: "application/json" }
+        body: |
+          {
+            "Boot": {
+              "BootOrder": {{ desired_boot_order | to_json }}
+            }
+          }
+        status_code: 200
+      tags: set_boot_order
+    - name: Get Manager NIC info (Redfish)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/1/EthernetInterfaces"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: eth_interfaces
+      tags: manager_nic, all
+
+    - name: Gather and show NIC IP addresses
+      uri:
+        url: "https://{{ bmc_ip }}{{ item['@odata.id'] }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      loop: "{{ eth_interfaces.json.Members }}"
+      register: eth_detail
+      tags: manager_nic, all
+
+    - name: Display all Manager NIC IP addresses
+      debug:
+        msg: |
+          {% for detail in eth_detail.results %}
+          Interface: {{ detail.json.Id }} IP: {{ detail.json.IPv4Addresses | map(attribute='Address') | list | join(', ') }}
+          {% endfor %}
+      tags: manager_nic, all
+    - name: Set/Change Manager NIC IP address
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/1/EthernetInterfaces/{{ manager_nic_id }}"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers: { Content-Type: "application/json" }
+        body: |
+          {
+            "IPv4Addresses": [
+              {
+                "Address": "{{ new_ip_address }}",
+                "SubnetMask": "{{ new_subnet_mask }}",
+                "Gateway": "{{ new_gateway }}"
+              }
+            ]
+          }
+        status_code: 200
+      tags: set_manager_nic
+

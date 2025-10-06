@@ -1,0 +1,115 @@
+---
+# Playbook: Async sync multiple directories with pre-run dry-run and conditional actual rsync
+#
+# Description:
+# This playbook handles asynchronous synchronization of multiple source directories
+# to multiple destination directories on remote hosts using rsync.
+# It first performs an rsync dry-run (--dry-run) with --delete flag to simulate syncing
+# and logs the output on the remote host. The dry-run logs for each directory pair are fetched
+# back to the local controller for review.
+# Then it prompts the user on the controller whether to proceed with the actual rsync.
+# The actual rsync runs asynchronously with the --delete flag only if confirmed by the user.
+# This allows a safe review of changes before committing actual sync operations.
+#
+# Usage:
+# Run the entire playbook for full flow: dry-run, prompt, actual sync, log fetch.
+# Use tags for selective execution of stages:
+#   --tags dryrun  : Perform dry-run simulations and gather logs.
+#   --tags sync    : Run actual asynchronous rsync based on user confirmation.
+#   --tags fetch   : Fetch rsync logs back to the local controller.
+#
+# Tags:
+#   dryrun: Load simulation of rsync changes without copying.
+#   sync: Actual asynchronous rsync execution to synchronize files.
+#   fetch: Fetch log files from remote nodes to local machine.
+#
+# Variables:
+#   source_dirs: List of source directory paths on remote hosts.
+#   dest_dirs: List of corresponding destination directory paths on remote hosts.
+#   local_results_dir: Local directory path on controller to store fetched logs.
+#   remote_results_dir: Directory on remote hosts to store synchronization logs.
+#   datetime: Timestamp string for uniquely naming log files.
+#
+# Requirements:
+#   - rsync must be installed on remote hosts.
+#   - SSH access with privileges to perform file operations.
+
+- name: Async sync multiple directories with rsync dry run log
+  hosts: all
+  gather_facts: yes
+  become: yes
+  vars:
+    perform_dry_run: true               # Enable dry-run and prompt by default
+    local_results_dir: "./results"
+    remote_results_dir: "~/results"
+    datetime: ""
+    log_prefix: "rsync-dryrun"
+    src_dest_map:
+      /data/xai: /data/xai
+      /data/tesla: /data/tesla
+
+  pre_tasks:
+    - name: Set fixed datetime for log filename
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+  tasks:
+    - name: Run rsync --dry-run for all pairs appending to one log file
+      shell: >
+        rsync -a --verbose --dry-run --delete {{ item.key }}/ {{ item.value }}/ >> {{ remote_results_dir }}/{{ log_prefix }}-{{ ansible_hostname }}.{{ datetime }}.log 2>&1
+      loop: "{{ src_dest_map | dict2items }}"
+      when: perform_dry_run
+      tags: ["dryrun"]
+
+    - name: Fetch dry-run log file back to controller
+      fetch:
+        src: "{{ remote_results_dir }}/{{ log_prefix }}-{{ ansible_hostname }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ log_prefix }}-{{ ansible_hostname }}.{{ datetime }}.log"
+        flat: yes
+      when: perform_dry_run
+      tags: ["fetch"]
+
+    - name: Prompt user to confirm actual rsync execution
+      pause:
+        prompt: "Run actual rsync for these directories? Type 'yes' to proceed or press Enter to skip (yes/No):"
+      register: rsync_confirm
+      run_once: true
+      delegate_to: localhost
+      when: perform_dry_run
+      tags: ["dryrun"]
+
+    - name: Run actual rsync for all pairs if confirmed or dry-run disabled
+      shell: >
+        rsync -a --delete {{ item.key }}/ {{ item.value }}/
+      async: 1800
+      poll: 0
+      loop: "{{ src_dest_map | dict2items }}"
+      register: rsync_jobs
+      when: (perform_dry_run and rsync_confirm.user_input | lower == 'yes') or (not perform_dry_run)
+      tags: ["sync"]
+
+    - name: Wait for all async rsync jobs to complete
+      async_status:
+        jid: "{{ item.ansible_job_id }}"
+      register: async_results
+      until: async_results.finished
+      retries: 60
+      delay: 30
+      loop: "{{ rsync_jobs.results }}"
+      when: (perform_dry_run and rsync_confirm.user_input | lower == 'yes') or (not perform_dry_run)
+      tags: ["sync"]

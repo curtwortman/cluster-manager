@@ -1,0 +1,84 @@
+---
+# Playbook: AMD GPU Information and Monitoring using amd-smi with Detailed Tags
+#
+# Description:
+#   Collects detailed GPU information and various metrics using amd-smi commands.
+#   Supports separate tags to selectively collect temperature, power,
+#   usage, memory, and VBIOS information.
+#
+# Usage:
+#   ansible-playbook gpu_info.yaml --tags temp,power,usage,mem,vbios
+#
+# Tags:
+#   - temp: Collect GPU temperature metrics
+#   - power: Collect GPU power metrics
+#   - usage: Collect GPU usage metrics
+#   - mem: Collect GPU memory metrics
+#   - vbios: Collect static VBIOS and ASIC information
+#   - all: Run all tasks
+
+- name: AMD GPU Information and Monitoring
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Run amd-smi to get general GPU info
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi
+      register: gpu_info
+      tags: all
+
+    - name: Display general GPU info
+      ansible.builtin.debug:
+        msg: "{{ gpu_info.stdout_lines }}"
+      tags: all
+
+    - name: Get VBIOS and ASIC info with amd-smi static -V
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi static -V
+      register: vbios_info
+      tags: vbios
+
+    - name: Display VBIOS and ASIC info
+      ansible.builtin.debug:
+        msg: "{{ vbios_info.stdout_lines }}"
+      tags: vbios
+
+    - name: Get GPU temperature metrics
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -t --json
+      register: gpu_temp
+      tags: temp
+
+    - name: Display GPU temperature metrics (JSON)
+      ansible.builtin.debug:
+        msg: "{{ gpu_temp.stdout | from_json }}"
+      tags: temp
+
+    - name: Get GPU power metrics
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -p --json
+      register: gpu_power
+      tags: power
+
+    - name: Display GPU power metrics (JSON)
+      ansible.builtin.debug:
+        msg: "{{ gpu_power.stdout | from_json }}"
+      tags: power
+
+    - name: Get GPU usage metrics
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -u --json
+      register: gpu_usage
+      tags: usage
+
+    - name: Display GPU usage metrics (JSON)
+      ansible.builtin.debug:
+        msg: "{{ gpu_usage.stdout | from_json }}"
+      tags: usage
+
+    - name: Get GPU memory metrics
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -m --json
+      register: gpu_mem
+      tags: mem
+
+    - name: Display GPU memory metrics (JSON)
+      ansible.builtin.debug:
+        msg: "{{ gpu_mem.stdout | from_json }}"
+      tags: mem
+

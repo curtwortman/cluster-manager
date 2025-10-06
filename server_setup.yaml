@@ -1,0 +1,310 @@
+---
+# Playbook: Ubuntu Server Setup and Package Installation
+#
+# Description:
+#   This playbook automates the setup of an Ubuntu (22.04 or 24.04) server including:
+#     - Partitioning and mounting NVMe devices with user confirmation
+#     - Installing Docker from official repository with custom data-root and migration of data
+#     - Ensuring SSH service is installed, enabled, and running
+#     - Provides modular tags to run selective parts of the setup
+#
+# Usage:
+#   Run the full setup:
+#     ansible-playbook ubuntu_setup.yaml --tags all
+#
+#   Run partition and mount setup only:
+#     ansible-playbook ubuntu_setup.yaml --tags partitions
+#
+#   Install and configure Docker only:
+#     ansible-playbook ubuntu_setup.yaml --tags docker
+#
+#   Ensure SSH service is running only:
+#     ansible-playbook ubuntu_setup.yaml --tags ssh
+#
+#   Show setup summary only:
+#     ansible-playbook ubuntu_setup.yaml --tags summary
+#
+# Tags:
+#   all           - Run all setup tasks
+#   partitions    - Manage disks, format, mount points, fstab
+#   docker        - Install and configure Docker service
+#   ssh           - Manage OpenSSH service enablement and status
+#   summary       - Display final summary status
+#
+- name: Setup Ubuntu Server
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  vars:
+    docker_data_root: "/var/lib/docker"
+    hf_home: "{{ lookup('env', 'HOME') }}/.cache/huggingface"
+    data_mount_point: "/data"
+
+    # Example structure, change device paths as appropriate
+    mount_map:
+      # "{{ hf_home }}": /dev/nvme1n1
+      # "{{ docker_data_root }}": /dev/nvme2n1
+      # "{{ data_mount_point }}": /dev/nvme3n1
+
+  tasks:
+  # -- Partitions and Mounts --
+  - name: Manage partitions and mount points with rollback on failure
+    block:
+      - name: Check if /etc/fstab.orig exists
+        stat:
+          path: /etc/fstab.orig
+        register: stat_fstab_orig
+        tags: partitions
+
+      - name: Backup /etc/fstab if not backed up already
+        copy:
+          src: /etc/fstab
+          dest: /etc/fstab.orig
+          remote_src: yes
+        when: not stat_fstab_orig.stat.exists
+        tags: partitions
+
+      - name: List block devices
+        command: lsblk -f
+        register: lsblk_output
+        changed_when: false
+        tags: partitions
+
+      - debug:
+          var: lsblk_output.stdout_lines
+        tags: partitions
+
+      - name: Process each mount point with corresponding device
+        include_tasks: manage_nvme.yaml
+        loop: "{{ mount_map | dict2items }}"
+        loop_control:
+          loop_var: mount_entry
+        vars:
+          mount_point: "{{ mount_entry.key }}"
+          dev_path: "{{ mount_entry.value }}"
+        when: mount_map is defined and mount_map is not none and mount_map | length > 0
+        tags: partitions
+
+      - name: Show modified fstab after changes
+        command: cat /etc/fstab
+        register: fstab_contents
+        changed_when: false
+        tags: partitions
+
+      - name: Display modified fstab to user (pretty format)
+        debug:
+          msg: "{{ fstab_contents.stdout | replace('\n', '\n') }}"
+        tags: partitions
+
+      - name: Prompt to mount all filesystems now
+        pause:
+          prompt: "Mount new filesystems now? (yes/No)"
+        register: mount_now_confirm
+        tags: partitions
+
+      - name: Mount all filesystems from fstab
+        command: mount -a
+        when: mount_now_confirm.user_input | lower == 'yes'
+        tags: partitions
+
+      - name: Rollback /etc/fstab to original because user did not mount filesystems
+        copy:
+          src: /etc/fstab.orig
+          dest: /etc/fstab
+          remote_src: yes
+        when: mount_now_confirm.user_input | lower != 'yes'
+        tags: partitions
+
+      - name: Notify rollback due to user declined mounting
+        debug:
+          msg: "User declined to mount filesystems; /etc/fstab restored from backup."
+        when: mount_now_confirm.user_input | lower != 'yes'
+        tags: partitions
+
+    rescue:
+      - name: Rollback /etc/fstab from backup due to error
+        copy:
+          src: /etc/fstab.orig
+          dest: /etc/fstab
+          remote_src: yes
+        tags: partitions
+
+      - name: Notify about rollback due to error
+        debug:
+          msg: "Error occurred during partition setup; rolled back /etc/fstab to original."
+        tags: partitions
+    when: mount_map is defined and mount_map is not none and mount_map | length > 0
+    tags: partitions
+
+  # -- Docker Setup --
+  - name: Check for Docker installation
+    command: docker --version
+    register: docker_version_check
+    failed_when: false
+    changed_when: false
+    tags: docker, all
+
+  - name: Show Docker version if installed
+    debug:
+      msg: "Docker installed: {{ docker_version_check.stdout }}"
+    when: docker_version_check.rc == 0
+    tags: docker, all
+
+  - block:
+      - name: Install Docker prerequisites
+        apt:
+          name: "{{ item }}"
+          state: present
+          update_cache: yes
+        loop:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+      - name: Add Docker's official GPG key
+        shell: |
+          sudo apt-get update
+          sudo apt-get install ca-certificates curl -y
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo chmod a+r /etc/apt/keyrings/docker.asc
+      - name: Add the repository to Apt sources
+        shell: |
+          echo \
+            "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+            $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | \
+            sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+          sudo apt-get update
+      - name: Install Docker Engine and dependencies
+        apt:
+          name:
+            - docker-ce
+            - docker-ce-cli
+            - containerd.io
+            - docker-buildx-plugin
+            - docker-compose-plugin
+          state: present
+          update_cache: yes
+      - name: Ensure Docker is started and enabled
+        systemd:
+          name: docker
+          state: started
+          enabled: yes
+      - name: Add user to docker group
+        user:
+          name: "{{ ansible_user }}"
+          groups: docker
+          append: yes
+      - name: Wait for Docker socket to be available
+        wait_for:
+          path: /var/run/docker.sock
+          state: present
+          timeout: 30
+      - name: Check Docker daemon is responsive
+        command: docker info
+      - name: Verify Docker with hello-world container
+        command: docker run --rm hello-world
+        register: docker_test
+        retries: 3
+        delay: 10
+        until: docker_test.rc == 0
+        ignore_errors: yes
+      - name: Show Docker installation success message
+        debug:
+          msg: "Docker installed successfully. Last output lines: {{ docker_test.stdout_lines[-3:] }}"
+      - name: Clean up hello-world image
+        command: docker rmi hello-world
+        failed_when: false
+    when: docker_version_check.rc != 0
+    tags: docker, all
+
+  - name: Show docker info before changes
+    command: docker info
+    ignore_errors: yes
+    tags: docker
+
+  - name: Stop docker service
+    systemd:
+      name: docker
+      state: stopped
+    tags: docker
+
+  - name: Create /etc/docker/daemon.json with data-root from variable
+    copy:
+      dest: /etc/docker/daemon.json
+      content: |
+        {
+          "data-root": "{{ docker_data_root }}"
+        }
+    when: docker_data_root != '/var/lib/docker'
+    tags: docker
+
+  - name: Check if docker image directory exists at data root
+    stat:
+      path: "{{ docker_data_root }}/image"
+    register: docker_image_dir
+    when: docker_data_root != '/var/lib/docker'
+    tags: docker
+
+  - name: Copy existing docker files to new data root if missing
+    command: sudo cp -rf /var/lib/docker/* "{{ docker_data_root }}/."
+    when: docker_data_root != '/var/lib/docker'
+    tags: docker
+
+  - name: Rename old docker directory if new data root missing docker data
+    command: sudo mv /var/lib/docker /var/lib/docker.old
+    when: docker_data_root != '/var/lib/docker'
+    tags: docker
+
+  - name: Link new data root to /var/lib/docker
+    file:
+      src: "{{ docker_data_root }}"
+      dest: /var/lib/docker
+      state: link
+    when: docker_data_root != '/var/lib/docker'
+    tags: docker
+
+  - name: Reload systemd daemon
+    command: systemctl daemon-reload
+    tags: docker
+
+  - name: Restart docker service
+    systemd:
+      name: docker
+      state: restarted
+    tags: docker
+
+  - name: Show docker info after changes
+    command: docker info
+    ignore_errors: yes
+    tags: docker
+
+  # -- SSH Service Setup --
+  - name: Ensure SSH service is started and enabled
+    service:
+      name: ssh
+      state: started
+      enabled: yes
+    tags: ssh, all
+
+  - name: Verify SSH service status
+    systemd:
+      name: ssh
+    register: ssh_status
+    tags: ssh, all
+
+  - name: Display SSH status
+    debug:
+      msg: "SSH service is {{ ssh_status.status.ActiveState }}"
+    tags: ssh, all
+
+  # -- Summary --
+  - name: Display setup summary
+    debug:
+      msg: |
+        Ubuntu Server Setup Complete
+        Docker: {{ docker_version_check.stdout if docker_version_check.rc == 0 else 'Installed this run' }}
+        SSH: {{ ssh_status.status.ActiveState if ssh_status is defined else 'Unknown' }}
+    tags: summary

@@ -1,0 +1,58 @@
+---
+# Playbook: manage_nvme.yaml
+#
+# Description:
+#   This playbook snippet formats a given device if unformatted,
+#   creates a mount point directory, retrieves the device UUID,
+#   and mounts the device using UUID for stable mounting.
+#
+# Usage:
+#   Pass the following variables when including or running this snippet:
+#     dev_path     - The device path to format and mount (e.g., /dev/nvme1n1)
+#     mount_point  - The directory to mount the device at (e.g., /home)
+#
+#   Example:
+#     - include_tasks: format_and_mount_drive.yml
+#       vars:
+#         dev_path: /dev/nvme1n1
+#         mount_point: /home
+#
+# Tags:
+#   partitions, format, mount
+
+- name: Check if device {{ dev_path }} is formatted
+  command: lsblk -no FSTYPE "{{ dev_path }}"
+  register: fs_type
+  changed_when: false
+  failed_when: false
+  tags: partitions
+
+- name: Format device {{ dev_path }} as ext4 if unformatted
+  filesystem:
+    dev: "{{ dev_path }}"
+    fstype: ext4
+  when: fs_type.stdout == ''
+  tags: partitions
+
+- name: Create mount point directory {{ mount_point }}
+  file:
+    path: "{{ mount_point }}"
+    state: directory
+    mode: '0755'
+  tags: partitions
+
+- name: Get UUID for {{ dev_path }}
+  command: blkid -s UUID -o value "{{ dev_path }}"
+  register: dev_uuid
+  changed_when: false
+  tags: partitions
+
+- name: Mount device {{ dev_path }} at {{ mount_point }} using UUID
+  mount:
+    path: "{{ mount_point }}"
+    src: "UUID={{ dev_uuid.stdout }}"
+    fstype: ext4
+    opts: defaults
+    state: mounted
+  tags: partitions
+

@@ -1,0 +1,129 @@
+---
+# Playbook: GRUB Configuration Update on Ubuntu
+#
+# Description:
+#   This playbook updates the GRUB bootloader configuration on Ubuntu systems.
+#   It ensures the kernel boot parameters (GRUB_DEFAULT, GRUB_TIMEOUT, GRUB_TIMEOUT_STYLE,
+#   and GRUB_CMDLINE_LINUX_DEFAULT) are set consistently. The original GRUB config is backed up
+#   on the first run as /etc/default/grub.orig.
+#
+# Features:
+#   - Backup of original configuration to preserve system recovery.
+#   - Parameterized variables for kernel settings.
+#   - Consolidated grub-update execution after changes.
+#   - Optional reboot prompt (interactive confirmation).
+#
+# Usage Examples:
+#   - Run GRUB update with defaults:
+#       ansible-playbook grub_update.yaml
+#
+#   - Override defaults at runtime:
+#       ansible-playbook grub_update.yaml -e "grub_default=2 grub_timeout=10"
+#
+#   - Apply only grub update tasks:
+#       ansible-playbook grub_update.yaml --tags grub_update
+#
+# Tags:
+#   - grub_update: Updates GRUB parameters and regenerates grub.cfg
+#   - always: Tasks and notifications that always apply (e.g., reboot prompt)
+#   - debug: Check and display GRUB state
+
+- name: Update GRUB settings on Ubuntu
+  hosts: all
+  become: yes
+
+  vars:
+    update_grub: true
+    grub_default: 0
+    grub_timeout_style: menu
+    grub_timeout: 30
+    grub_cmdline_linux_default: "pci=realloc=off amd_iommu=on iommu=pt numa_balancing=disable"
+
+  tasks:
+    - name: Display current GRUB config
+      ansible.builtin.command: cat /etc/default/grub
+      register: grub_current
+      changed_when: false
+      tags: debug
+
+    - name: Show existing GRUB config
+      ansible.builtin.debug:
+        msg: "{{ grub_current.stdout }}"
+      tags: debug
+
+    - name: Check if backup grub config exists
+      ansible.builtin.stat:
+        path: /etc/default/grub.orig
+      register: stat_grub_orig
+      tags: grub_update
+
+    - name: Backup grub config (first run only)
+      ansible.builtin.copy:
+        src: /etc/default/grub
+        dest: /etc/default/grub.orig
+        remote_src: yes
+      when: not stat_grub_orig.stat.exists
+      tags: grub_update
+
+    - name: Update GRUB_DEFAULT
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_DEFAULT='
+        line: "GRUB_DEFAULT={{ grub_default }}"
+        backup: yes
+      tags: grub_update
+
+    - name: Update GRUB_TIMEOUT_STYLE
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_TIMEOUT_STYLE='
+        line: "GRUB_TIMEOUT_STYLE={{ grub_timeout_style }}"
+        backup: yes
+      tags: grub_update
+
+    - name: Update GRUB_TIMEOUT
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_TIMEOUT='
+        line: "GRUB_TIMEOUT={{ grub_timeout }}"
+        backup: yes
+      tags: grub_update
+
+    - name: Update GRUB_CMDLINE_LINUX_DEFAULT
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+        line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ grub_cmdline_linux_default }}"'
+        backup: yes
+      when: update_grub
+      tags: grub_update
+
+    - name: Run update-grub once after changes
+      ansible.builtin.command: update-grub
+      notify: reboot_suggestion
+      tags: grub_update
+
+  handlers:
+    - name: reboot_suggestion
+      ansible.builtin.debug:
+        msg: "GRUB has been updated. A reboot is recommended."
+      tags: always
+
+    - name: prompt_reboot
+      ansible.builtin.pause:
+        prompt: "GRUB update completed. Type 'yes' to reboot and apply changes, or press Enter to skip (yes/No)"
+      register: reboot_confirm
+      run_once: true
+      delegate_to: localhost
+      tags: always
+
+    - name: conditional_reboot
+      ansible.builtin.reboot:
+        msg: "Reboot initiated by Ansible after GRUB update"
+        reboot_timeout: 600
+        pre_reboot_delay: 5
+        post_reboot_delay: 30
+        connect_timeout: 10
+        test_command: uptime
+      when: reboot_confirm.user_input | default('') | lower == 'yes'
+      tags: always

@@ -1,0 +1,154 @@
+---
+# Playbook: Redfish OS Installation and System Management
+#
+# Description:
+# - Power on/off system via Redfish
+# - Configure boot device for OS installation from virtual media
+# - Insert virtual media (ISO) remotely via Redfish
+# - Configure BIOS/UEFI settings (e.g., enable virtualization)
+# - Perform firmware update remotely using Redfish
+# - Manage Redfish user accounts (create admin users)
+# - Retrieve and save system inventory info via Redfish
+#
+# Variables Required:
+#   bmc_ip: IP address or hostname of the Redfish BMC/controller
+#   bmc_user: Username for BMC authentication
+#   bmc_passwd: Password for BMC authentication
+#   iso_path: URL or path to ISO for installation
+#
+# Usage:
+#   ansible-playbook redfish_os_install.yml --tags all
+#   ansible-playbook redfish_os_install.yml --tags power
+#   ansible-playbook redfish_os_install.yml --tags virtual_media -e iso_path=<path_or_url>
+#   ...
+#
+# Notes:
+# - credentials.yaml can be a YAML file with keys: bmc_ip, bmc_user, bmc_passwd, iso_path
+# - If variables are undefined, the playbook will prompt interactively
+#
+# Tags:
+#   - all: Run all tasks
+#   - power: Manage system power state (on/off)
+#   - power,on: Power the system on
+#   - power,off: Power the system off
+#   - boot: Configure boot device for installation
+#   - virtual_media: Insert and manage virtual media (ISO)
+#   - bios: Manage BIOS/UEFI settings
+#   - firmware: Perform firmware updates
+#   - user_management: Manage Redfish user accounts
+#   - inventory: Collect and save system inventory info
+
+- name: Redfish OS Installation and System Management
+  hosts: localhost
+  gather_facts: no
+
+  tasks:
+    - name: Power off the system via Redfish
+      community.general.redfish_power:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        power_state: "Off"
+      tags:
+        - power
+        - off
+
+    - name: Wait for system power off to complete
+      pause:
+        seconds: 30
+      tags:
+        - power
+        - off
+
+    - name: Set boot device to CD/Virtual Media for OS install
+      community.general.redfish_boot_device:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        boot_device: "Cd"
+        persistent: true
+      tags:
+        - boot
+
+    - name: Insert virtual media ISO for installation
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/1/VirtualMedia/1/Actions/VirtualMedia.InsertMedia"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        status_code: [200,204]
+        body_format: json
+        body:
+          Image: "{{ iso_path }}"
+          Inserted: true
+      tags:
+        - virtual_media
+
+    - name: Power on the system to start installation
+      community.general.redfish_power:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        power_state: "On"
+      tags:
+        - power
+        - on
+
+    - name: Wait for initial OS installation period
+      pause:
+        minutes: 15
+      tags:
+        - all
+
+    - name: Manage BIOS/UEFI Settings - Enable virtualization
+      community.general.redfish_config:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        setting_name: "Virtualization"
+        setting_value: "Enabled"
+      tags:
+        - bios
+
+    - name: Perform firmware update from URL
+      community.general.redfish_command:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        category: "Update"
+        command: "Install"
+        update_uri: "https://firmware-repo.example.com/firmware/update-file.bin"
+      tags:
+        - firmware
+
+    - name: Manage Redfish user account - Create new admin user
+      community.general.redfish_command:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        category: "Accounts"
+        command: "Create"
+        user_name: "newadmin"
+        user_password: "securepassword"
+        role_id: "Administrator"
+      tags:
+        - user_management
+
+    - name: Get system inventory information
+      community.general.redfish_info:
+        baseuri: "https://{{ bmc_ip }}/redfish/v1"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        category: "Systems"
+        command: "all"
+      register: system_inventory
+      tags:
+        - inventory
+
+    - name: Save system inventory to file
+      copy:
+        content: "{{ system_inventory | to_nice_json }}"
+        dest: "./system_inventory_{{ bmc_ip }}.json"
+      tags:
+        - inventory

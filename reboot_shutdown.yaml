@@ -1,0 +1,63 @@
+---
+# Playbook: Controlled Shutdown and Reboot of Linux Servers
+#
+# Usage examples:
+#  - Default: Reboot system gracefully (runs when no --tags specified)
+#      ansible-playbook reboot_shutdown.yaml
+#  - System reboot:
+#      ansible-playbook reboot_shutdown.yaml --tags reboot
+#  - Graceful shutdown (explicit):
+#      ansible-playbook reboot_shutdown.yaml --tags shutdown
+#  - Immediate power off:
+#      ansible-playbook reboot_shutdown.yaml --tags off
+#
+# Tags:
+#  - reboot: Reboot systems gracefully (default)
+#  - shutdown: Graceful system shutdown
+#  - off: Immediate power off
+#  - always: Runs always (for validation or setup if needed)
+#
+
+- name: Controlled shutdown and reboot of Linux servers
+  hosts: all
+  become: true
+  collections:
+    - community.general
+  vars:
+    shutdown_msg: "Server is shutting down via Ansible"
+    reboot_msg: "Reboot initiated by Ansible"
+    reboot_params:
+      timeout: 600
+      pre_reboot_delay: 5
+      post_reboot_delay: 60
+      test_command: uptime
+  tasks:
+    - name: Reboot the system gracefully (default task)
+      reboot:
+        msg: "{{ reboot_msg }}"
+        connect_timeout: "{{ reboot_params.timeout }}"
+        reboot_timeout: "{{ reboot_params.timeout }}"
+        pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
+        post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
+        test_command: "{{ reboot_params.test_command }}"
+      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
+      tags:
+        - reboot
+        - always
+
+    - name: Perform graceful shutdown
+      community.general.shutdown:
+        delay: 0
+        msg: "{{ shutdown_msg }}"
+      when: ansible_run_tags is defined and 'shutdown' in ansible_run_tags
+      tags:
+        - shutdown
+
+    - name: Perform immediate power off (shutdown -h now)
+      command: shutdown -h now
+      async: 1
+      poll: 0
+      when: ansible_run_tags is defined and 'off' in ansible_run_tags
+      tags:
+        - off
+
