@@ -58,8 +58,8 @@
     playname: "healthcheck_net"
     common_build: "/opt"
     common_bin: "/usr/local/bin"
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/healthcheck"
+    remote_results_dir: "/data/results/healthcheck"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 
   tasks:

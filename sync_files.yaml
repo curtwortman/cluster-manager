@@ -39,8 +39,8 @@
   gather_facts: yes
   vars:
     perform_dry_run: true
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/sync"
+    remote_results_dir: "/data/results/sync"
     datetime: ""
     log_prefix: "sync-dryrun"
     src_dest_map:

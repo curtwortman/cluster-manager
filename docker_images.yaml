@@ -31,8 +31,8 @@
   become: no
 
   vars:
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/docker"
+    remote_results_dir: "/data/results/docker"
     images_log: "docker-images-{{ ansible_hostname }}.{{ datetime }}.log"
     pull_log: "docker-pull-{{ ansible_hostname }}.{{ datetime }}.log"
     remove_log: "docker-remove-{{ ansible_hostname }}.{{ datetime }}.log"

@@ -16,7 +16,6 @@
 #  - shutdown: Graceful system shutdown
 #  - off: Immediate power off
 #  - always: Runs always (for validation or setup if needed)
-#
 
 - name: Controlled shutdown and reboot of Linux servers
   hosts: all

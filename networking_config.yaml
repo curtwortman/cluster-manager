@@ -35,8 +35,8 @@
     playname: "networking_config"
     common_build: "/opt"
     common_bin: "/usr/local/bin"
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/networking"
+    remote_results_dir: "/data/results/networking"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 

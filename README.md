@@ -65,7 +65,7 @@ host_key_checking = False
 remote_user = ubuntu
 ```
 
-Note that ```inventory.ini``` will contain a list of servers. Groups of children and vars reduce duplication.
+Note that `inventory.ini` will contain a list of servers. Groups of children and vars reduce duplication.
 
 ```ini
 # Group for AMD GPU monitoring servers
@@ -129,4 +129,3 @@ To run on a host defined in your inventory but limit to one host:
 ```bash
 ansible-playbook -i inventory.ini -l server1 playbook.yml
 ```
-

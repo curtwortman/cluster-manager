@@ -40,8 +40,8 @@
   become: yes
   vars:
     perform_dry_run: true               # Enable dry-run and prompt by default
-    local_results_dir: "./results"
-    remote_results_dir: "~/results"
+    local_results_dir: "./results/sync"
+    remote_results_dir: "~/results/sync"
     datetime: ""
     log_prefix: "rsync-dryrun"
     src_dest_map:

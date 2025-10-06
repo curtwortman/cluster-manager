@@ -1,6 +1,6 @@
 ---
-# =====================================================================
-# File: benchmark_rccl.yaml
+# Playbook: Benchmark RCCL
+#
 # Description:
 #   Automates RCCL benchmarking with multi-node GPU collective tests.
 #   Includes pre-checks for fabric ping, QoS (PFC + DCQCN), IB tests,
@@ -16,7 +16,6 @@
 #   - prechecks  : Run validation on fabric and QoS
 #   - benchmark  : Run RCCL benchmarks
 #   - fetch      : Fetch benchmark logs to controller
-# =====================================================================
 
 - name: RCCL Benchmark
   hosts: all
@@ -25,8 +24,8 @@
 
   vars:
     playname: "benchmark_rccl"
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/benchmark"
+    remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 

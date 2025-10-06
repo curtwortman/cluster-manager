@@ -55,7 +55,7 @@
     # default tests, override with -e "tests=['single_pass','all_lvl1']"
     tests: [all_lvl1]
     #tests: [all_lvl1, single_pass]
-    local_results_dir: "./results"
+    local_results_dir: "./results/agfhc"
     # AGFHC writes logs under /root/agfhc/logs automatically
     remote_results_dir: "/root/agfhc/logs"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"

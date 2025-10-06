@@ -30,7 +30,7 @@
 #   docker        - Install and configure Docker service
 #   ssh           - Manage OpenSSH service enablement and status
 #   summary       - Display final summary status
-#
+
 - name: Setup Ubuntu Server
   hosts: all
   become: yes

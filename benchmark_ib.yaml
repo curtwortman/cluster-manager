@@ -1,6 +1,6 @@
 ---
-# =====================================================================
-# File: benchmark_ib.yaml
+# Playbook: Benchmark InfiniBand
+#
 # Description:
 #   Automates InfiniBand (IB) benchmark (ib_write_bw) for CPU2CPU RDMA testing.
 #   Includes pre-checks for:
@@ -19,7 +19,6 @@
 #   - prechecks  : Run pre-check validations
 #   - benchmark  : Run ib_write_bw benchmark
 #   - fetch      : Fetch logs to controller
-# =====================================================================
 
 - name: InfiniBand Benchmark
   hosts: all
@@ -30,8 +29,8 @@
     playname: "benchmark-ib"
     common_build: "/opt"
     common_bin: "/usr/local/bin"
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/benchmark"
+    remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 

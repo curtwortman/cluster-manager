@@ -221,6 +221,7 @@
         msg: "Firmware update job failed with state: {{ job_status.json.TaskState }}"
       when: job_status.json.TaskState != 'Completed'
       tags: bkc_update
+      
     ### -----------------------------------------------------------
     ### POWER CYCLE PHASE I
     ### -----------------------------------------------------------

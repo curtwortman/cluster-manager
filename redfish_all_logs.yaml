@@ -35,7 +35,7 @@
       tags: [always]
 
   vars:
-    local_results_dir: "./results"
+    local_results_dir: "./results/redfish"
     bmc_ip: 192.168.1.109
     bmc_user: ADMIN
     bmc_passwd: IFGMOZUQYK

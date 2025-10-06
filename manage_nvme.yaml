@@ -1,5 +1,5 @@
 ---
-# Playbook: manage_nvme.yaml
+# Playbook: Manage NVMe Drives
 #
 # Description:
 #   This playbook snippet formats a given device if unformatted,

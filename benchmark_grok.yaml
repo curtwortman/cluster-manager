@@ -1,5 +1,6 @@
 ---
-# Playbook: grok-benchmark.yml
+# Playbook: Grok Benchmark
+#
 # Description:
 #   Automates setup and execution of the Grok-1 Benchmark Suite, including log retrieval.
 #
@@ -48,8 +49,8 @@
     playname: "benchmark-grok"
     repo_url: "https://github.com/cwortman-amd/grok-benchmark"
     repo_dest: "$HOME/workspace/grok-benchmark"
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/application"
+    remote_results_dir: "/data/results/application"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 

@@ -1,4 +1,4 @@
-# Playbook: Hugging Face scan-cache and optional model download collector
+# Playbook: HuggingFace scan cache and optional model download collector
 #
 # Description:
 # This playbook optionally downloads a Hugging Face model to remote cache then scans the cache
@@ -27,8 +27,8 @@
   become: no
 
   vars:
-    local_results_dir: "./results"
-    remote_results_dir: "/data/results"
+    local_results_dir: "./results/huggingface"
+    remote_results_dir: "/data/results/huggingface"
     scan_log: "hf-scan-cache-{{ ansible_hostname }}.{{ datetime }}.log"
     download_log: "hf-download-{{ ansible_hostname }}.{{ datetime }}.log"
 

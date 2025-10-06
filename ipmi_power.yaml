@@ -1,25 +1,112 @@
 ---
-- name: Power Control via IPMITOOL
+# Playbook: Power Control for Remote Server via IPMITOOL
+#
+# Description:
+#   This playbook executes IPMI chassis power functions from the local
+#   controller using ipmitool. By default, only power status is checked.
+#   All other operations (on, off, cycle, reset, soft, diag) are called
+#   using --tags. Credentials (IP, user, pass) are provided in external
+#   YAML file.
+#
+# Usage:
+#   ansible-playbook control_ipmi.yml
+#     -> displays remote server power status only
+#
+#   ansible-playbook control_ipmi.yml --tags "on"
+#     -> powers on the remote server
+#
+#   Available tags:
+#     on, off, cycle, reset, soft, diag
+#
+#   To run multiple tags:
+#     ansible-playbook control_ipmi.yml --tags "on,diag"
+#
+# Vars:
+#   External: bmc_creds.yml
+#     bmc_ip: <ip>
+#     bmc_user: <username>
+#     bmc_passwd: <password>
+
+- name: IPMI Power Control Playbook
   hosts: localhost
   connection: local
   gather_facts: false
 
+  vars_files:
+    - bmc_creds.yml
+
   tasks:
-    - name: Power on remote server via IPMI
+    - name: Check Power Status
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power status
+      register: status
+      ignore_errors: true
+
+    - debug:
+        msg: "{{ status.stdout_lines }}"
+
+    - name: Power On Server
       shell: >
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
-      register: power_on_result
+      register: on_result
       ignore_errors: true
+      tags: on
 
     - debug:
-        var: power_on_result.stdout_lines
+        msg: "{{ on_result.stdout_lines }}"
+      tags: on
 
-    - name: Power off remote server via IPMI
+    - name: Power Off Server
       shell: >
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
-      register: power_off_result
+      register: off_result
       ignore_errors: true
+      tags: off
 
     - debug:
-        var: power_off_result.stdout_lines
+        msg: "{{ off_result.stdout_lines }}"
+      tags: off
 
+    - name: Power Cycle Server
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power cycle
+      register: cycle_result
+      ignore_errors: true
+      tags: cycle
+
+    - debug:
+        msg: "{{ cycle_result.stdout_lines }}"
+      tags: cycle
+
+    - name: Power Reset Server (Hard Reset)
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power reset
+      register: reset_result
+      ignore_errors: true
+      tags: reset
+
+    - debug:
+        msg: "{{ reset_result.stdout_lines }}"
+      tags: reset
+
+    - name: Power Soft (ACPI Soft-Shutdown)
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power soft
+      register: soft_result
+      ignore_errors: true
+      tags: soft
+
+    - debug:
+        msg: "{{ soft_result.stdout_lines }}"
+      tags: soft
+
+    - name: Power Diagnostic Interrupt
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power diag
+      register: diag_result
+      ignore_errors: true
+      tags: diag
+
+    - debug:
+        msg: "{{ diag_result.stdout_lines }}"
+      tags: diag
