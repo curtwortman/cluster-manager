@@ -1,0 +1,190 @@
+
+
+# Playbook: System Information
+#
+# Description:
+#   Collects basic or detailed system info.
+#   - basic: text summary
+#   - detailed: detailed commands output (text) and fetch log to local
+#   - detailed_json: detailed JSON facts from Ansible setup
+#
+# Usage:
+#   ansible-playbook sys_info.yaml --tags basic
+#   ansible-playbook sys_info.yaml --tags detailed
+#   ansible-playbook sys_info.yaml --tags detailed_json
+#
+# Tags:
+#   basic          Basic system info summary (text)
+#   detailed       Detailed system info (text commands and log fetch)
+#   detailed_json  Detailed system info as JSON (ansible facts)
+#
+
+- name: System Information Collection
+  hosts: all
+  become: no
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set datetime for reference
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+  vars:
+    playname: "sys_info"
+    remote_results_dir: "/data/results/sys_info"
+    local_results_dir: "./results/sys_info"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  tasks:
+
+    - name: Ensure remote results directory exists
+      become: yes
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
+
+    - name: Ensure local results directory exists on control node
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+    # -----------------------------------
+    # BASIC SYSTEM INFO (stdout)
+    # -----------------------------------
+    - name: Gather basic system info summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Cmdline: $(cat /proc/cmdline)"
+          echo "Uptime: $(uptime -p)"
+        } 2>&1
+      register: basic_info
+      changed_when: false
+      tags: basic
+
+    - name: Display basic system info on stdout
+      ansible.builtin.debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: basic
+
+    # -----------------------------------
+    # DETAILED SYSTEM INFO (text)
+    # -----------------------------------
+    - name: Gather detailed system diagnostics and environment info as text and save to log
+      shell: |
+        {
+          echo "======= DETAILED SYSTEM INFORMATION ======="
+          set -x
+          date
+
+          echo "=== CPU Info ==="
+          lscpu
+
+          echo "=== Kernel and System Info ==="
+          uname -a
+
+          echo "=== OS Release Info ==="
+          cat /etc/lsb-release
+
+          echo "=== Environment Variables ==="
+          env
+
+          echo "=== Compiler Versions ==="
+          gcc --version
+          ldd --version
+          x86_64-linux-gnu-ld -v || true
+
+          echo "=== Python Versions and Packages ==="
+          python3 --version
+          pip list || true
+          pip check || true
+
+          echo "=== Kernel and NUMA Settings ==="
+          cat /proc/cmdline
+          cat /proc/sys/kernel/numa_balancing || true
+          cat /sys/kernel/mm/transparent_hugepage/enabled || true
+          cat /sys/kernel/mm/transparent_hugepage/defrag || true
+
+          echo "=== CPU Power and Frequency Control ==="
+          cat /sys/devices/system/cpu/smt/control || true
+          cat /sys/devices/system/cpu/cpufreq/boost || true
+          sudo cpupower idle-info || true
+          sudo cpupower frequency-info || true
+
+          echo "=== User Limits ==="
+          ulimit -a
+
+          echo "=== Hardware Info ==="
+          sudo dmidecode || true
+          sudo lspci -vvv
+
+          set +x
+        } > "{{ log }}" 2>&1
+      changed_when: false
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
+      tags: detailed
+
+    - name: Display detailed system info log content on stdout
+      shell: cat "{{ log }}"
+      register: detailed_log_output
+      changed_when: false
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
+      tags: detailed
+
+    - name: Show detailed system info on stdout
+      ansible.builtin.debug:
+        msg: "{{ detailed_log_output.stdout_lines }}"
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
+      tags: detailed
+
+    - name: Fetch detailed system info log file to local_results_dir
+      fetch:
+        src: "{{ log }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+        flat: yes
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
+      tags: detailed
+
+    # -----------------------------------
+    # DETAILED JSON SYSTEM INFO (ansible.builtin.setup)
+    # -----------------------------------
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Display system info facts in JSON format
+      ansible.builtin.debug:
+        var: system_info_json.ansible_facts
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Save system info facts to JSON file on remote host
+      copy:
+        content: "{{ system_info_json.ansible_facts | to_nice_json }}"
+        dest: "{{ log | regex_replace('\\.log$', '.json') }}"
+        mode: '0644'
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Fetch detailed system info JSON file to local_results_dir
+      fetch:
+        src: "{{ log | regex_replace('\\.log$', '.json') }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.json"
+        flat: yes
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
