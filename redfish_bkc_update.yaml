@@ -43,7 +43,7 @@
 #   - OEM-specific Redfish API paths are parameterized for flexibility
 
 - name: Update AMD Instinct platform BKC via Redfish
-  hosts: all
+  hosts: bmc_servers
   connection: local
   gather_facts: no
 
@@ -57,6 +57,7 @@
     programming_wait: 900
     bkc_target_version: "01.25.01.03"
     bkc_pldm_file: /data/system/AMD_MI350_355H_01.25.13.09.76.pldm
+    local_results_dir: "./results/healthcheck"
 
   tasks:
 
@@ -221,7 +222,7 @@
         msg: "Firmware update job failed with state: {{ job_status.json.TaskState }}"
       when: job_status.json.TaskState != 'Completed'
       tags: bkc_update
-      
+
     ### -----------------------------------------------------------
     ### POWER CYCLE PHASE I
     ### -----------------------------------------------------------

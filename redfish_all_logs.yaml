@@ -21,7 +21,7 @@
 #   clear: Clear all logs (tag only, not default)
 
 - name: Redfish Manage All-Logs
-  hosts: all
+  hosts: bmc_servers
   connection: local
   gather_facts: false
 
@@ -35,12 +35,8 @@
       tags: [always]
 
   vars:
-    local_results_dir: "./results/redfish"
-    bmc_ip: 192.168.1.109
-    bmc_user: ADMIN
-    bmc_passwd: IFGMOZUQYK
-    oem_path: "Oem/Supermicro/MI355X"
     system_id: UBB
+    local_results_dir: "./results/redfish"
 
   tasks:
     - name: Check Redfish system power status

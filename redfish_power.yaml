@@ -32,7 +32,7 @@
 #   - on: Power on action
 
 - name: Server Power Management using Redfish
-  hosts: all
+  hosts: bmc_servers
   gather_facts: false
   collections:
     - community.general

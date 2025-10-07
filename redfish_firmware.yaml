@@ -14,6 +14,7 @@
 #
 # Usage:
 #   ansible-playbook playbook.yaml --tags all
+#   ansible-playbook playbook.yaml --tags inventory
 #   ansible-playbook playbook.yaml --tags bios
 #   ansible-playbook playbook.yaml --tags bmc
 #   ansible-playbook playbook.yaml --tags bkc
@@ -29,6 +30,7 @@
 #
 # Tags:
 #   - all: Runs firmware checks, BIOS save, get BMC time
+#   - inventory: Collects the firmware inventory
 #   - bios: Query and display BIOS firmware versions
 #   - bmc: Query and display BMC firmware versions
 #   - bkc: Query and display current firmware bundle info (BKC)
@@ -43,9 +45,18 @@
 #   - set_manager_nic: Set/change BMC Manager NIC IP address (tag only, not default)
 
 - name: Redfish Firmware/BIOS/BMC/Time Playbook
-  hosts: all
+  hosts: bmc_servers
   connection: local
   gather_facts: false
+
+  pre_tasks:
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
 
   vars:
     bios_dumpfile: "./bios_{{ bmc_ip }}.json"
@@ -54,6 +65,7 @@
     # Use UTC time, ISO8601 format; modify as needed
     current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
     datetime_local_offset: "+00:00"
+    local_results_dir: "./results/redfish"
 
   tasks:
     # --- Firmware Inventory ---
@@ -69,6 +81,11 @@
         return_content: yes
         status_code: 200
       register: firmware_inventory
+      tags: inventory, bios, bmc, all
+
+    - name: Display firmware inventory on stdout
+      ansible.builtin.debug:
+        msg: "{{ firmware_inventory }}"
       tags: inventory, bios, bmc, all
 
     - name: Get detailed firmware info for each member
@@ -90,7 +107,7 @@
 
     - name: Save Redfish firmware inventory to local file
       copy:
-        dest: "./redfish_inventory_{{ bmc_ip }}.json"
+        dest: "{{ local_results_dir }}/redfish_inventory_{{ bmc_ip }}.json"
         content: "{{ firmware_member_details.results | map(attribute='json') | list | to_nice_json }}"
       tags: inventory, all
 
@@ -115,21 +132,21 @@
       tags: bkc, all
 
     # --- BMC Info ---
-    #- name: Collect BMC firmware versions (e.g., BMCImage1, BMCImage2)
-    #  set_fact:
-    #    bmc_versions: "{{ bmc_versions | default({}) | combine({ item.json.Name: item.json.Version }) }}"
-    #  when: item.json.Name is defined and item.json.Name is search('BMCImage[12]') and item.json.Version is defined
-    #  loop: "{{ firmware_member_details.results }}"
-    #  tags: bmc, all
+    - name: Collect BMC firmware versions (e.g., BMC)
+      set_fact:
+        bmc_versions: "{{ bmc_versions | default({}) | combine({ item.json.Name: item.json.Version }) }}"
+      when: item.json.Name is defined and item.json.Name is search('BMC') and item.json.Version is defined
+      loop: "{{ firmware_member_details.results }}"
+      tags: bmc, all
 
-    #- name: Display BMC firmware versions
-    #  debug:
-    #    msg: |
-    #      BMC Firmware Versions:
-    #      {% for name, version in bmc_versions.items() %}
-    #      - {{ name }}: {{ version }}
-    #      {% endfor %}
-    #  tags: bmc, all
+    - name: Display BMC firmware versions
+      debug:
+        msg: |
+          BMC Firmware Versions:
+          {% for name, version in bmc_versions.items() %}
+          - {{ name }}: {{ version }}
+          {% endfor %}
+      tags: bmc, all
 
     # --- Get BMC Time ---
     - name: Get BMC time (Redfish Manager)
@@ -169,6 +186,7 @@
             "DateTimeLocalOffset": "{{ datetime_local_offset }}"
           }
         status_code: 200
+      when: ansible_run_tags is defined and 'bmc_time_set' in ansible_run_tags
       tags: bmc_time_set
 
     # --- BIOS Info ---
@@ -191,7 +209,7 @@
     # --- BIOS Save ---
     - name: Query current BIOS configuration
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -221,6 +239,7 @@
         src: "{{ bios_loadfile }}"
       register: bios_load_json
       when: stat_bios_load.stat.exists
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Apply loaded BIOS settings
@@ -249,6 +268,7 @@
         headers: { Content-Type: "application/json" }
         body: "{}"
         status_code: 200
+      when: ansible_run_tags is defined and 'bios_reset' in ansible_run_tags
       tags: bios_reset
 
     # --- Boot Order ---
@@ -272,6 +292,7 @@
           Boot Order:
           {{ boot_order_info.json.Boot.BootOrder | default('No BootOrder property found') }}
       tags: boot, all
+
     - name: Set Boot Order (UEFI)
       uri:
         url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/"
@@ -288,7 +309,9 @@
             }
           }
         status_code: 200
+      when: ansible_run_tags is defined and 'set_boot_order' in ansible_run_tags
       tags: set_boot_order
+
     - name: Get Manager NIC info (Redfish)
       uri:
         url: "https://{{ bmc_ip }}/redfish/v1/Managers/1/EthernetInterfaces"
@@ -345,5 +368,6 @@
             ]
           }
         status_code: 200
+      when: ansible_run_tags is defined and 'set_manager_nic' in ansible_run_tags
       tags: set_manager_nic
 

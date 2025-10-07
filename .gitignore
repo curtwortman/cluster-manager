@@ -3,3 +3,5 @@ build/
 results/
 config/
 *.gz
+*.json
+*.log

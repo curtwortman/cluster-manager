@@ -39,7 +39,7 @@
 #   - inventory: Collect and save system inventory info
 
 - name: Redfish OS Installation and System Management
-  hosts: localhost
+  hosts: bmc_servers
   gather_facts: no
 
   tasks:
