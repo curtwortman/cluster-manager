@@ -28,7 +28,7 @@
 #     bmc_passwd: <password>
 
 - name: IPMI Power Control Playbook
-  hosts: localhost
+  hosts: bmc_servers
   connection: local
   gather_facts: false
 
@@ -50,6 +50,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
       register: on_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'on' in ansible_run_tags
       tags: on
 
     - debug:
@@ -61,6 +62,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
       register: off_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'off' in ansible_run_tags
       tags: off
 
     - debug:
@@ -72,6 +74,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power cycle
       register: cycle_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'cycle' in ansible_run_tags
       tags: cycle
 
     - debug:
@@ -83,6 +86,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power reset
       register: reset_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'reset' in ansible_run_tags
       tags: reset
 
     - debug:
@@ -94,6 +98,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power soft
       register: soft_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'soft' in ansible_run_tags
       tags: soft
 
     - debug:
@@ -105,6 +110,7 @@
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power diag
       register: diag_result
       ignore_errors: true
+      when: ansible_run_tags is defined and 'diag' in ansible_run_tags
       tags: diag
 
     - debug:

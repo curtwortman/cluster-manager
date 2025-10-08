@@ -40,6 +40,7 @@
 
 - name: Redfish OS Installation and System Management
   hosts: bmc_servers
+  connection: local
   gather_facts: no
 
   tasks:

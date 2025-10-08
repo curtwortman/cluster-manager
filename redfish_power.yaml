@@ -33,6 +33,7 @@
 
 - name: Server Power Management using Redfish
   hosts: bmc_servers
+  connection: local
   gather_facts: false
   collections:
     - community.general
@@ -71,12 +72,12 @@
         headers:
           Accept: "application/json"
       register: current_state
-      tags: status, off, shutdown, restart, on
+      # Runs always, to get status by default (no tags restriction)
 
     - name: Display current power state
       debug:
-        msg: "{{ inventory_hostname }}: {{ current_state.json.PowerState | default('Unknown') }}"
-      tags: status
+        msg: "{{ inventory_hostname }}: PowerState={{ current_state.json.PowerState | default('Unknown') }}"
+      # Also runs always to display power status without tags
 
     - name: Set power_action based on tag
       set_fact:
@@ -140,6 +141,5 @@
 
     - name: Display final power state
       debug:
-        msg: "{{ inventory_hostname }}: {{ final_state.json.PowerState | default('Unknown') }}"
+        msg: "{{ inventory_hostname }}: Final PowerState={{ final_state.json.PowerState | default('Unknown') }}"
       tags: status
-

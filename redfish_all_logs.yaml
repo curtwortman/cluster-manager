@@ -194,5 +194,5 @@
         - Dump
         - EventLog
         - DiagLogs
-      when: ansible_run_tags clear is defined
+      when: ansible_run_tags is defined and 'clear' in ansible_run_tags
       tags: clear
