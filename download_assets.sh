@@ -30,4 +30,7 @@ docker save -o rocm--sgl-dev--v0.5.3-rocm700-mi35x-20251007-atten-opt.tar rocm/s
 docker pull rocm/sgl-dev:v0.5.3-rocm700-mi35x-20251007-fav3-asm
 docker save -o rocm--sgl-dev--v0.5.3-rocm700-mi35x-20251007-fav3-asm.tar rocm/sgl-dev:v0.5.3-rocm700-mi35x-20251007-fav3-asm
 
+echo "Generate checksums"
+find . -type f -exec md5sum {} + > md5sums.txt
+
 echo "All Docker images, models, and tokenizers have been downloaded successfully."
