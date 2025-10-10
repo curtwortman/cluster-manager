@@ -138,7 +138,7 @@
       ansible.posix.synchronize:
         mode: pull
         src: /root/agfhc/logs/
-        dest: ./results/agfhc_logs/{{ inventory_hostname }}/
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/"
         recursive: yes
       delegate_to: localhost
       tags: [fetch]

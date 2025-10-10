@@ -10,6 +10,8 @@
 # Tags:
 #   - clone   : Clone or update the GitHub repository
 #   - setup   : Source the setup.sh environment
+#   - micro   : Run the micro.sh benchmark
+#   - run     : Run the run.sh benchmark
 #   - test    : Run the test.sh regression suite
 #   - analyze : Post-process logs and generate summary csv
 #   - fetch   : Copy benchmark logs from remote node(s) to controller
@@ -71,9 +73,25 @@
         executable: /bin/bash
       tags: [setup]
 
+    - name: Run regression micro benchmarks (micro.sh)
+      ansible.builtin.shell: |
+        ./micro.sh | tee "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [micro]
+
+    - name: Run benchmark (run.sh)
+      ansible.builtin.shell: |
+        ./run.sh | tee "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [run]
+
     - name: Run regression test benchmarks (test.sh)
       ansible.builtin.shell: |
-        ./test.sh --all | tee "{{ log }}"
+        ./test.sh -t grok1 | tee "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
