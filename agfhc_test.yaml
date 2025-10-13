@@ -22,7 +22,7 @@
 #   - Installation path is fixed to /opt/amd/agfhc
 
 - name: Install and Run AGFHC
-  hosts: all
+  hosts: ubuntu_servers
   become: true
 
   pre_tasks:

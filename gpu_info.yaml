@@ -18,7 +18,7 @@
 #   - all: Run all tasks
 
 - name: AMD GPU Information and Monitoring
-  hosts: all
+  hosts: ubuntu_servers
   become: true
 
   tasks:

@@ -21,7 +21,7 @@
 #   - fetch      : Fetch logs to controller
 
 - name: InfiniBand Benchmark
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   gather_facts: no
 

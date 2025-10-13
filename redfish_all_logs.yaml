@@ -37,6 +37,7 @@
   vars:
     system_id: UBB
     local_results_dir: "./results/redfish"
+    all_logs_file: "{{ local_results_dir }}/all_logs_{{ bmc_ip }}.tar.gz"
 
   tasks:
     - name: Check Redfish system power status
@@ -122,32 +123,9 @@
       when: collect_diaglogs.json is defined and collect_diaglogs.json['@odata.id'] is defined
       tags: collect
 
-    - name: Wait for Task completion
+    - name: Get diagnostic log entries
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment | default('') }}{{ task_uri | default('') }}"
-        method: GET
-        user: "{{ bmc_user }}"
-        password: "{{ bmc_passwd }}"
-        force_basic_auth: true
-        validate_certs: false
-        headers:
-          Accept: "application/json"
-        return_content: true
-        status_code: 200
-      register: task_status
-      until: task_status.json.TaskState == 'Completed'
-      retries: 40
-      delay: 15
-      tags: collect
-
-    - name: Dump Task/0 status JSON
-      debug:
-        var: monitor_task_0.json
-      tags: collect
-
-    - name: Confirm GetAllLogs event exists
-      uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}/LogServices/DiagLogs/Entries/"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/UBB/LogServices/DiagLogs/Entries"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -160,9 +138,34 @@
       register: diag_log_entries
       tags: download
 
-    - name: Download AllLogs attachment to host
+    - name: Extract latest log entry id
+      set_fact:
+        latest_entry_id: "{{ (diag_log_entries.json.Members | map(attribute='Id') | map('int') | list | max) | string }}"
+      when: diag_log_entries.json.Members is defined and diag_log_entries.json.Members | length > 0
+      tags: download
+
+    - name: Wait for log task to be available (if necessary)
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}/LogServices/DiagLogs/Entries/1/attachment"
+        url: "https://{{ bmc_ip }}/redfish/v1/TaskService/Tasks/{{ latest_entry_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: task_status
+      until: task_status.json is defined and (task_status.json.TaskState | default('') == 'Completed')
+      retries: 40
+      delay: 15
+      when: latest_entry_id is defined
+      tags: download
+
+    - name: Download AllLogs attachment
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/UBB/LogServices/DiagLogs/Entries/{{ latest_entry_id }}/attachment"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -176,7 +179,7 @@
     - name: Save AllLogs tar.gz file locally
       copy:
         content: "{{ all_logs_attachment.content }}"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}_AllLogs.tar.gz"
+        dest: "{{ all_logs_file }}"
       when: all_logs_attachment is defined
       tags: download
 

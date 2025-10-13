@@ -20,7 +20,7 @@
 #
 
 - name: System Information Collection
-  hosts: all
+  hosts: ubuntu_servers
   become: no
   gather_facts: yes
 
@@ -70,6 +70,7 @@
           echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
           echo "Cmdline: $(cat /proc/cmdline)"
           echo "Uptime: $(uptime -p)"
+          echo "Disk Space: $(df -a)"
         } 2>&1
       register: basic_info
       changed_when: false

@@ -28,7 +28,7 @@
 # =====================================================================
 
 - name: Configure AMD AI-NIC networking
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
 
   vars:

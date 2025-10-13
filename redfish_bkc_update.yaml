@@ -51,12 +51,13 @@
     redfish_base_url: "https://{{ bmc_ip }}:443"
     retry_delay: 5
     retry_attempts: 5
-    redfish_update_target: "/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
     redfish_oem_path: "redfish/v1/Oem/Supermicro/MI300X"
     power_off_dwell: 300
     programming_wait: 900
-    bkc_target_version: "01.25.01.03"
-    bkc_pldm_file: /data/system/AMD_MI350_355H_01.25.13.09.76.pldm
+    #bkc_target_version: "01.25.01.03"
+    #bkc_pldm_file: /data/system/AMD_MI350_355H_01.25.13.09.76.pldm
+    bkc_target_version: "01.25.03.12"
+    bkc_pldm_file: "AMD_MI300X_01.25.03.12.76.pldm"
     local_results_dir: "./results/healthcheck"
 
   tasks:
@@ -146,10 +147,15 @@
         msg: "Current BKC version: {{ bkc_version_response.json.Oem.AMD.VersionID.ComponentDetails | default('unknown') }}"
       tags: bkc_version
 
-    - name: Load BKC PLDM firmware content on controller
+    - name: Read local PLDM firmware bytes
       set_fact:
         pldm_file_content: "{{ lookup('file', bkc_pldm_file, wantbytes=True) }}"
       delegate_to: localhost
+      run_once: true
+
+    - name: Debug file content length
+      debug:
+        msg: "Loaded firmware file content length: {{ pldm_file_content | length }}"
 
     - name: Upload PLDM firmware for BKC update
       uri:
@@ -167,45 +173,33 @@
             content: "{{ pldm_file_content }}"
             filename: "{{ bkc_pldm_file | basename }}"
             type: application/octet-stream
-          UpdateParameters: '{"Targets":["{{ redfish_update_target }}"],"@Redfish.OperationApplyTime":"OnReset"}'
+          UpdateParameters: '{"Targets":["/redfish/v1/UpdateService/FirmwareInventory/bundle_active"],"@Redfish.OperationApplyTime":"OnReset"}'
         status_code:
           - 200
           - 202
+          - 400     # Accept 400 as H14 workaround but NOT 403 or 404
       register: upload_response
       retries: 5
       delay: 120
-      until: "'status' in upload_response and upload_response.status in [200, 202]"
+      until: >
+        upload_response is defined
+        and 'status' in upload_response
+        and upload_response.status not in [403, 404]
+        and upload_response.status in [200, 202, 400]
+      failed_when: upload_response.status in [403, 404]
       tags: bkc_update
 
-    - name: Upload PLDM firmware for BKC update
-      uri:
-        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/upload"
-        method: POST
-        user: "{{ bmc_user }}"
-        password: "{{ bmc_passwd }}"
-        force_basic_auth: yes
-        validate_certs: no
-        headers:
-          Content-Type: multipart/form-data
-        body_format: form-multipart
-        body:
-          UpdateFile:
-            src: "{{ bkc_pldm_file }}"
-            filename: "{{ bkc_pldm_file | basename }}"
-            type: application/octet-stream
-          UpdateParameters: '{"Targets":["{{ redfish_update_target }}"],"@Redfish.OperationApplyTime":"OnReset"}'
-        status_code:
-          - 200
-          - 202
-      register: upload_response
-      retries: 5
-      delay: 120
-      until: "'status' in upload_response and upload_response.status in [200, 202]"
-      tags: bkc_update
+    - name: Show upload response JSON
+      debug:
+        var: upload_response
+
+    - name: Set job URI fact
+      set_fact:
+        job_uri: "{{ upload_response.json.TaskMonitor | default(upload_response.location | default(upload_response.json['@odata.id'] | default(None))) }}"
 
     - name: Wait for firmware update job to complete
       uri:
-        url: "{{ redfish_base_url }}{{ upload_response.json.task.uri }}"
+        url: "{{ redfish_base_url }}{{ job_uri }}"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -214,7 +208,7 @@
       register: job_status
       retries: 60
       delay: 15
-      until: job_status.json.TaskState in ['Completed', 'Exception', 'Killed'] or job_status.status != 200
+      until: job_status.json.TaskState is defined and job_status.json.TaskState in ['Completed', 'Exception', 'Killed']
       tags: bkc_update
 
     - name: Fail if firmware update job did not succeed

@@ -45,7 +45,7 @@
       restart: ForceRestart
       on: On
     system_id: "1"
-    timeout: 30
+    max_timeout: 30
     max_wait: 300
 
   tasks:
@@ -66,7 +66,7 @@
         password: "{{ bmc_passwd }}"
         force_basic_auth: true
         validate_certs: false
-        timeout: "{{ timeout }}"
+        timeout: "{{ max_timeout }}"
         return_content: true
         status_code: 200
         headers:
@@ -106,7 +106,8 @@
         body:
           ResetType: "{{ power_action }}"
       register: power_result
-      when: power_action is defined
+      when: power_action is defined and
+        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
       tags:
         - off
         - shutdown
@@ -121,7 +122,7 @@
         password: "{{ bmc_passwd }}"
         force_basic_auth: true
         validate_certs: false
-        timeout: "{{ timeout }}"
+        timeout: "{{ max_timeout }}"
         return_content: true
         status_code: 200
         headers:
@@ -132,7 +133,8 @@
       until: >
         final_state.json.PowerState is defined and
         (final_state.json.PowerState == 'Off' or final_state.json.PowerState == 'On')
-      when: power_action is defined
+      when: power_action is defined and
+        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
       tags:
         - off
         - shutdown
@@ -141,5 +143,12 @@
 
     - name: Display final power state
       debug:
-        msg: "{{ inventory_hostname }}: Final PowerState={{ final_state.json.PowerState | default('Unknown') }}"
-      tags: status
+        msg: "{{ inventory_hostname }}: PowerState={{ final_state.json.PowerState | default('Unknown') }}"
+      when: power_action is defined and
+        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
+      tags:
+        - off
+        - shutdown
+        - restart
+        - on
+

@@ -34,7 +34,7 @@
 #
 
 - name: GPU System Health Check and Run
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   gather_facts: yes
 

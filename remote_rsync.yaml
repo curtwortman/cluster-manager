@@ -35,7 +35,7 @@
 #   - SSH access with privileges to perform file operations.
 
 - name: Async sync multiple directories with rsync dry run log
-  hosts: all
+  hosts: ubuntu_servers
   gather_facts: yes
   become: yes
   vars:

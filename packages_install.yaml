@@ -35,7 +35,7 @@
 #   all                  - Run all tasks
 
 - name: Packages Install
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
 
   vars:

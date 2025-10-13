@@ -24,7 +24,7 @@
 #   - uninstall: Uninstall ROCm packages and clean repos
 
 - name: Install or Uninstall AMD ROCm and AMDGPU
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
 
   vars:
@@ -214,13 +214,6 @@
       delegate_to: localhost
       tags: always
 
-    - name: Set reboot confirmation answer as global fact
-      set_fact:
-        reboot_confirm_input: "{{ reboot_confirm.user_input | default('') }}"
-      run_once: true
-      delegate_to: localhost
-      tags: always
-
     - name: Reboot system if user confirmed
       ansible.builtin.reboot:
         msg: "Reboot initiated by Ansible after ROCm install/uninstall"
@@ -229,5 +222,5 @@
         post_reboot_delay: 30
         connect_timeout: 5
         test_command: uptime
-      when: reboot_confirm_input | lower == 'yes'
+      when: reboot_confirm.user_input | default('') | lower == 'yes'
       tags: always

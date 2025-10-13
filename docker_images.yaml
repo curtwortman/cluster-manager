@@ -26,7 +26,7 @@
 #   - community.docker collection installed for docker_image module
 
 - name: Docker images list with optional pull and remove
-  hosts: all
+  hosts: ubuntu_servers
   gather_facts: yes
   become: no
 

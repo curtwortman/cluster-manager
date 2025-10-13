@@ -35,7 +35,7 @@
 #   - SSH access with privileges to perform file operations.
 
 - name: Async sync multiple directories with synchronize dry run and user confirmation
-  hosts: all
+  hosts: ubuntu_servers
   gather_facts: yes
   vars:
     perform_dry_run: true

@@ -59,13 +59,14 @@
       tags: [always]
 
   vars:
-    bios_dumpfile: "./bios_{{ bmc_ip }}.json"
+    local_results_dir: "./results/redfish"
+    inventory_dumpfile: "{{ local_results_dir }}/inventory_{{ bmc_ip }}.json"
+    bios_dumpfile: "{{ local_results_dir}}/bios_{{ bmc_ip }}.json"
     bios_loadfile: "./bios_to_load.json"
     bios_reset_action: false
     # Use UTC time, ISO8601 format; modify as needed
     current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
     datetime_local_offset: "+00:00"
-    local_results_dir: "./results/redfish"
 
   tasks:
     # --- Firmware Inventory ---
@@ -107,7 +108,7 @@
 
     - name: Save Redfish firmware inventory to local file
       copy:
-        dest: "{{ local_results_dir }}/redfish_inventory_{{ bmc_ip }}.json"
+        dest: "{{ inventory_dumpfile }}"
         content: "{{ firmware_member_details.results | map(attribute='json') | list | to_nice_json }}"
       tags: inventory, all
 
@@ -232,6 +233,7 @@
       stat:
         path: "{{ bios_loadfile }}"
       register: stat_bios_load
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Load BIOS settings file for update

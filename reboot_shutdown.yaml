@@ -18,7 +18,7 @@
 #  - always: Runs always (for validation or setup if needed)
 
 - name: Controlled shutdown and reboot of Linux servers
-  hosts: all
+  hosts: ubuntu_servers
   become: true
   collections:
     - community.general
@@ -31,6 +31,17 @@
       post_reboot_delay: 60
       test_command: uptime
   tasks:
+
+    - name: Show current system info
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          Uptime: {{ ansible_uptime_seconds // 3600 }} hours
+          Explicite Tags: reboot, shutdown, off
+      tags: always
+
     - name: Reboot the system gracefully (default task)
       reboot:
         msg: "{{ reboot_msg }}"
@@ -44,19 +55,27 @@
         - reboot
         - always
 
+    - name: Show system info after reboot
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          Uptime: {{ ansible_uptime_seconds // 3600 }} hours
+      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
+      tags: reboot
+
     - name: Perform graceful shutdown
       community.general.shutdown:
         delay: 0
         msg: "{{ shutdown_msg }}"
       when: ansible_run_tags is defined and 'shutdown' in ansible_run_tags
-      tags:
-        - shutdown
+      tags: shutdown
 
     - name: Perform immediate power off (shutdown -h now)
       command: shutdown -h now
       async: 1
       poll: 0
       when: ansible_run_tags is defined and 'off' in ansible_run_tags
-      tags:
-        - off
+      tags: off
 

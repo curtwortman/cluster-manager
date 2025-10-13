@@ -21,7 +21,7 @@
 #   all     - Run all installs together
 
 - name: Install OpenMPI, UCX, RCCL and ANP Library
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   vars:
     common_build: "/opt"                 # Base build path

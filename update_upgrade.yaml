@@ -24,7 +24,7 @@
 #  - all: Run all tasks sequentially (default)
 #
 - name: Update and Upgrade Ubuntu servers
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   vars:
     cache_valid_time: 3600
@@ -39,7 +39,7 @@
     dist_upgrade_enable: false    # default disables apt-get dist-upgrade
     upgrade_hwe: false            # default disables HWE kernel upgrade
     kernel_hold: false            # hold specific kernel
-    kernel_version: "6.8.0-65-generic"
+    kernel_version: "6.8.0-85-generic"
   handlers:
     - name: Update GRUB
       command: update-grub

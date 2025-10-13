@@ -29,7 +29,7 @@
 #   - debug: Check and display GRUB state
 
 - name: Update GRUB settings on Ubuntu
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
 
   vars:

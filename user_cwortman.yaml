@@ -23,7 +23,7 @@
 #   - hf_home: Update HF_HOME variable in .bashrc
 
 - name: Deploy User Setup
-  hosts: all
+  hosts: ubuntu_servers
   gather_facts: true
   become_user: "{{ user | default(ansible_user) }}"
   vars:

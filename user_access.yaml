@@ -18,7 +18,7 @@
 #   - visudo: Tasks updating sudoers for passwordless sudo
 
 - name: Ensure user access and group membership
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   vars:
     user: "{{ ansible_env.USER }}"

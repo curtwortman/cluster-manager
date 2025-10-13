@@ -42,7 +42,7 @@
 #   - summary: Display setup summary
 
 - name: Ubuntu Desktop Environment Setup
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
 
   vars:

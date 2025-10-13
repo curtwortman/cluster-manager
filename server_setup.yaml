@@ -32,7 +32,7 @@
 #   summary       - Display final summary status
 
 - name: Setup Ubuntu Server
-  hosts: all
+  hosts: ubuntu_servers
   become: yes
   gather_facts: yes
 

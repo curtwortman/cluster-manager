@@ -28,7 +28,7 @@
 #
 
 - name: CPU Health Check Setup and Run
-  hosts: all
+  hosts: ubuntu_servers
   become: no
   gather_facts: yes
 

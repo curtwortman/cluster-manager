@@ -18,7 +18,7 @@
 #   - sshd_config: Tasks updating SSH daemon configuration for user access
 
 - name: Setup new user access with SSH and group memberships
-  hosts: all
+  hosts: ubuntu_servers
   become: true
   vars:
     user: null

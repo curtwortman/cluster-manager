@@ -22,7 +22,7 @@
 #   - Results will be stored in ./results on the controller.
 
 - name: Run Grok-1 Benchmark Suite
-  hosts: all
+  hosts: ubuntu_servers
   become: false
 
   pre_tasks:
@@ -63,7 +63,7 @@
         dest: "{{ repo_dest }}"
         version: main
         update: yes
-      tags: [clone]
+      tags: [always, clone]
 
     - name: Source setup.sh to initialize environment
       ansible.builtin.shell: |
@@ -110,5 +110,5 @@
         src: "{{ log }}"
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
-      tags: [fetch]
+      tags: [always, fetch]
 
