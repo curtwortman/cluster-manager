@@ -1,0 +1,177 @@
+---
+# Playbook: net_info.yaml
+#
+# Description:
+#   Collects basic or detailed networking info.
+#   - basic: text summary to stdout
+#   - detailed: detailed command outputs saved to remote log and fetched locally
+#   - detailed_json: detailed JSON facts from Ansible setup
+#
+# Usage:
+#   ansible-playbook net_info.yaml --tags basic
+#   ansible-playbook net_info.yaml --tags detailed
+#   ansible-playbook net_info.yaml --tags detailed_json
+#
+# Tags:
+#   basic          Basic system info summary (text)
+#   detailed       Detailed system info (command outputs + log fetch)
+#   detailed_json  Detailed system info as JSON (ansible facts)
+
+- name: Networking Information Collection
+  hosts: ubuntu_servers
+  become: no
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set datetime for reference
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+  vars:
+    playname: "net_info"
+    remote_results_dir: "/data/results/net_info"
+    local_results_dir: "./results/net_info"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ datetime }}.log"
+
+  tasks:
+
+    - name: Ensure remote results directory exists
+      become: yes
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
+
+    - name: Ensure local results directory exists on control node
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+    ##################
+    # BASIC SUMMARY
+    ##################
+    - name: Gather and display basic system and network summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Cmdline: $(cat /proc/cmdline)"
+          echo "Uptime: $(uptime -p)"
+          echo "Disk Space:"
+          df -h
+          echo
+          echo "======= NETWORKING INFORMATION ======="
+          echo "- Detected NICs (lspci):"
+          lspci | egrep 'Ethernet controller|Network controller'
+          echo
+          echo "- IP Address Summary:"
+          ip -br -c a
+          echo
+          echo "- RDMA Devices Summary (if present):"
+          ibv_devinfo | grep hca_id || echo 'No RDMA device found'
+        } 2>&1
+      register: basic_info
+      changed_when: false
+      tags: basic
+
+    - name: Display basic system and network info
+      ansible.builtin.debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: basic
+
+    ##################
+    # DETAILED INFO
+    ##################
+    - name: Run detailed network commands to log file
+      shell: |
+        {
+          echo "======= DETAILED NETWORK INFORMATION ======="
+          echo "--- DateTime ---"
+          date
+          echo "--- lspci Ethernet & Network Controllers ---"
+          lspci | egrep 'Ethernet controller|Network controller'
+          echo "--- ip addr output ---"
+          ip a
+          echo "--- rdma link ---"
+          rdma link || echo "rdma link command not found or no RDMA devices"
+          echo "--- ibv_devinfo ---"
+          ibv_devinfo || echo "ibv_devinfo not available or no RDMA devices"
+          echo "--- ethtool info per interface ---"
+          for iface in $(ip -o link show | awk -F': ' '{print $2}' | grep -v lo); do
+            echo "Interface: $iface"
+            ethtool "$iface" || echo "No ethtool info for $iface"
+            echo "--- Link speed info for $iface ---"
+            cat /sys/class/net/"$iface"/speed 2>/dev/null || echo "No speed info for $iface"
+          done
+        } > "{{ log }}" 2>&1
+      tags: detailed
+
+    - name: Fetch detailed log file to local control node
+      fetch:
+        src: "{{ log }}"
+        dest: "{{ local_results_dir }}/"
+        flat: yes
+      tags: detailed
+
+    ##################
+    # RDMA LINK INFO
+    ##################
+    - name: Gather RDMA link info
+      shell: rdma link || echo "rdma link command not found or no RDMA devices"
+      register: rdma_link_output
+      changed_when: false
+      tags: detailed
+
+    - name: Display RDMA link info
+      ansible.builtin.debug:
+        msg: "{{ rdma_link_output.stdout_lines }}"
+      tags: detailed
+
+    ##################
+    # ETHERNET LINK SPEED PER INTERFACE
+    ##################
+    - name: Gather ethernet interfaces excluding loopback
+      shell: ip -o link show | awk -F': ' '{print $2}' | grep -v lo
+      register: interfaces
+      changed_when: false
+      tags: detailed
+
+    - name: Gather ethtool info and link speed per interface
+      shell: |
+        iface="{{ item }}"
+        echo "Interface: $iface"
+        ethtool "$iface" || echo "No ethtool info for $iface"
+        echo "Speed from /sys/class/net/${iface}/speed:"
+        cat /sys/class/net/"$iface"/speed 2>/dev/null || echo "No speed info"
+      loop: "{{ interfaces.stdout_lines }}"
+      register: ethtool_results
+      changed_when: false
+      tags: detailed
+
+    - name: Display ethernet link speeds per interface
+      ansible.builtin.debug:
+        msg: "{{ ethtool_results.results | map(attribute='stdout_lines') | list }}"
+      tags: detailed
+
+    ##################
+    # DETAILED JSON FACTS
+    ##################
+    - name: Save detailed JSON facts to local file
+      when: "'detailed_json' in ansible_run_tags"
+      delegate_to: localhost
+      copy:
+        content: "{{ hostvars[inventory_hostname] | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
+      tags: detailed_json
+

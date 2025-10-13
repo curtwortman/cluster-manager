@@ -21,6 +21,9 @@
   hosts: ubuntu_servers
   become: true
 
+  vars:
+    format: "--json"
+
   tasks:
     - name: Run amd-smi to get general GPU info
       ansible.builtin.shell: /opt/rocm/bin/amd-smi
@@ -35,50 +38,85 @@
     - name: Get VBIOS and ASIC info with amd-smi static -V
       ansible.builtin.shell: /opt/rocm/bin/amd-smi static -V
       register: vbios_info
+      when: ansible_run_tags is defined and 'vbios' in ansible_run_tags
       tags: vbios
 
     - name: Display VBIOS and ASIC info
       ansible.builtin.debug:
         msg: "{{ vbios_info.stdout_lines }}"
+      when: ansible_run_tags is defined and 'vbios' in ansible_run_tags
       tags: vbios
 
     - name: Get GPU temperature metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -t --json
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -t {{ format }}
       register: gpu_temp
+      when: ansible_run_tags is defined and 'temp' in ansible_run_tags
       tags: temp
 
     - name: Display GPU temperature metrics (JSON)
       ansible.builtin.debug:
         msg: "{{ gpu_temp.stdout | from_json }}"
+      when: ansible_run_tags is defined and 'temp' in ansible_run_tags
       tags: temp
 
     - name: Get GPU power metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -p --json
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -p {{ format }}
       register: gpu_power
+      when: ansible_run_tags is defined and 'power' in ansible_run_tags
       tags: power
 
     - name: Display GPU power metrics (JSON)
       ansible.builtin.debug:
         msg: "{{ gpu_power.stdout | from_json }}"
+      when: ansible_run_tags is defined and 'power' in ansible_run_tags
       tags: power
 
     - name: Get GPU usage metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -u --json
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -u {{ format }}
       register: gpu_usage
+      when: ansible_run_tags is defined and 'usage' in ansible_run_tags
       tags: usage
 
     - name: Display GPU usage metrics (JSON)
       ansible.builtin.debug:
         msg: "{{ gpu_usage.stdout | from_json }}"
+      when: ansible_run_tags is defined and 'usage' in ansible_run_tags
       tags: usage
 
     - name: Get GPU memory metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -m --json
+      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -m {{ format }}
       register: gpu_mem
+      when: ansible_run_tags is defined and 'mem' in ansible_run_tags
       tags: mem
 
     - name: Display GPU memory metrics (JSON)
       ansible.builtin.debug:
         msg: "{{ gpu_mem.stdout | from_json }}"
+      when: ansible_run_tags is defined and 'mem' in ansible_run_tags
       tags: mem
 
+    - name: Summary GPU information
+      shell: |
+        {
+          echo "===================== GPU INFO ====================="
+          echo "System Information:"
+          echo "  - OS: $(lsb_release -a | tr '\n' ' ')"
+          echo "  - Kernel: $(uname -r)"
+          echo "  - Boot: $(cat /proc/cmdline)"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
+          echo "# -----------------------"
+          echo "GPU Information:"
+          echo "  - GPU Model: $(lspci -d 1002: | grep 'Processing accelerators' | head -1 | cut -d: -f3)"
+          echo "  - ROCm Version: $(amd-smi version)"
+          amd-smi static -abV --csv | column -t -s,
+         echo "=================== End of Summary =================="
+        }
+      register: gpu_info
+      changed_when: false
+      tags: info
+
+    - name: Display GPU info
+      ansible.builtin.debug:
+        msg: "{{ gpu_info.stdout_lines }}"
+      tags: all

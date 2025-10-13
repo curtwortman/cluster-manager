@@ -114,6 +114,9 @@
     - name: Install networking packages
       apt:
         name:
+          - ethtool
+          - pciutils
+          - infiniband-diags
           - dpkg-dev
           - device-tree-compiler
           - dwarves
@@ -139,6 +142,11 @@
         dest: "{{ common_build }}/perftest"
         update: yes
       become: yes
+      tags: [build]
+
+    - name: Locate makefile and append -D__HIP_PLATFORM_AMD__ to CFLAGS and CXXFLAGS.
+      debug:
+        msg: "TODO: append -D__HIP_PLATFORM_AMD__ to CFLAGS and CXXFLAGS. This is required to compile the code correctly for this guide."
       tags: [build]
 
     - name: Build Perftest with ROCm support
@@ -286,13 +294,57 @@
       when: system_info_out is defined
       tags: system_info
 
+    - name: Disable ACS on PCI devices
+      become: yes
+      hosts: all
+      tasks:
+        - name: Gather PCI device BDFs
+          command: lspci -Dn
+          register: pci_devices
+
+        - name: Extract BDF list
+          set_fact:
+            bdf_list: "{{ pci_devices.stdout_lines | map('regex_replace', '^([0-9a-fA-F:.]+).*$', '\\1') | list }}"
+
+        - name: Disable ACS for each PCI device with ACS cap
+          block:
+            - name: Check ACS capability presence
+              command: setpci -s {{ item }} ECAP_ACS+0x6.w
+              register: acs_check
+              ignore_errors: yes
+
+            - name: Disable ACS if present
+              command: setpci -s {{ item }} ECAP_ACS+0x6.w=0000
+              when: acs_check.rc == 0
+          loop: "{{ bdf_list }}"
+
+    - name: Verify ACS disabled on PCI devices
+      become: yes
+      hosts: all
+      tasks:
+        - name: Verify ACS status on PCI devices
+          command: setpci -s {{ item }} ECAP_ACS+0x6.w
+          register: acs_status
+          ignore_errors: yes
+          loop: "{{ bdf_list }}"
+          changed_when: false
+
+        - name: Fail if any device still has ACS enabled
+          fail:
+            msg: "ACS is still enabled on PCI device {{ item.item }} with value {{ item.stdout }}"
+          when: item.stdout != '0000' and item.stdout != ''
+          loop: "{{ acs_status.results }}"
+
+    # -----------------
+    # Perftest
+    # -----------------
     - name: RDMA device info (ibv_devinfo)
       shell: ibv_devinfo
       register: ibv_devinfo_out
       tags: rdma
       ignore_errors: yes
 
-    - name: Append RDMA info to log
+       - name: Append RDMA info to log
       copy:
         content: |
           ======= RDMA DEVICE INFO =======
@@ -308,6 +360,98 @@
       shell: "lspci | egrep 'Ethernet controller'"
       register: lspci_out
       tags: rdma
+
+    - name: Append lspci output to log
+      copy:
+        content: |
+          ======= LSPCI OUTPUT =======
+          {{ lspci_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: rdma
+
+    # -----------------
+    # Perftest
+    # -----------------
+    - name: Run Perftest (host-to-host) with timeout
+      shell: |
+        {{ common_build }}/perftest/install/bin/ib_write_bw -x 3 -a -b -F -d mlx5_0 --report_gbits 127.0.0.1
+      register: perftest_host_out
+      async: 300
+      poll: 300
+      ignore_errors: yes
+      tags: perftest
+
+    - name: Append Perftest host-to-host to log
+      copy:
+        content: |
+          ======= PERFTETST HOST-HOST =======
+          {{ perftest_host_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: perftest
+
+    # -----------------
+    # TransferBench
+    # -----------------
+    - name: Run TransferBench GPU P2P
+      shell: "NUM_WARMUPS=10 {{ common_build }}/TransferBench/build/TransferBench p2p"
+      register: transferbench_p2p_out
+      tags: transferbench_p2p
+
+    - name: Append TransferBench P2P to log
+      copy:
+        content: |
+          ======= TRANSFERBENCH P2P =======
+          {{ transferbench_p2p_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: transferbench_p2p
+
+    # -----------------
+    # OSU
+    # -----------------
+    - name: Run OSU Microbenchmark (osu_bw host-host)
+      shell: "mpirun -n 2 {{ common_build }}/osu-micro-benchmarks/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
+      register: osu_bw_host_out
+      tags: osu
+
+    - name: Append OSU Microbenchmark host-host to log
+      copy:
+        content: |
+          ======= OSU MICROBENCHMARK HOST-HOST =======
+          {{ osu_bw_host_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: osu
+
+    # -----------------
+    # RCCL
+    # -----------------
+    - name: Run RCCL-tests allreduce single node
+      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 1G -f 2 -g 2 -w 50"
+      register: rccl_allreduce_out
+      tags: rccl
+
+    - name: Append RCCL allreduce to log
+      copy:
+        content: |
+          ======= RCCL ALLREDUCE =======
+          {{ rccl_allreduce_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: rccl
+
 
     - name: Append lspci output to log
       copy:
@@ -415,7 +559,7 @@
           echo "Errors:"
           grep -i error {{ log }} | sort | uniq
           grep -i fail {{ log }} | sort | uniq
-          dmesg | grep -i error | tail -20
+          sudo dmesg -T | grep -i 'error\|warn\|fail\|exception' | sort | uniq
           echo "============================== End of Summary ======================="
         } >> "{{ log }}"
       args:

@@ -37,7 +37,11 @@
     grub_default: 0
     grub_timeout_style: menu
     grub_timeout: 30
-    grub_cmdline_linux_default: "pci=realloc=off amd_iommu=on iommu=pt numa_balancing=disable"
+    grub_cmdline_linux_default: "pci=realloc=off pci=bfsort amd_iommu=on iommu=pt numa_balancing=disable"
+    grub_cmdline_recommended: "pcie_aspm=off processor.max_cstate=0"
+    grub_cmdline_bootime: "nokaslr biosdevname=0"
+    grub_cmdline_optional: "norandmaps mitigations=off quiet transparent_hugepage=always tsc=nowatchdog nmi_watchdog=0"
+    grub_cmdline_debug: "modprobe.blacklist=amdgpu console=ttyS0,115200n8 console=ttyS1,115200n8 console=tty0"
 
   tasks:
     - name: Display current GRUB config

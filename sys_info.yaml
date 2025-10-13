@@ -1,5 +1,4 @@
-
-
+---
 # Playbook: System Information
 #
 # Description:
@@ -17,7 +16,6 @@
 #   basic          Basic system info summary (text)
 #   detailed       Detailed system info (text commands and log fetch)
 #   detailed_json  Detailed system info as JSON (ansible facts)
-#
 
 - name: System Information Collection
   hosts: ubuntu_servers
@@ -70,7 +68,7 @@
           echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
           echo "Cmdline: $(cat /proc/cmdline)"
           echo "Uptime: $(uptime -p)"
-          echo "Disk Space: $(df -a)"
+          echo "Disk Space: $(df -h /)"
         } 2>&1
       register: basic_info
       changed_when: false

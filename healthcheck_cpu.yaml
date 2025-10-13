@@ -288,7 +288,7 @@
           echo "Errors:"
           grep -i error {{ log }} | sort | uniq
           grep -i fail {{ log }} | sort | uniq
-          dmesg | grep -i error | sort | uniq
+          sudo dmesg -T | grep -i 'error\|warn\|fail\|exception' | sort | uniq
           echo "===================== End of Summary ======================="
         } >> "{{ log }}"
       args:

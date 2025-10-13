@@ -13,20 +13,20 @@
 #   bmc_passwd: Password for BMC authentication
 #
 # Usage:
-#   ansible-playbook playbook.yaml --tags all
-#   ansible-playbook playbook.yaml --tags inventory
-#   ansible-playbook playbook.yaml --tags bios
-#   ansible-playbook playbook.yaml --tags bmc
-#   ansible-playbook playbook.yaml --tags bkc
-#   ansible-playbook playbook.yaml --tags bios_save
-#   ansible-playbook playbook.yaml --tags bios_load
-#   ansible-playbook playbook.yaml --tags bios_reset
-#   ansible-playbook playbook.yaml --tags bmc_time
-#   ansible-playbook playbook.yaml --tags bmc_time_set
-#   ansible-playbook playbook.yaml --tags boot
-#   ansible-playbook playbook.yaml --tags set_boot_order -e desired_boot_order='["Pxe", "Hdd", "Usb"]'
-#   ansible-playbook playbook.yaml --tags manager_nic
-#   ansible-playbook playbook.yaml --tags set_manager_nic -e manager_nic_id=eth0 -e new_ip_address=1.2.3.4 -e new_subnet_mask=255.255.255.0 -e new_gateway=1.2.3.1
+#   ansible-playbook redfish_firmware.yaml --tags all
+#   ansible-playbook redfish_firmware.yaml --tags inventory
+#   ansible-playbook redfish_firmware.yaml --tags bios
+#   ansible-playbook redfish_firmware.yaml --tags bmc
+#   ansible-playbook redfish_firmware.yaml --tags bkc
+#   ansible-playbook redfish_firmware.yaml --tags bios_save
+#   ansible-playbook redfish_firmware.yaml --tags bios_load
+#   ansible-playbook redfish_firmware.yaml --tags bios_reset
+#   ansible-playbook redfish_firmware.yaml --tags bmc_time
+#   ansible-playbook redfish_firmware.yaml --tags bmc_time_set
+#   ansible-playbook redfish_firmware.yaml --tags boot
+#   ansible-playbook redfish_firmware.yaml --tags set_boot_order -e desired_boot_order='["Pxe", "Hdd", "Usb"]'
+#   ansible-playbook redfish_firmware.yaml --tags manager_nic
+#   ansible-playbook redfish_firmware.yaml --tags set_manager_nic -e manager_nic_id=eth0 -e new_ip_address=1.2.3.4 -e new_subnet_mask=255.255.255.0 -e new_gateway=1.2.3.1
 #
 # Tags:
 #   - all: Runs firmware checks, BIOS save, get BMC time
@@ -47,7 +47,7 @@
 - name: Redfish Firmware/BIOS/BMC/Time Playbook
   hosts: bmc_servers
   connection: local
-  gather_facts: false
+  gather_facts: true
 
   pre_tasks:
     - name: Ensure results directory exists on local host controller
@@ -180,15 +180,33 @@
         password: "{{ bmc_passwd }}"
         force_basic_auth: true
         validate_certs: false
-        headers: { Content-Type: "application/json" }
-        body: |
-          {
-            "DateTime": "{{ current_datetime }}",
-            "DateTimeLocalOffset": "{{ datetime_local_offset }}"
-          }
+        headers:
+          Content-Type: "application/json"
+        body:
+          DateTime: "{{ lookup('pipe', 'date -u +\"%Y-%m-%dT%H:%M:%SZ\"') }}"
+          DateTimeLocalOffset: "+00:00"
+        body_format: json
         status_code: 200
+        timeout: 30
       when: ansible_run_tags is defined and 'bmc_time_set' in ansible_run_tags
       tags: bmc_time_set
+
+    # --- BMC Reset ---
+    - name: Reset BMC (Manager) gracefully and wait for it to come back
+      community.general.redfish_command:
+        baseuri: "https://{{ bmc_ip }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        validate_certs: false
+        category: Manager
+        command: GracefulRestart
+        resource_id: BMC
+        wait: true
+        wait_timeout: 300   # Wait up to 5 minutes for BMC to recover
+        wait_delay: 10      # Poll every 10 seconds
+      register: bmc_reset_result
+      when: ansible_run_tags is defined and 'bmc_reset' in ansible_run_tags
+      tags: bmc_reset
 
     # --- BIOS Info ---
     - name: Collect BIOS firmware versions

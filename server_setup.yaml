@@ -37,15 +37,15 @@
   gather_facts: yes
 
   vars:
-    docker_data_root: "/var/lib/docker"
     hf_home: "{{ lookup('env', 'HOME') }}/.cache/huggingface"
+    docker_data_root: "/var/lib/docker"
     data_mount_point: "/data"
 
     # Example structure, change device paths as appropriate
     mount_map:
-      # "{{ hf_home }}": /dev/nvme1n1
-      # "{{ docker_data_root }}": /dev/nvme2n1
-      # "{{ data_mount_point }}": /dev/nvme3n1
+      "{{ hf_home }}": /dev/nvme1n1
+      "{{ docker_data_root }}": /dev/nvme2n1
+      "{{ data_mount_point }}": /dev/nvme3n1
 
   tasks:
   # -- Partitions and Mounts --
