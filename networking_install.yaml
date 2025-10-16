@@ -7,11 +7,11 @@
 #   based on ROCm version, building, and installation steps.
 #
 # Usage:
-#   ansible-playbook install_rocm_libraries.yml --tags openmpi
-#   ansible-playbook install_rocm_libraries.yml --tags ucx
-#   ansible-playbook install_rocm_libraries.yml --tags rccl
-#   ansible-playbook install_rocm_libraries.yml --tags anp
-#   ansible-playbook install_rocm_libraries.yml --tags all
+#   ansible-playbook install_rocm_libraries.yaml --tags openmpi
+#   ansible-playbook install_rocm_libraries.yaml --tags ucx
+#   ansible-playbook install_rocm_libraries.yaml --tags rccl
+#   ansible-playbook install_rocm_libraries.yaml --tags anp
+#   ansible-playbook install_rocm_libraries.yaml --tags all
 #
 # Tags:
 #   openmpi - Install and build OpenMPI

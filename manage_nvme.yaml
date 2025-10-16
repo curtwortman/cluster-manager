@@ -12,7 +12,7 @@
 #     mount_point  - The directory to mount the device at (e.g., /home)
 #
 #   Example:
-#     - include_tasks: format_and_mount_drive.yml
+#     - include_tasks: format_and_mount_drive.yaml
 #       vars:
 #         dev_path: /dev/nvme1n1
 #         mount_point: /home

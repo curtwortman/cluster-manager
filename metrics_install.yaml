@@ -48,7 +48,7 @@
 
     prometheus_config:
       port: 9090
-      config_file: "/etc/prometheus/prometheus.yml"
+      config_file: "/etc/prometheus/prometheus.yaml"
       scrape_interval: "15s"
       evaluation_interval: "15s"
 

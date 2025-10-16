@@ -17,9 +17,9 @@
 #   iso_path: URL or path to ISO for installation
 #
 # Usage:
-#   ansible-playbook redfish_os_install.yml --tags all
-#   ansible-playbook redfish_os_install.yml --tags power
-#   ansible-playbook redfish_os_install.yml --tags virtual_media -e iso_path=<path_or_url>
+#   ansible-playbook redfish_os_install.yaml --tags all
+#   ansible-playbook redfish_os_install.yaml --tags power
+#   ansible-playbook redfish_os_install.yaml --tags virtual_media -e iso_path=<path_or_url>
 #   ...
 #
 # Notes:

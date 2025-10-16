@@ -121,11 +121,11 @@ ansible-playbook packages_installation.yaml
 To run on a specific host without modifying the playbook, the simplest way is:
 
 ```bash
-ansible-playbook -i server1, playbook.yml
+ansible-playbook -i server1, playbook.yaml
 ```
 
 To run on a host defined in your inventory but limit to one host:
 
 ```bash
-ansible-playbook -i inventory.ini -l server1 playbook.yml
+ansible-playbook -i inventory.ini -l server1 playbook.yaml
 ```

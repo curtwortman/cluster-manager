@@ -5,7 +5,7 @@
 #   Automates setup and execution of the Grok-1 Benchmark Suite, including log retrieval.
 #
 # Usage:
-#   ansible-playbook -i <inventory_file> grok-benchmark.yml [--tags clone|setup|test|analyze|fetch]
+#   ansible-playbook -i <inventory_file> grok-benchmark.yaml [--tags clone|setup|test|analyze|fetch]
 #
 # Tags:
 #   - clone   : Clone or update the GitHub repository

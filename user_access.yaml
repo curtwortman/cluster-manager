@@ -9,7 +9,7 @@
 #
 # Usage:
 #   Run with the variable 'user' set to the desired username:
-#     ansible-playbook user_access.yml -e user=username
+#     ansible-playbook user_access.yaml -e user=username
 #
 # Tags:
 #   - user_access: Tasks to create and configure the user account

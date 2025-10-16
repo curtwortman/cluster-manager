@@ -13,17 +13,17 @@
 #
 # Usage:
 #   Run the full update workflow (will prompt for required variables):
-#     ansible-playbook bkc_update_playbook.yml
+#     ansible-playbook bkc_update_playbook.yaml
 #
 #   Run only specific tasks via tags:
 #     Clear logs only:
-#       ansible-playbook bkc_update_playbook.yml --tags clear_logs
+#       ansible-playbook bkc_update_playbook.yaml --tags clear_logs
 #
 #     Perform BKC firmware upload and update steps only:
-#       ansible-playbook bkc_update_playbook.yml --tags bkc_update
+#       ansible-playbook bkc_update_playbook.yaml --tags bkc_update
 #
 #     Perform only system power cycle steps:
-#       ansible-playbook bkc_update_playbook.yml --tags power_cycle,final_power_cycle
+#       ansible-playbook bkc_update_playbook.yaml --tags power_cycle,final_power_cycle
 #
 # Tags:
 #   clear_logs       - Tasks to clear all UBB logs
