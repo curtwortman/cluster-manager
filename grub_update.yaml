@@ -38,10 +38,13 @@
     grub_timeout_style: menu
     grub_timeout: 30
     grub_cmdline_linux_default: "pci=realloc=off pci=bfsort amd_iommu=on iommu=pt numa_balancing=disable"
-    grub_cmdline_recommended: "pcie_aspm=off processor.max_cstate=0"
-    grub_cmdline_bootime: "nokaslr biosdevname=0"
-    grub_cmdline_optional: "norandmaps mitigations=off quiet transparent_hugepage=always tsc=nowatchdog nmi_watchdog=0"
-    grub_cmdline_debug: "modprobe.blacklist=amdgpu console=ttyS0,115200n8 console=ttyS1,115200n8 console=tty0"
+    # PCI bfsort is questionable based upon research
+    grub_cmdline_recommended: "pcie_aspm=off processor.max_cstate=0 idle=poll"
+    # CPU Power Management: (amd_pstate=active) or (processor.max_cstate=0 idle=poll)
+    grub_cmdline_optional: "transparent_hugepage=always mitigations=off tsc=nowatchdog nmi_watchdog=0"
+    # Kernel Scheduler: rcu_nocbs=0-$(nproc --minus 1) nohz_full=0-$(nproc --minus 1) irqaffinity=0
+    # Kernel Debugging: nokaslr biosdevname=0 quiet
+    grub_cmdline_debug: "modprobe.blacklist=amdgpu console=ttyS0,115200n8 console=ttyS1,115200n8 console=tty0 norandmaps "
 
   tasks:
     - name: Display current GRUB config
@@ -69,7 +72,7 @@
       when: not stat_grub_orig.stat.exists
       tags: grub_update
 
-    - name: Update GRUB_DEFAULT
+    - name: Update GRUB_DEFAULT (recommended default is empty)
       ansible.builtin.lineinfile:
         path: /etc/default/grub
         regexp: '^GRUB_DEFAULT='

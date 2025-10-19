@@ -42,10 +42,10 @@
     data_mount_point: "/data"
 
     # Example structure, change device paths as appropriate
-    mount_map:
-      "{{ hf_home }}": /dev/nvme1n1
-      "{{ docker_data_root }}": /dev/nvme2n1
-      "{{ data_mount_point }}": /dev/nvme3n1
+    #mount_map:
+      #"{{ hf_home }}": /dev/nvme1n1
+      #"{{ docker_data_root }}": /dev/nvme2n1
+      #"{{ data_mount_point }}": /dev/nvme3n1
 
   tasks:
   # -- Partitions and Mounts --

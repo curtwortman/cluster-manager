@@ -25,6 +25,15 @@
   hosts: ubuntu_servers
   become: false
 
+  vars:
+    playname: "benchmark-grok"
+    repo_url: "https://github.com/cwortman-amd/grok-benchmark"
+    repo_dest: "$HOME/workspace/grok-benchmark"
+    local_results_dir: "./results/benchmark"
+    remote_results_dir: "/data/results/benchmark"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
   pre_tasks:
     - name: Set fixed datetime for log filename
       set_fact:
@@ -47,15 +56,6 @@
       become: yes
       tags: [always]
 
-  vars:
-    playname: "benchmark-grok"
-    repo_url: "https://github.com/cwortman-amd/grok-benchmark"
-    repo_dest: "$HOME/workspace/grok-benchmark"
-    local_results_dir: "./results/application"
-    remote_results_dir: "/data/results/application"
-    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
-    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
-
   tasks:
     - name: Clone or update Grok-Benchmark repository
       ansible.builtin.git:
@@ -75,7 +75,7 @@
 
     - name: Run regression micro benchmarks (micro.sh)
       ansible.builtin.shell: |
-        ./micro.sh | tee "{{ log }}"
+        ./micro.sh |& tee -a "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
@@ -83,15 +83,31 @@
 
     - name: Run benchmark (run.sh)
       ansible.builtin.shell: |
-        ./run.sh | tee "{{ log }}"
+        ./run.sh |& tee -a "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
       tags: [run]
 
-    - name: Run regression test benchmarks (test.sh)
+    - name: Run regression Grok-2 test benchmarks (test.sh)
       ansible.builtin.shell: |
-        ./test.sh -t grok1 | tee "{{ log }}"
+        ./test.sh -t grok-2 |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [test]
+
+    - name: Run regression Grok-1-FP8 test benchmarks (test.sh)
+      ansible.builtin.shell: |
+        ./test.sh -t grok-1-fp8 |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [test]
+
+    - name: Run regression Grok-1 test benchmarks (test.sh)
+      ansible.builtin.shell: |
+        ./test.sh -t grok-1 |& tee -a "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
@@ -99,12 +115,27 @@
 
     - name: Run analyze.sh to generate summary tables
       ansible.builtin.shell: |
-        ./analyze.sh
+        ./analyze.sh |& tee -a "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
       tags: [analyze]
 
+    - name: Fetch results summary CSV to controller
+      ansible.builtin.fetch:
+        src: "{{ repo_dest }}/results-{{ inventory_hostname }}.csv"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/results-{{ inventory_hostname }}.csv"
+        flat: yes
+      tags: [analyze, fetch]
+
+    - name: Fetch results directory from benchmark to controller
+      ansible.builtin.fetch:
+        src: "{{ repo_dest }}/results/"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/"
+        flat: yes
+      tags: [fetch]
+
+  post_tasks:
     - name: Fetch Grok benchmark logs to controller
       ansible.builtin.fetch:
         src: "{{ log }}"

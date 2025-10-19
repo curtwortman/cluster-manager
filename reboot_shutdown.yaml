@@ -2,26 +2,27 @@
 # Playbook: Controlled Shutdown and Reboot of Linux Servers
 #
 # Usage examples:
-#  - Default: Reboot system gracefully (runs when no --tags specified)
+#  - Default (no tags): Reboot system gracefully
 #      ansible-playbook reboot_shutdown.yaml
-#  - System reboot:
+#  - Explicit reboot:
 #      ansible-playbook reboot_shutdown.yaml --tags reboot
-#  - Graceful shutdown (explicit):
+#  - Graceful shutdown:
 #      ansible-playbook reboot_shutdown.yaml --tags shutdown
 #  - Immediate power off:
 #      ansible-playbook reboot_shutdown.yaml --tags off
 #
 # Tags:
-#  - reboot: Reboot systems gracefully (default)
+#  - reboot: Graceful system reboot (default)
 #  - shutdown: Graceful system shutdown
 #  - off: Immediate power off
-#  - always: Runs always (for validation or setup if needed)
+#  - always: Runs always (for validation/setup)
 
 - name: Controlled shutdown and reboot of Linux servers
   hosts: ubuntu_servers
   become: true
   collections:
     - community.general
+
   vars:
     shutdown_msg: "Server is shutting down via Ansible"
     reboot_msg: "Reboot initiated by Ansible"
@@ -30,8 +31,8 @@
       pre_reboot_delay: 5
       post_reboot_delay: 60
       test_command: uptime
-  tasks:
 
+  tasks:
     - name: Show current system info
       debug:
         msg: |
@@ -39,10 +40,10 @@
           OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
           Kernel: {{ ansible_kernel }}
           Uptime: {{ ansible_uptime_seconds // 3600 }} hours
-          Explicite Tags: reboot, shutdown, off
+          Explicit tags: reboot, shutdown, off
       tags: always
 
-    - name: Reboot the system gracefully (default task)
+    - name: Default or explicit reboot
       reboot:
         msg: "{{ reboot_msg }}"
         connect_timeout: "{{ reboot_params.timeout }}"
@@ -50,10 +51,7 @@
         pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
         post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
         test_command: "{{ reboot_params.test_command }}"
-      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
-      tags:
-        - reboot
-        - always
+      tags: reboot
 
     - name: Show system info after reboot
       debug:
@@ -62,7 +60,6 @@
           OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
           Kernel: {{ ansible_kernel }}
           Uptime: {{ ansible_uptime_seconds // 3600 }} hours
-      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
       tags: reboot
 
     - name: Perform graceful shutdown
@@ -78,4 +75,3 @@
       poll: 0
       when: ansible_run_tags is defined and 'off' in ansible_run_tags
       tags: off
-

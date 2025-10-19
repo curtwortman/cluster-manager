@@ -8,13 +8,13 @@
 #
 # Usage examples:
 #   - Install ROCm stack:
-#       ansible-playbook rocm_amdgpu.yaml --tags rocm
+#       ansible-playbook rocm_install.yaml --tags rocm
 #   - Install AMDGPU driver only:
-#       ansible-playbook rocm_amdgpu.yaml --tags amdgpu
+#       ansible-playbook rocm_install.yaml --tags amdgpu
 #   - Update grub only:
-#       ansible-playbook rocm_amdgpu.yaml --tags grub_update
+#       ansible-playbook rocm_install.yaml --tags grub_update
 #   - Uninstall ROCm:
-#       ansible-playbook rocm_amdgpu.yaml --tags uninstall
+#       ansible-playbook rocm_install.yaml --tags uninstall
 #       (set rocm_uninstall: true in vars or extra-vars)
 #
 # Tags:

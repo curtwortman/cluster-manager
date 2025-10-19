@@ -35,7 +35,7 @@
 
 - name: GPU System Health Check and Run
   hosts: ubuntu_servers
-  become: yes
+  become: no
   gather_facts: yes
 
   pre_tasks:
@@ -347,11 +347,12 @@
         fi
       tags: gpu_monitor
 
+  post_tasks:
     # -----------------
     # Collect Logs and Generate Summary Section
     # -----------------
     - name: Collect dmesg logs
-      shell: dmesg > "{{ dmesg_log }}"
+      shell: sudo dmesg > "{{ dmesg_log }}"
       tags: [system_info]
 
     - name: Generate results summary to log file

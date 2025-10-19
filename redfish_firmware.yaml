@@ -18,7 +18,6 @@
 #   ansible-playbook redfish_firmware.yaml --tags bios
 #   ansible-playbook redfish_firmware.yaml --tags bmc
 #   ansible-playbook redfish_firmware.yaml --tags bkc
-#   ansible-playbook redfish_firmware.yaml --tags bios_save
 #   ansible-playbook redfish_firmware.yaml --tags bios_load
 #   ansible-playbook redfish_firmware.yaml --tags bios_reset
 #   ansible-playbook redfish_firmware.yaml --tags bmc_time
@@ -34,7 +33,6 @@
 #   - bios: Query and display BIOS firmware versions
 #   - bmc: Query and display BMC firmware versions
 #   - bkc: Query and display current firmware bundle info (BKC)
-#   - bios_save: Save/dump BIOS settings
 #   - bios_load: Load/apply BIOS settings from file (tag only, not default)
 #   - bios_reset: Reset BIOS settings to factory default (tag only, not default)
 #   - bmc_time: Get current BMC time
@@ -60,8 +58,8 @@
 
   vars:
     local_results_dir: "./results/redfish"
-    inventory_dumpfile: "{{ local_results_dir }}/inventory_{{ bmc_ip }}.json"
-    bios_dumpfile: "{{ local_results_dir}}/bios_{{ bmc_ip }}.json"
+    inventory_dumpfile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
+    bios_dumpfile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
     bios_loadfile: "./bios_to_load.json"
     bios_reset_action: false
     # Use UTC time, ISO8601 format; modify as needed
@@ -273,7 +271,7 @@
         headers: { Content-Type: "application/json" }
         body: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
         status_code: 200
-      when: stat_bios_load.stat.exists and bios_load_json is defined
+      when: (ansible_run_tags is defined and 'bios_load' in ansible_run_tags) and stat_bios_load.stat.exists and bios_load_json is defined
       tags: bios_load
 
     # --- BIOS Reset ---

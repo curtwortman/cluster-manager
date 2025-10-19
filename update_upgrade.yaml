@@ -154,11 +154,8 @@
       tags: unhold
 
     - name: Unhold all marked packages
-      ansible.builtin.shell: apt-mark unhold {{ item }}
-      args:
-        warn: false
-      loop: "{{ held_packages.stdout.split('\n') | select('truthy') | list }}"
-      when: held_packages.stdout is defined and (held_packages.stdout.split('\n') | select('length') | list | length > 0)
+      ansible.builtin.command: apt-mark unhold {{ item }}
+      loop: "{{ held_packages.stdout_lines | reject('equalto', '') | list }}"
       become: true
       tags: unhold
 
