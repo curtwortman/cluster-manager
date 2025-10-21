@@ -125,4 +125,5 @@
         delete: true
       loop: "{{ src_dest_map | dict2items }}"
       when: (perform_dry_run and sync_confirm.user_input | lower == 'yes') or (not perform_dry_run)
+      become: yes
       tags: ["sync"]

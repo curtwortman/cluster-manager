@@ -127,5 +127,9 @@ ansible-playbook -i server1, playbook.yaml
 To run on a host defined in your inventory but limit to one host:
 
 ```bash
-ansible-playbook -i inventory.ini -l server1 playbook.yaml
+ansible-playbook playbook.yaml --limit server1
+# or using the short notation
+ansible-playbook playbook.yaml -l server1
+# or multiple targets separated by a comma with no space
+ansible-playbook playbook.yaml -l server1,server2
 ```
