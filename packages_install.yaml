@@ -116,6 +116,9 @@
       - traceroute
       - iproute2
       - ethtool
+      - lldpd
+      - nmap
+      - samba-common-bin
 
   handlers:
     - name: update apt cache

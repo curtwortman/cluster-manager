@@ -6,19 +6,23 @@
 # → ./amd_anp_install.sh → ./rccl_test_install.sh
 #
 # Tags:
+#   ainic     - Install AINIC host software
 #   perftest  - RDMA perftest with ROCm support
 #   ucxmpi    - Install UCX and OpenMPI (+optional TransferBench)
 #   rccl      - Install RCCL and RCCL-tests
 #   anp       - Install AMD ANP plugin
 #   all       - Run all together (default order)
 #   tb        - Only install TransferBench after UCX/MPI
-
 - name: Install ROCm AI Cluster Libraries (UCX, MPI, RCCL, ANP, etc.)
   hosts: ubuntu_servers
-  become: no
+  become: false
   vars:
-    build_root: "{{ ansible_env.HOME }}/ainic_test"
+    build_root: "/home/amd/ainic_sw"
     rocm_path: "/opt/rocm"
+    ainic_bundle_path: "/data/networking"
+    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
+    ainic_tmp_dir: "/tmp"
+    ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
     ucx_version: "1.15.0"
     mpi_version: "4.1.6"
     rccl_tag: "drop/2025-08"
@@ -32,6 +36,7 @@
 
   tasks:
     - name: Ensure dependencies are installed
+      become: true
       apt:
         name:
           - wget
@@ -46,8 +51,33 @@
           - libpci-dev
           - libboost-all-dev
           - libfmt-dev
+          - policycoreutils
         state: present
       tags: [all, perftest, ucxmpi, rccl, anp]
+
+    ##################################################################
+    # 0. AINIC Package Host Software Install
+    ##################################################################
+    - name: Extract AINIC bundle to temporary directory
+      unarchive:
+        src: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
+        dest: "{{ ainic_tmp_dir }}"
+        remote_src: yes
+      tags: [all, ainic]
+
+    - name: Extract AINIC host software package
+      unarchive:
+        src: "{{ ainic_bundle_dir }}/host_sw_pkg.tar.gz"
+        dest: "{{ ainic_bundle_dir }}"
+        remote_src: yes
+      tags: [all, ainic]
+
+    - name: Run AINIC install script
+      command: ./install.sh -y
+      args:
+        chdir: "{{ ainic_bundle_dir }}/host_sw_pkg"
+      become: true
+      tags: [all, ainic]
 
     ##################################################################
     # 1. RDMA Perftest

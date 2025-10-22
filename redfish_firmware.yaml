@@ -65,6 +65,7 @@
     # Use UTC time, ISO8601 format; modify as needed
     current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
     datetime_local_offset: "+00:00"
+    system_id: "1"
 
   tasks:
     # --- Firmware Inventory ---
@@ -226,7 +227,7 @@
     # --- BIOS Save ---
     - name: Query current BIOS configuration
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -262,7 +263,7 @@
 
     - name: Apply loaded BIOS settings
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios/Settings"
         method: PATCH
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -277,7 +278,7 @@
     # --- BIOS Reset ---
     - name: Reset BIOS settings to defaults
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/Bios/Settings/Actions/Bios.ResetBios"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios/Settings/Actions/Bios.ResetBios"
         method: POST
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -292,7 +293,7 @@
     # --- Boot Order ---
     - name: Get current Boot Order (Redfish)
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -313,7 +314,7 @@
 
     - name: Set Boot Order (UEFI)
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/1/"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/"
         method: PATCH
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"

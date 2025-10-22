@@ -59,6 +59,7 @@
     bkc_target_version: "01.25.03.12"
     bkc_pldm_file: "AMD_MI300X_01.25.03.12.76.pldm"
     local_results_dir: "./results/healthcheck"
+    system_id: "1"
 
   tasks:
 
@@ -223,7 +224,7 @@
 
     - name: Power cycle system - Force Off
       uri:
-        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ systems_id }}/Actions/ComputerSystem.Reset"
         method: POST
         body: '{"Action":"Reset","ResetType":"ForceOff"}'
         user: "{{ bmc_user }}"
@@ -240,7 +241,7 @@
 
     - name: Power cycle system - Power On
       uri:
-        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ systems_id }}/Actions/ComputerSystem.Reset"
         method: POST
         body: '{"Action":"Reset","ResetType":"On"}'
         user: "{{ bmc_user }}"
@@ -296,7 +297,7 @@
 
     - name: Final power cycle - Force Off
       uri:
-        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ systems_id }}/Actions/ComputerSystem.Reset"
         method: POST
         body: '{"Action":"Reset","ResetType":"ForceOff"}'
         user: "{{ bmc_user }}"
@@ -313,7 +314,7 @@
 
     - name: Final power cycle - Power On
       uri:
-        url: "{{ redfish_base_url }}/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ systems_id }}/Actions/ComputerSystem.Reset"
         method: POST
         body: '{"Action":"Reset","ResetType":"On"}'
         user: "{{ bmc_user }}"

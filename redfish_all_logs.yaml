@@ -35,14 +35,14 @@
       tags: [always]
 
   vars:
-    system_id: UBB
+    ubb_system_id: UBB
     local_results_dir: "./results/redfish"
     all_logs_file: "{{ local_results_dir }}/all_logs_{{ bmc_ip }}.tar.gz"
 
   tasks:
     - name: Check Redfish system power status
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ ubb_system_id }}"
         method: GET
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
@@ -87,7 +87,7 @@
 
     - name: Initiate CollectDiagnosticData for AllLogs
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment }}Systems/{{ system_id }}/LogServices/DiagLogs/Actions/LogService.CollectDiagnosticData"
+        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment }}Systems/{{ ubb_system_id }}/LogServices/DiagLogs/Actions/LogService.CollectDiagnosticData"
         method: POST
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
