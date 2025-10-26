@@ -155,8 +155,9 @@
 
     - name: Unhold all marked packages
       ansible.builtin.command: apt-mark unhold {{ item }}
-      loop: "{{ held_packages.stdout_lines | reject('equalto', '') | list }}"
+      loop: "{{ held_packages.stdout.split('\n') | reject('equalto', '') | list }}"
       become: true
+      when: held_packages.stdout is defined and held_packages.stdout | length > 0
       tags: unhold
 
     - name: Set GRUB_DEFAULT to held kernel version

@@ -300,6 +300,70 @@
       msg: "SSH service is {{ ssh_status.status.ActiveState }}"
     tags: ssh, all
 
+  - name: Generate SSH key if not present on control node
+    community.crypto.openssh_keypair:
+      path: "{{ lookup('env','HOME') }}/.ssh/id_ed25519"
+      type: ed25519
+      state: present
+    delegate_to: localhost
+    run_once: true
+    tags: ssh, all
+
+  - name: Ensure .ssh directory exists
+    file:
+      path: "/home/{{ ansible_user }}/.ssh"
+      state: directory
+      mode: "0700"
+      owner: "{{ ansible_user }}"
+      group: "{{ ansible_user }}"
+    tags: ssh, all
+
+  - name: Copy cluster-wide SSH private key to nodes
+    copy:
+      src: "{{ lookup('env','HOME') }}/.ssh/id_ed25519"
+      dest: /home/{{ ansible_user }}/.ssh/id_ed25519
+      owner: "{{ ansible_user }}"
+      group: "{{ ansible_user }}"
+      mode: "0600"
+    tags: ssh, all
+
+  - name: Copy cluster-wide SSH public key
+    copy:
+      src: "{{ lookup('env','HOME') }}/.ssh/id_ed25519.pub"
+      dest: /home/{{ ansible_user }}/.ssh/id_ed25519.pub
+      owner: "{{ ansible_user }}"
+      group: "{{ ansible_user }}"
+      mode: "0644"
+    tags: ssh, all
+
+  - name: Distribute public SSH key to authorized_keys
+    authorized_key:
+      user: "{{ ansible_user }}"
+      key: "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
+      state: present
+      manage_dir: yes
+    tags: ssh, all
+
+  - name: Test SSH from this node to all other nodes
+    shell: |
+      for h in {{ groups['ubuntu_servers'] | difference([inventory_hostname]) | join(' ') }}; do
+        set -x
+        ssh -o StrictHostKeyChecking=no {{ ansible_user }}@$h 'echo ok' || echo "$h: FAILED"
+        wait 1
+      done
+      true
+    become: yes
+    become_user: "{{ ansible_user }}"
+    register: ssh_test
+    changed_when: false
+    ignore_errors: true
+    tags: ssh, all
+
+  - name: Show SSH test results
+    debug:
+      var: ssh_test.stdout_lines
+    tags: ssh, all
+
   # -- Summary --
   - name: Display setup summary
     debug:

@@ -1,5 +1,5 @@
 ---
-# Playbook: Shell Adhoc Playbook 
+# Playbook: Shell Adhoc Playbook
 #
 # Description:
 #   Run simple adhoc shell commands
@@ -14,11 +14,12 @@
   become: no
 
   tasks:
-    - name: Execute adhoc shell commands 
+    - name: Execute adhoc shell commands
       shell: |
         {
           set -x
           echo ""
+          sudo chown -R 
         } 2>&1
       register: shell_display
       changed_when: false

@@ -53,33 +53,6 @@
       tags: [always]
 
     # -----------------------------------
-    # BASIC SYSTEM INFO (stdout)
-    # -----------------------------------
-    - name: Gather basic system info summary
-      shell: |
-        {
-          echo "======= BASIC SYSTEM SUMMARY ======="
-          echo "Hostname: $(hostname)"
-          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
-          echo "Kernel: $(uname -r)"
-          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
-          echo "CPU Cores: $(nproc)"
-          echo "Architecture: $(uname -m)"
-          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-          echo "Cmdline: $(cat /proc/cmdline)"
-          echo "Uptime: $(uptime -p)"
-          echo "Disk Space: $(df -h /)"
-        } 2>&1
-      register: basic_info
-      changed_when: false
-      tags: basic
-
-    - name: Display basic system info on stdout
-      ansible.builtin.debug:
-        msg: "{{ basic_info.stdout_lines }}"
-      tags: basic
-
-    # -----------------------------------
     # DETAILED SYSTEM INFO (text)
     # -----------------------------------
     - name: Gather detailed system diagnostics and environment info as text and save to log
@@ -187,3 +160,30 @@
         flat: yes
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
+
+    # -----------------------------------
+    # BASIC SYSTEM INFO (stdout)
+    # -----------------------------------
+    - name: Gather basic system info summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Cmdline: $(cat /proc/cmdline)"
+          echo "Uptime: $(uptime -p)"
+          echo "Disk Space: $(df -h /)"
+        } 2>&1
+      register: basic_info
+      changed_when: false
+      tags: basic
+
+    - name: Display basic system info on stdout
+      ansible.builtin.debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: basic

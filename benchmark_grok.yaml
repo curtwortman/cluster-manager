@@ -28,7 +28,7 @@
   vars:
     playname: "benchmark-grok"
     repo_url: "https://github.com/cwortman-amd/grok-benchmark"
-    repo_dest: "$HOME/workspace/grok-benchmark"
+    repo_dest: "~/workspace/grok-benchmark"
     local_results_dir: "./results/benchmark"
     remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
@@ -122,24 +122,27 @@
       tags: [analyze]
 
     - name: Fetch results summary CSV to controller
-      ansible.builtin.fetch:
-        src: "{{ repo_dest }}/results-{{ inventory_hostname }}.csv"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/results-{{ inventory_hostname }}.csv"
+      fetch:
+        src: "{{ repo_dest }}/results-{{ ansible_hostname }}.csv"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results-{{ ansible_hostname }}.csv"
         flat: yes
       tags: [analyze, fetch]
 
-    - name: Fetch results directory from benchmark to controller
-      ansible.builtin.fetch:
+    - name: Synchronize results directory from benchmark to controller
+      ansible.builtin.synchronize:
         src: "{{ repo_dest }}/results/"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/"
-        flat: yes
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results"
+        mode: pull
+        recursive: yes
+        rsync_opts:
+          - "--rsh='ssh -o ProxyCommand=\"ssh -i $HOME/ssh/amd-cwortman.pem -W %h:%p amd@64.139.223.5\"'"
       tags: [fetch]
 
   post_tasks:
     - name: Fetch Grok benchmark logs to controller
-      ansible.builtin.fetch:
+      fetch:
         src: "{{ log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
         flat: yes
-      tags: [always, fetch]
+      tags: [always]
 

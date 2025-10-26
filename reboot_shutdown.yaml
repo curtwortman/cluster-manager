@@ -9,12 +9,12 @@
 #  - Graceful shutdown:
 #      ansible-playbook reboot_shutdown.yaml --tags shutdown
 #  - Immediate power off:
-#      ansible-playbook reboot_shutdown.yaml --tags off
+#      ansible-playbook reboot_shutdown.yaml --tags shutdown_off
 #
 # Tags:
 #  - reboot: Graceful system reboot (default)
 #  - shutdown: Graceful system shutdown
-#  - off: Immediate power off
+#  - shutdown_off: Immediate power off
 #  - always: Runs always (for validation/setup)
 
 - name: Controlled shutdown and reboot of Linux servers
@@ -51,7 +51,10 @@
         pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
         post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
         test_command: "{{ reboot_params.test_command }}"
-      tags: reboot
+      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
+      tags:
+        - reboot
+        - always
 
     - name: Show system info after reboot
       debug:
@@ -74,4 +77,4 @@
       async: 1
       poll: 0
       when: ansible_run_tags is defined and 'off' in ansible_run_tags
-      tags: off
+      tags: shutdown_off

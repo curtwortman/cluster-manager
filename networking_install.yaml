@@ -58,25 +58,32 @@
     ##################################################################
     # 0. AINIC Package Host Software Install
     ##################################################################
+    - name: Check if AINIC bundle file exists
+      stat:
+        path: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
+      register: ainic_bundle_stat
+
     - name: Extract AINIC bundle to temporary directory
       unarchive:
         src: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
         dest: "{{ ainic_tmp_dir }}"
         remote_src: yes
+      when: ainic_bundle_stat.stat.exists
       tags: [all, ainic]
 
-    - name: Extract AINIC host software package
+    - name: Extract host software package
       unarchive:
         src: "{{ ainic_bundle_dir }}/host_sw_pkg.tar.gz"
         dest: "{{ ainic_bundle_dir }}"
         remote_src: yes
+      when: ainic_bundle_stat.stat.exists
       tags: [all, ainic]
 
     - name: Run AINIC install script
-      command: ./install.sh -y
+      command: ./install.sh
       args:
         chdir: "{{ ainic_bundle_dir }}/host_sw_pkg"
-      become: true
+      when: ainic_bundle_stat.stat.exists
       tags: [all, ainic]
 
     ##################################################################

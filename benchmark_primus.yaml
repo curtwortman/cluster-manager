@@ -206,6 +206,6 @@
       when: testitem.nnodes == NNODES
       fetch:
         src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ testitem.name }}-{{ fp8_suffix }}.{{ datetime }}.log"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
       tags: [fetch]
