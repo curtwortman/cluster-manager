@@ -1,0 +1,381 @@
+# Pollara AI-NIC Benchmarking Test Reference
+
+## Pre-Checks
+
+- Configure and validate IP connectivity between AI-NIC devices across hosts.
+- Ensure PFC is configured on Pollara – also enable it on intermediate switches with matching no-drop queue values.
+- Ensure MTU is set to 9K on interfaces and intermediate switches.
+- Make sure AI-NIC Host Tools are installed (installs ib-perf tools).
+- Match QP, message size, etc., across server and client when running IB test.
+- For GPU-to-GPU, build IB with ROCm option.
+- If using RDMA CM (“-R”), specify source interface with --bind_source_ip for chosen RoCE device.
+- Use TransferBench to determine the nearest NIC to a GPU.
+- With kernel v6.8+, run installer with 1.117.1-a-31 or later.
+
+## Running IB Benchmark
+
+IB tests are available at:
+
+`/ainic_bundle-version/host_sw_pkg/ionic_driver/src/drivers-linux/perftest/`
+
+***IB CLI Options***
+
+- `ib_write_bw`: RDMA write ops.
+- `-d`: RoCE device name.
+- `-i`: Port number for RoCE device.
+- `-x`: GID index.
+- `-s`: message size (bytes).
+- `-q`: Number of Queue Pairs.
+- `-D`: Duration (seconds).
+- `--tclass`: Traffic Class value.
+- `-b`: Bidirectional.
+- `-F`: New connection per iteration.
+- `--report_gbits`: Bandwidth in Gbps.
+- `-p`: Port number for connections.
+
+Other relevant commands:
+
+- `numactl –cpunodebind=netdev:<eth_int>`: CPU cores from NUMA node.
+- `numactl –localalloc`: Memory from NUMA node.
+
+## Show GID Device Info Example
+
+Server:
+
+```bash
+DEV       PORT INDEX GID                                    IPv4           VER    DEV
+---       ---- ----- ---                                    ------------   ---    ---
+ionic_0   1    0     fe80:0000:0000:0000:0690:81ff:fe31:0020    v2     Eth1_6_1
+ionic_0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:0114    192.168.1.20  v2     Eth1_6_1
+```
+
+Client:
+
+```bash
+DEV       PORT INDEX GID                                    IPv4           VER    DEV
+---       ---- ----- ---                                    ------------   ---    ---
+ionic_0   1    0     fe80:0000:0000:0000:0690:81ff:fe30:c1b0    v2     Eth1_3_2
+ionic_0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a    192.168.1.10  v2     Eth1_3_2
+```
+
+## IB CLI – Duration Based
+
+**Start the server:**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
+    ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
+```
+
+**Start IB client (server mgmt IP is 10.235.26.33):**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
+    ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.235.26.33
+```
+
+## IB CLI – Sweep Size
+
+**Start the server:**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
+    ib_write_bw -d ionic_0 -i 1 -F -x 1 -q 4 --tclass 96 -a --report_gbits -b -p 5001
+```
+
+**Start the client:**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
+    ib_write_bw -d ionic_0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001 10.235.26.33
+```
+
+### GPU2GPU (Peermem)
+
+**Verify PeerMem:**
+
+```bash
+lsmod | grep ib_peer_mem
+```
+
+**Check ROCm option:**
+
+```bash
+./ib_write_bw -h | grep -i rocm
+```
+
+**If not present, build perftest:**
+
+```bash
+cd host_sw_pkg/ionic_driver/src/drivers-linux/perftest
+./autogen.sh
+./configure --prefix=$(pwd) --enable-rocm --with-rocm=/opt/rocm
+make
+make install
+```
+
+
+## NIC to GPU Affinity (TransferBench Usage)
+
+Sample output:
+
+```bash
+NIC | Device Name | Active | PCIe Bus ID | NUMA | Closest GPU(s) | GID Index | GID Descriptor
+-----+-------------+--------+--------------+------+----------------+-----------+-------------------
+0    | ionic_0     | Yes    | 0000:0d:00.0 | 0    | 0              | 1         | RoCEv2 IPv4-mapped IPv6
+```
+
+_NIC GPU affinity may not be symmetric._
+
+## IB CLI – GPU2GPU Duration Based
+
+**Server:**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
+    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0
+```
+
+**Client:**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
+    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33
+```
+
+## DMABuf Support
+
+**Verify kernel:**
+
+```bash
+grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/config-$(uname -r)
+```
+
+**Build rdma-perftest for DMABuf:**
+
+```bash
+export RDMA_PERF_TEST=/path/to/rdma-perftest
+cd $RDMA_PERF_TEST
+./autogen.sh
+./configure --prefix=${RDMA_PERF_TEST}/install -enable-rocm --with-rocm=/opt/rocm --enable-rocm-dmabuf
+make
+make install
+```
+
+**Check options:**
+
+```bash
+cd ${RDMA_PERF_TEST}/install/bin
+./ib_write_bw --help | grep rocm
+```
+
+**Sample DMAbuf run (server):**
+
+```bash
+numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
+    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0 --use_rocm_dmabuf
+```
+
+***Client:***
+
+```bash
+numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
+    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33 --use_rocm_dmabuf
+```
+
+### RCCL Benchmarking
+
+**Pre-checks**
+
+- Ensure UCX, MPI, RCCL, RCC-Tests and AMD-ANP built as documented.
+- Run fabric ping test.
+- Configure PFC/DCQCN and QoS across NICs and switches.
+- Run both CPU2CPU and GPU2GPU IB tests.
+
+**Sample RCCL script:**
+
+```bash
+#!/bin/bash
+# Copyright(C) Advanced Micro Devices, Inc. All rights reserved.
+# COLLECTIVE=${1:-all_reduce}
+# START_MSG_SIZE=${2:-16}
+# END_MSG_SIZE=${3:-16G}
+# NUM_ITER=${4:-20}
+# NUM_WARMUP=${5:-5}
+NUM_GPUS_PER_NODE=8
+NUM_CHANNEL=64
+NUM_QP_PER_CHANNEL=${6:-1}
+RCCL_OVER_VF=0
+# ... Other variables ...
+export PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
+export LD_LIBRARY_PATH=...
+export NUM_PROCESS=$((NUM_GPUS_PER_NODE*${#compute_nodes[@]}))
+export HOST_LIST=${host_str}
+# ... MPI run statement follows ...
+set -x
+${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
+    -H ${HOST_LIST} \
+    --bind-to-numa \
+    -x NCCL_IB_GID_INDEX=1 \
+    -x NCCL_GDR_FLUSH_DISABLE=1 \
+    -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
+    -x NCCL_GDRCOPY_ENABLE=0 \
+    -x PATH=${PATH} \
+    -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+    -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
+    --mca btl ^vader,openib \
+    -mca btl_tcp_if_include ${OOB_IF} \
+    -x NCCL_IB_QPS_PER_CONNECTION=${NUM_QP_PER_CHANNEL} \
+    -x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
+    # ... other flags ...
+    ${PER_NET_PEER_ARG_OPT_STR} \
+    ${EXT_STR} \
+    -x LD_PRELOAD="${ANP_HOME_DIR}/build/librccl-net.so ${RCCL_HOME_DIR}/build/release/librccl.so.1.0" \
+    ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
+```
+
+### Running RCCL Benchmark Using DMABUF
+
+To enable DMABUF support for RCCL benchmarks, use the environment variable flag in your `mpirun` command:
+
+```bash
+-x NCCL_DMABUF_ENABLE=1
+```
+
+#### Script Options Flag Usage
+
+- **ROCM_PATH**
+Set this variable to the correct ROCm installation path.
+- **HOSTN_IP**
+Set the IP addresses of the hosts used in testing.
+*Usually given as a comma-separated list; script example is for 2 nodes.*
+- **COLLECTIVE**
+Set to one of the supported collectives:
+`all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, or `alltoallv`.
+*Default value: `all_reduce` if not provided as an argument.*
+- **START_MSG_SIZE**
+Smallest message size to test or minimum payload, in bytes.
+*Default value: `1K` if not provided as an argument.*
+- **END_MSG_SIZE**
+Upper limit for payload size.
+*Default value: `16G` if not provided as an argument.*
+- **NUM_ITER**
+Number of measurement iterations to test each size before gathering statistics.
+*Default value: `20` if not provided as an argument.*
+- **NUM_WARMUP**
+Number of warmup iterations before starting measurements.
+*Default value: `5` if not provided as an argument.*
+- **/home/amd/ompi-4.1.6/install/bin/mpirun**
+Set this to the correct MPI path for your cluster.
+- **np 16**
+Total number of processes to launch.
+*Set this to the number of GPUs in the cluster. Example: 2 nodes × 8 GPUs each = 16.*
+- **NCCL_IB_HCA**
+Specify RoCEv2 HCAs to use for this test.
+*Example: use 8 RoCEv2 HCAs with identical names across all cluster nodes.*
+- **UCX_NET_DEVICES**
+Specify NICs to use for UCX.
+*Example: use 8 NICs with identical naming across nodes.*
+- **mca btl_tcp_if_include mgmt-net0**
+Specify which management interface MPI should use for TCP communication between ranks.
+*Example: configure the management network for control-plane MPI traffic.*
+
+***
+
+## Quick Start CLI Summary
+
+### 1. Validate AI-NIC/Network Connectivity
+
+```bash
+ping <remote_AINIC_IP>
+ethtool <nic_name>
+```
+
+### 2. Check NUMA Affinity and RDMA Devices
+
+```bash
+rocm-smi --showtoponuma                 # GPU to NUMA map
+for iface in $(ls /sys/class/net/ | grep -Ev '^(lo|docker)'); do \
+  numa_node=$(cat /sys/class/net/$iface/device/numa_node 2>/dev/null); \
+  echo "$iface NUMA: $numa_node"; \
+done
+show_gid                                # Get RoCE device info
+```
+
+### 3. CPU-to-CPU Bandwidth Test
+
+**Server:**
+
+```bash
+numactl --cpunodebind=netdev:<server_nic> --localalloc \
+  ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
+```
+
+**Client:**
+
+```bash
+numactl --cpunodebind=netdev:<client_nic> --localalloc \
+  ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 <server_IP>
+```
+
+### 4. GPU-to-GPU Bandwidth Test (ROCm PeerMem/DMABuf)
+
+**Check PeerMem loaded:**
+
+```bash
+lsmod | grep ib_peer_mem
+```
+
+**Server:**
+
+```bash
+numactl --cpunodebind=netdev:<server_nic> --localalloc \
+  ./ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=<gpu_id>
+```
+
+**Client:**
+
+```bash
+numactl --cpunodebind=netdev:<client_nic> --localalloc \
+  ./ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=<gpu_id> <server_IP>
+```
+
+**Check kernel DMABuf support:**
+
+```bash
+grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/config-$(uname -r)
+```
+
+### 5. Running RCCL Benchmark with DMABUF
+
+**Include this flag in the mpirun command:**
+
+```bash
+-x NCCL_DMABUF_ENABLE=1
+```
+
+**Minimal `mpirun` template:**
+
+```bash
+mpirun --allow-run-as-root --np <num_gpus> \
+  --mca pml ucx --mca btl ^openib --mca btl_tcp_if_include=<mgmt_if> \
+  -x NCCL_DMABUF_ENABLE=1 \
+  -x PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH} \
+  -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+  -x NCCL_IB_HCA=<hca_list> \
+  -x UCX_NET_DEVICES=<nic_list> \
+  <rccl_tests_dir>/<collective>_perf -b <start_size> -e <end_size> -n <num_iter> -w <num_warmup>
+```
+
+***
+
+**Parameter Quick Reference**
+
+```
+- Variables: `<server_nic>`, `<client_nic>`, `<roce_device>`, `<port>`, `<server_IP>`, `<gpu_id>`, `<num_gpus>`, `<mgmt_if>`, `<hca_list>`, `<nic_list>`, `<rccl_tests_dir>`, `<collective>`, `<start_size>`, `<end_size>`, `<num_iter>`, `<num_warmup>`
+```
+
+- Typical Collectives: `all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, `alltoallv`
+- Use ROCm path: `/opt/rocm` unless customized
+
+***

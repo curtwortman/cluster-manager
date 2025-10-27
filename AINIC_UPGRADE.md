@@ -1,14 +1,17 @@
-# NIC Upgrade
+# Pollara AI-NIC Host and Firmware Upgrade
 
-This document describes the process to upgrade AI NIC host and firmware images using provided bundles. The steps below assume access to the jump host and all relevant image tarballs in `/home/amd/ainic_sw/`.
+This document describes the process to upgrade AI NIC host and firmware images using provided bundles.
+The steps below assume access to the jump host and all relevant image tarballs in `/home/amd/ainic_sw/`.
 
 ## Prerequisites
 
-- Ensure these are present on the **jump host**:
-    - `ainic_bundle_1.110.1-a-1.tar.gz`
-    - `ainic_bundle_1.117.4-a-14.tar.gz`
-    - `naples_salina_a35_ainic.tar`
-- Verify each **host** has space in `/home/amd/ainic_sw/` for images and extracts.
+Ensure these are present on the **jump host**:
+
+- `ainic_bundle_1.110.1-a-1.tar.gz`
+- `ainic_bundle_1.117.4-a-14.tar.gz`
+- `naples_salina_a35_ainic.tar`
+
+Verify each **host** has space in `/home/amd/ainic_sw/` for images and extracts.
 
 ***
 
@@ -34,40 +37,35 @@ scp /home/amd/ainic_sw/ainic_bundle_1.117.4-a-14.tar.gz <host>:/home/amd/ainic_s
 scp /home/amd/ainic_sw/naples_salina_a35_ainic.tar <host>:/home/amd/ainic_sw/
 ```
 
-
 ***
 
 ### 3. Extract Bundles and Host Packages
 
 On each host:
 
-#### Extract `1.110.1-a-1` image:
+- Extract `1.110.1-a-1` image:
 
 ```bash
 tar -zxvf /home/amd/ainic_sw/ainic_bundle_1.110.1-a-1.tar.gz -C /home/amd/ainic_sw/
 ```
 
-
-#### Extract `1.110.1-a-1` host packages:
+- Extract `1.110.1-a-1` host packages:
 
 ```bash
 tar -zxvf /home/amd/ainic_sw/ainic_bundle_1.110.1-a-1/host_sw_pkg.tar.gz -C /home/amd/ainic_sw/ainic_bundle_1.110.1-a-1/
 ```
 
-
-#### Extract `1.117.4-a-14` image:
+- Extract `1.117.4-a-14` image:
 
 ```bash
 tar -zxvf /home/amd/ainic_sw/ainic_bundle_1.117.4-a-14.tar.gz -C /home/amd/ainic_sw/
 ```
 
-
-#### Extract `1.117.4-a-14` host packages:
+- Extract `1.117.4-a-14` host packages:
 
 ```bash
 tar -zxvf /home/amd/ainic_sw/ainic_bundle_1.117.4-a-14/host_sw_pkg.tar.gz -C /home/amd/ainic_sw/ainic_bundle_1.117.4-a-14/
 ```
-
 
 ***
 
@@ -90,7 +88,6 @@ If dry run completes or after resolving any prerequisites, proceed with installa
 ```bash
 sudo ./install.sh -y
 ```
-
 
 ***
 
@@ -135,7 +132,6 @@ sudo ./install.sh --dryrun
 sudo ./install.sh -y
 ```
 
-
 ***
 
 ### 8. Perform Cold Boot
@@ -173,7 +169,6 @@ sudo nicctl update firmware -i naples_salina_a35_ainic.tar -l fw_update_to_11174
 sudo nicctl reset card --all
 ```
 
-
 ***
 
 ## Notes
@@ -184,5 +179,3 @@ sudo nicctl reset card --all
 ***
 
 This document ensures compliance and minimizes upgrade mishaps across multi-host deployments.
-
-
