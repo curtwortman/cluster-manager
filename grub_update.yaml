@@ -99,9 +99,9 @@
       when: not stat_grub_orig.stat.exists
       tags: grub_update
 
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     # Base GRUB variable updates (non-destructive)
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     - name: Update fundamental GRUB bootloader variables
       ansible.builtin.lineinfile:
         path: /etc/default/grub
@@ -114,9 +114,9 @@
         - { key: "GRUB_TIMEOUT", value: "{{ grub_timeout }}" }
       tags: grub_update
 
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     # Command line merge/overwrite logic
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     - name: Confirm user to overwrite GRUB_CMDLINE_LINUX_DEFAULT
       ansible.builtin.pause:
         prompt: "Do you want to completely overwrite existing GRUB_CMDLINE_LINUX_DEFAULT? (yes/No)"
@@ -197,9 +197,9 @@
       notify: reboot_suggestion
       tags: grub_update
 
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     # Revert Section (--tags grub_orig)
-    # --------------------------------------------------------------------------
+    # --------------------------------------------------------------------
     - name: Confirm restore for all nodes
       pause:
         prompt: "Revert /etc/default/grub on ALL TARGETS? (yes/No)"

@@ -10,7 +10,7 @@
 #
 # Usage:
 #   ansible-playbook -i <inventory> benchmark_rccl.yaml \
-#     -e "collectives=all_reduce start_msg_size=16 end_msg_size=16G num_iter=20"
+#     -e "collectives=all_reduce start_msg_size=8 end_msg_size=16G num_iter=20"
 #
 # Tags:
 #   - prechecks  : Run validation on fabric and QoS
@@ -42,7 +42,7 @@
 
     # RCCL benchmark params with defaults
     collectives: "all_reduce"
-    start_msg_size: "16"
+    start_msg_size: "8"
     end_msg_size: "16G"
     num_iter: 20
     num_warmup: 5

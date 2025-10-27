@@ -52,47 +52,9 @@
         mode: "0755"
       tags: [always]
 
-    ##################
-    # BASIC SUMMARY
-    ##################
-    - name: Gather and display basic system and network summary
-      shell: |
-        {
-          echo "======= BASIC SYSTEM SUMMARY ======="
-          echo "Hostname: $(hostname)"
-          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
-          echo "Kernel: $(uname -r)"
-          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
-          echo "CPU Cores: $(nproc)"
-          echo "Architecture: $(uname -m)"
-          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-          echo "Cmdline: $(cat /proc/cmdline)"
-          echo "Uptime: $(uptime -p)"
-          echo "Disk Space:"
-          df -h
-          echo
-          echo "======= NETWORKING INFORMATION ======="
-          echo "- Detected NICs (lspci):"
-          lspci | egrep 'Ethernet controller|Network controller'
-          echo
-          echo "- IP Address Summary:"
-          ip -br -c a
-          echo
-          echo "- RDMA Devices Summary (if present):"
-          ibv_devinfo | grep hca_id || echo 'No RDMA device found'
-        } 2>&1
-      register: basic_info
-      changed_when: false
-      tags: basic
-
-    - name: Display basic system and network info
-      ansible.builtin.debug:
-        msg: "{{ basic_info.stdout_lines }}"
-      tags: basic
-
-    ##################
+    # --------------------
     # DETAILED INFO
-    ##################
+    # --------------------
     - name: Run detailed network commands to log file
       shell: |
         {
@@ -122,29 +84,34 @@
         src: "{{ log }}"
         dest: "{{ local_results_dir }}/"
         flat: yes
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
-    ##################
+    # --------------------
     # RDMA LINK INFO
-    ##################
+    # --------------------
     - name: Gather RDMA link info
       shell: rdma link || echo "rdma link command not found or no RDMA devices"
       register: rdma_link_output
       changed_when: false
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
     - name: Display RDMA link info
       ansible.builtin.debug:
         msg: "{{ rdma_link_output.stdout_lines }}"
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
-    ##################
+    # --------------------
     # ETHERNET LINK SPEED PER INTERFACE
-    ##################
+    # --------------------
     - name: Gather ethernet interfaces excluding loopback
-      shell: ip -o link show | awk -F': ' '{print $2}' | grep -v lo
+      shell: |
+        ip -o link show | sed -n 's/^[0-9]\+: \([^:]*\):.*/\1/p' | grep -v '^lo$'
       register: interfaces
       changed_when: false
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
     - name: Gather ethtool info and link speed per interface
@@ -157,21 +124,63 @@
       loop: "{{ interfaces.stdout_lines }}"
       register: ethtool_results
       changed_when: false
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
     - name: Display ethernet link speeds per interface
       ansible.builtin.debug:
         msg: "{{ ethtool_results.results | map(attribute='stdout_lines') | list }}"
+      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
-    ##################
+    # --------------------
     # DETAILED JSON FACTS
-    ##################
+    # --------------------
     - name: Save detailed JSON facts to local file
-      when: "'detailed_json' in ansible_run_tags"
       delegate_to: localhost
       copy:
         content: "{{ hostvars[inventory_hostname] | to_nice_json }}"
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
+    # --------------------
+    # BASIC SUMMARY
+    # --------------------
+    - name: Gather and display basic system and network summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Cmdline: $(cat /proc/cmdline)"
+          echo "Uptime: $(uptime -p)"
+          echo "Disk Space: $(df -h /)"
+          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing || echo 'DISABLED')"
+          echo "ACS: $(sudo lspci -vvv | grep -i "acsctl" | grep + || echo 'DISABLED')"
+          echo "======= NETWORKING INFORMATION ======="
+          echo "- Detected NICs (lspci):"
+          lspci | egrep 'Ethernet controller|Network controller'
+          echo
+          echo "- IP Address Summary:"
+          ip -br a
+          echo
+          echo "- RDMA Devices Summary (if present):"
+          ibv_devinfo | grep hca_id || echo 'No RDMA device found'
+          echo
+          echo "- Network Bus info:"
+          sudo lshw -c network -businfo
+        } 2>&1
+      register: basic_info
+      changed_when: false
+      tags: basic
+
+    - name: Display basic system and network info
+      ansible.builtin.debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: basic

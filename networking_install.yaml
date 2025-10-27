@@ -55,9 +55,9 @@
         state: present
       tags: [all, perftest, ucxmpi, rccl, anp]
 
-    ##################################################################
+    # --------------------
     # 0. AINIC Package Host Software Install
-    ##################################################################
+    # --------------------
     - name: Check if AINIC bundle file exists
       stat:
         path: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
@@ -86,9 +86,9 @@
       when: ainic_bundle_stat.stat.exists
       tags: [all, ainic]
 
-    ##################################################################
+    # --------------------
     # 1. RDMA Perftest
-    ##################################################################
+    # --------------------
     - name: Clone ROCm RDMA perftest
       git:
         repo: "https://github.com/ROCm/rdma-perftest.git"
@@ -105,9 +105,9 @@
         make install
       tags: [all, perftest]
 
-    ##################################################################
+    # --------------------
     # 2. UCX + OpenMPI + TransferBench
-    ##################################################################
+    # --------------------
     - name: Create UCX source directory
       file:
         path: "{{ build_root }}/{{ ucx_dir }}"
@@ -179,9 +179,9 @@
         make -j
       tags: [all, tb, ucxmpi]
 
-    ##################################################################
+    # --------------------
     # 3. RCCL + RCCL-tests
-    ##################################################################
+    # --------------------
     - name: Clone RCCL
       git:
         repo: "{{ rccl_repo }}"
@@ -217,9 +217,9 @@
         make MPI=1 MPI_HOME={{ build_root }}/{{ mpi_dir }}/install NCCL_HOME={{ build_root }}/rccl -j
       tags: [all, rccl]
 
-    ##################################################################
+    # --------------------
     # 4. AMD ANP Plugin
-    ##################################################################
+    # --------------------
     - name: Clone AMD ANP repository with submodules
       git:
         repo: "{{ anp_repo }}"

@@ -81,21 +81,13 @@
         executable: /bin/bash
       tags: [micro]
 
-    - name: Run benchmark (run.sh)
-      ansible.builtin.shell: |
-        ./run.sh |& tee -a "{{ log }}"
-      args:
-        chdir: "{{ repo_dest }}"
-        executable: /bin/bash
-      tags: [run]
-
     - name: Run regression Grok-2 test benchmarks (test.sh)
       ansible.builtin.shell: |
         ./test.sh -t grok-2 |& tee -a "{{ log }}"
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
-      tags: [test]
+      tags: [test, grok-2]
 
     - name: Run regression Grok-1-FP8 test benchmarks (test.sh)
       ansible.builtin.shell: |
@@ -103,7 +95,7 @@
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
-      tags: [test]
+      tags: [test, grok-1-fp8]
 
     - name: Run regression Grok-1 test benchmarks (test.sh)
       ansible.builtin.shell: |
@@ -111,7 +103,7 @@
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
-      tags: [test]
+      tags: [test, grok-1]
 
     - name: Run analyze.sh to generate summary tables
       ansible.builtin.shell: |
@@ -119,14 +111,14 @@
       args:
         chdir: "{{ repo_dest }}"
         executable: /bin/bash
-      tags: [analyze]
+      tags: [always, analyze]
 
     - name: Fetch results summary CSV to controller
       fetch:
         src: "{{ repo_dest }}/results-{{ ansible_hostname }}.csv"
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results-{{ ansible_hostname }}.csv"
         flat: yes
-      tags: [analyze, fetch]
+      tags: [always, analyze, fetch]
 
     - name: Synchronize results directory from benchmark to controller
       ansible.builtin.synchronize:
@@ -134,9 +126,8 @@
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results"
         mode: pull
         recursive: yes
-        rsync_opts:
-          - "--rsh='ssh -o ProxyCommand=\"ssh -i $HOME/ssh/amd-cwortman.pem -W %h:%p amd@64.139.223.5\"'"
-      tags: [fetch]
+        rsync_opts: "{{ ansible_rsync_opts | default([]) }}"
+      tags: [always, fetch]
 
   post_tasks:
     - name: Fetch Grok benchmark logs to controller

@@ -63,6 +63,15 @@
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 
   tasks:
+    - name: Disable NUMA balancing
+      ansible.posix.sysctl:
+        name: kernel.numa_balancing
+        value: 0
+        state: present
+        sysctl_set: yes
+        reload: yes
+      become: yes
+
     # -----------------
     # Install and Build Section
     # -----------------
@@ -294,46 +303,41 @@
       when: system_info_out is defined
       tags: system_info
 
-    - name: Disable ACS on PCI devices
+    - name: Gather PCI device BDFs
+      command: lspci -Dn
+      register: pci_devices
+
+    - name: Extract BDF list
+      set_fact:
+        bdf_list: "{{ pci_devices.stdout_lines | map('regex_replace', '^([0-9a-fA-F:.]+).*$', '\\1') | list }}"
+
+    - name: Check ACS capability presence
+      command: setpci -s {{ item }} ECAP_ACS+0x6.w
+      register: acs_check
+      ignore_errors: yes
       become: yes
-      hosts: all
-      tasks:
-        - name: Gather PCI device BDFs
-          command: lspci -Dn
-          register: pci_devices
+      loop: "{{ bdf_list }}"
 
-        - name: Extract BDF list
-          set_fact:
-            bdf_list: "{{ pci_devices.stdout_lines | map('regex_replace', '^([0-9a-fA-F:.]+).*$', '\\1') | list }}"
-
-        - name: Disable ACS for each PCI device with ACS cap
-          block:
-            - name: Check ACS capability presence
-              command: setpci -s {{ item }} ECAP_ACS+0x6.w
-              register: acs_check
-              ignore_errors: yes
-
-            - name: Disable ACS if present
-              command: setpci -s {{ item }} ECAP_ACS+0x6.w=0000
-              when: acs_check.rc == 0
-          loop: "{{ bdf_list }}"
-
-    - name: Verify ACS disabled on PCI devices
+    - name: Disable ACS if present
+      command: setpci -s {{ item.item }} ECAP_ACS+0x6.w=0000
+      when: acs_check.results is defined and item.rc == 0
       become: yes
-      hosts: all
-      tasks:
-        - name: Verify ACS status on PCI devices
-          command: setpci -s {{ item }} ECAP_ACS+0x6.w
-          register: acs_status
-          ignore_errors: yes
-          loop: "{{ bdf_list }}"
-          changed_when: false
+      loop: "{{ acs_check.results }}"
 
-        - name: Fail if any device still has ACS enabled
-          fail:
-            msg: "ACS is still enabled on PCI device {{ item.item }} with value {{ item.stdout }}"
-          when: item.stdout != '0000' and item.stdout != ''
-          loop: "{{ acs_status.results }}"
+    - name: Verify ACS status on PCI devices
+      command: setpci -s {{ item }} ECAP_ACS+0x6.w
+      register: acs_status
+      ignore_errors: yes
+      loop: "{{ bdf_list }}"
+      become: yes
+      changed_when: false
+
+    - name: Fail if any device still has ACS enabled
+      fail:
+        msg: "ACS is still enabled on PCI device {{ item.item }} with value {{ item.stdout }}"
+      when: item.stdout != '0000' and item.stdout != ''
+      loop: "{{ acs_status.results }}"
+      become: yes
 
     # -----------------
     # Perftest
@@ -344,7 +348,7 @@
       tags: rdma
       ignore_errors: yes
 
-       - name: Append RDMA info to log
+    - name: Append RDMA info to log
       copy:
         content: |
           ======= RDMA DEVICE INFO =======
@@ -437,7 +441,7 @@
     # RCCL
     # -----------------
     - name: Run RCCL-tests allreduce single node
-      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 1G -f 2 -g 2 -w 50"
+      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
       register: rccl_allreduce_out
       tags: rccl
 
@@ -500,7 +504,7 @@
       tags: osu
 
     - name: Run RCCL-tests allreduce single node
-      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 1G -f 2 -g 2 -w 50"
+      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
       register: rccl_allreduce_out
       tags: rccl
 

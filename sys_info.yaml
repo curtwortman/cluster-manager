@@ -52,9 +52,9 @@
         mode: "0755"
       tags: [always]
 
-    # -----------------------------------
+    # ----------------------------------
     # DETAILED SYSTEM INFO (text)
-    # -----------------------------------
+    # ----------------------------------
     - name: Gather detailed system diagnostics and environment info as text and save to log
       shell: |
         {
@@ -130,9 +130,9 @@
       when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
       tags: detailed
 
-    # -----------------------------------
+    # ----------------------------------
     # DETAILED JSON SYSTEM INFO (ansible.builtin.setup)
-    # -----------------------------------
+    # ----------------------------------
     - name: Gather system info facts
       ansible.builtin.setup:
       register: system_info_json
@@ -161,9 +161,9 @@
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
-    # -----------------------------------
+    # ----------------------------------
     # BASIC SYSTEM INFO (stdout)
-    # -----------------------------------
+    # ----------------------------------
     - name: Gather basic system info summary
       shell: |
         {

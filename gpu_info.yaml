@@ -105,7 +105,7 @@
           echo "  - Boot: $(cat /proc/cmdline)"
           echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
           echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
-          echo "# -----------------------"
+          echo "# --------------------------"
           echo "GPU Information:"
           echo "  - GPU Model: $(lspci -d 1002: | grep 'Processing accelerators' | head -1 | cut -d: -f3)"
           echo "  - ROCm Version: $(amd-smi version)"

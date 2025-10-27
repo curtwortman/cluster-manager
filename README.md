@@ -133,3 +133,40 @@ ansible-playbook playbook.yaml -l server1
 # or multiple targets separated by a comma with no space
 ansible-playbook playbook.yaml -l server1,server2
 ```
+
+## 8. Handling proxies
+
+Synchronization with proxies required additional handling you need include rsync_opts in the sync path.
+Using ```--rsh``` with the proper quotations is critical as -e ssh does not work.
+This is an example of using ini with the ansible task.
+
+```ini
+[proxy]
+1.2.3.4
+
+[ubuntu_servers]
+5.6.7.8
+
+[ubuntu_servers:vars]
+ansible_ssh_common_args='-o ProxyCommand="ssh -i ~/.ssh/key.pem -W %h:%p -q user@1.2.3.4"'
+ansible_ssh_private_key_file="~/.ssh/key.pem"
+ansible_rsync_opts="--rsh='ssh -o ProxyCommand=\"ssh -W %h:%p user@1.2.3.4\"'"
+ansible_ssh_user=user
+ansible_user=user
+ansible_group=users
+```
+
+```yaml
+    - name: Synchronize results directory from benchmark to controller
+      ansible.builtin.synchronize:
+        src: "{{ repo_dest }}/results/"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results"
+        mode: pull
+        recursive: yes
+        rsync_opts: "{{ ansible_rsync_opts | default([]) }}"
+      tags: [fetch]
+```
+
+## 9. Troubleshooting
+
+- Do not use $HOME in the synchronize or fetch and must be replaced with ~ or more preferably using absolute path

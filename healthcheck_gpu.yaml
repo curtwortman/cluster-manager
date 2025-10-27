@@ -73,9 +73,18 @@
     babel_conf: "/opt/rocm/share/rocm-validation-suite/conf/MI355X/babel.conf"
 
   tasks:
-    # -----------------
+    - name: Disable NUMA balancing
+      ansible.posix.sysctl:
+        name: kernel.numa_balancing
+        value: 0
+        state: present
+        sysctl_set: yes
+        reload: yes
+      become: yes
+
+    # --------------------
     # Install and Build Section
-    # -----------------
+    # --------------------
     - name: Update system packages
       apt:
         update_cache: yes
@@ -182,9 +191,9 @@
       become: yes
       tags: [build]
 
-    # -----------------
+    # --------------------
     # Run Operations (each test output appended to log immediately after run)
-    # -----------------
+    # --------------------
     - name: Run system info and environment check
       shell: |
         {
@@ -260,7 +269,7 @@
       tags: gpu_monitor
 
     - name: Run all_reduce_perf test
-      shell: "{{ common_bin }}/all_reduce_perf -b 8 -e 8G -f 2 -g 8"
+      shell: "{{ common_bin }}/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
       register: all_reduce_perf_out
       tags: all_reduce
 
@@ -348,9 +357,9 @@
       tags: gpu_monitor
 
   post_tasks:
-    # -----------------
+    # --------------------
     # Collect Logs and Generate Summary Section
-    # -----------------
+    # --------------------
     - name: Collect dmesg logs
       shell: sudo dmesg > "{{ dmesg_log }}"
       tags: [system_info]
@@ -365,12 +374,12 @@
           echo "  - Boot: $(cat /proc/cmdline)"
           echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
           echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
-          echo "# -----------------------"
+          echo "# --------------------------"
           echo "GPU Information:"
           echo "  - GPU Model: $(lspci -d 1002: | grep 'Processing accelerators' | head -1 | cut -d: -f3)"
           echo "  - ROCm Version: $(amd-smi version)"
           amd-smi static -abV --csv | column -t -s,
-          echo "# -----------------------"
+          echo "# --------------------------"
           echo "GPU Monitor Statistics:"
           metrics=(POWER PWR_CAP GPU_T MEM_T GFX_CLK GFX% MEM% MEM_CLOCK)
           cols=(4 5 6 7 8 9 10 11)
@@ -383,7 +392,7 @@
             echo "  - Peak $metric: $max"
           done
           rm -f "$cleaned"
-          echo "# -----------------------"
+          echo "# --------------------------"
           echo "Errors:"
           grep -i error {{ log }} | sort | uniq
           grep -i fail {{ log }} | sort | uniq

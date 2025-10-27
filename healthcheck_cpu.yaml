@@ -72,9 +72,9 @@
     total_sysbench_mem_size: 64G
 
   tasks:
-    # -----------------
+    # --------------------
     # Install Section
-    # -----------------
+    # --------------------
     - name: Install required packages (sysbench, stress-ng, build-essential, dmidecode, bc)
       package:
         name:
@@ -103,9 +103,9 @@
       become: yes
       tags: [install, stream]
 
-    # -----------------
+    # --------------------
     # System Info
-    # -----------------
+    # --------------------
     - name: Run system info and environment check
       shell: |
         {
@@ -204,9 +204,9 @@
       when: system_info_out is defined
       tags: system_info
 
-    # -----------------
+    # --------------------
     # Run Benchmarks and Stress Test
-    # -----------------
+    # --------------------
     - name: Run sysbench CPU benchmark
       command: sysbench cpu --cpu-max-prime=20000 run
       register: sysbench_cpu_output

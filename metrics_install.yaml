@@ -150,9 +150,9 @@
           {% endif %}
       tags: hardware_check
 
-    # -------------------------------
+    # ----------------------------------
     # AMD GPU Exporter Installation
-    # -------------------------------
+    # ----------------------------------
     - name: Install GPU Metrics Exporter
       block:
         - name: Create apt keyrings dir
@@ -222,9 +222,9 @@
       when: install_options.install_exporter
       tags: exporter
 
-    # -------------------------------
+    # ----------------------------------
     # Node Exporter Installation
-    # -------------------------------
+    # ----------------------------------
     - name: Install and Configure Node Exporter
       block:
         - name: Download Node Exporter binary
@@ -277,9 +277,9 @@
       when: install_options.install_node_exporter
       tags: node_exporter
 
-    # -------------------------------
+    # ----------------------------------
     # Prometheus Installation
-    # -------------------------------
+    # ----------------------------------
     - name: Install and Configure Prometheus
       block:
         - name: Install Prometheus package
@@ -329,9 +329,9 @@
       when: install_options.install_prometheus
       tags: prometheus
 
-    # -------------------------------
+    # ----------------------------------
     # Grafana Installation & Dashboards
-    # -------------------------------
+    # ----------------------------------
     - name: Install and Configure Grafana
       block:
         - name: Create apt trusted.gpg.d directory
@@ -450,9 +450,9 @@
       when: install_options.install_grafana
       tags: grafana
 
-    # -------------------------------
+    # ----------------------------------
     # Firewall Configuration
-    # -------------------------------
+    # ----------------------------------
     - name: Configure Firewall for Monitoring Ports
       block:
         - name: Check UFW status
@@ -484,9 +484,9 @@
       when: install_options.configure_firewall and firewall_config.enabled
       tags: firewall
 
-    # -------------------------------
+    # ----------------------------------
     # Health Checks
-    # -------------------------------
+    # ----------------------------------
     - name: Health Check Monitoring Stack
       block:
         - name: Check exporter metrics endpoint
@@ -531,9 +531,9 @@
               Grafana: {{ 'Healthy' if grafana_health.status == 200 else 'Unhealthy' }}
       tags: health_check
 
-    # -------------------------------
+    # ----------------------------------
     # Install Summary
-    # -------------------------------
+    # ----------------------------------
     - name: Monitoring Stack Summary
       debug:
         msg: |
