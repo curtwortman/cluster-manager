@@ -43,21 +43,83 @@ Other relevant commands:
 Server:
 
 ```bash
-$ show_gid
-DEV       PORT INDEX GID                                     IPv4           VER    DEV
----       ---- ----- ---                                     ------------   ---    ---
-rdma0   1    0     fe80:0000:0000:0000:0690:81ff:fe31:0020                v2     Eth1_6_1
-rdma0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:0114 192.168.1.20   v2     Eth1_6_1
+amd@mia1-p01-g01:~$ ip -br a
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp81s0f0np0     DOWN
+eno1             UP             10.36.40.109/21 fe80::925a:8ff:fe26:4c10/64
+eno0             UP             10.24.16.109/21 fe80::925a:8ff:fe26:4c20/64
+tw-eth3          UP             10.101.1.131/31 fe80::690:81ff:fe36:8a30/64
+enp81s0f1np1     DOWN
+tw-eth0          UP             10.101.1.101/31 fe80::690:81ff:fe36:b0b8/64
+tw-eth2          UP             10.101.1.121/31 fe80::690:81ff:fe36:8850/64
+tw-eth1          UP             10.101.1.111/31 fe80::690:81ff:fe36:c498/64
+tw-eth7          UP             10.101.1.171/31 fe80::690:81ff:fe36:7f38/64
+tw-eth4          UP             10.101.1.141/31 fe80::690:81ff:fe36:bb20/64
+tw-eth6          UP             10.101.1.161/31 fe80::690:81ff:fe36:89d0/64
+tw-eth5          UP             10.101.1.151/31 fe80::690:81ff:fe36:c540/64
+enxbe3af2b6059f  DOWN
+docker0          DOWN           172.17.0.1/16
+amd@mia1-p01-g01:~$ show_gid
+DEV     PORT    INDEX   GID                                     IPv4            VER     DEV
+---     ----    -----   ---                                     ------------    ---     ---
+rdma0   1       0       fe80:0000:0000:0000:0690:81ff:fe36:b0b8                 v2      tw-eth0
+rdma0   1       1       0000:0000:0000:0000:0000:ffff:0a65:0165 10.101.1.101    v2      tw-eth0
+rdma1   1       0       fe80:0000:0000:0000:0690:81ff:fe36:c498                 v2      tw-eth1
+rdma1   1       1       0000:0000:0000:0000:0000:ffff:0a65:016f 10.101.1.111    v2      tw-eth1
+rdma2   1       0       fe80:0000:0000:0000:0690:81ff:fe36:8850                 v2      tw-eth2
+rdma2   1       1       0000:0000:0000:0000:0000:ffff:0a65:0179 10.101.1.121    v2      tw-eth2
+rdma3   1       0       fe80:0000:0000:0000:0690:81ff:fe36:8a30                 v2      tw-eth3
+rdma3   1       1       0000:0000:0000:0000:0000:ffff:0a65:0183 10.101.1.131    v2      tw-eth3
+rdma4   1       0       fe80:0000:0000:0000:0690:81ff:fe36:bb20                 v2      tw-eth4
+rdma4   1       1       0000:0000:0000:0000:0000:ffff:0a65:018d 10.101.1.141    v2      tw-eth4
+rdma5   1       0       fe80:0000:0000:0000:0690:81ff:fe36:c540                 v2      tw-eth5
+rdma5   1       1       0000:0000:0000:0000:0000:ffff:0a65:0197 10.101.1.151    v2      tw-eth5
+rdma6   1       0       fe80:0000:0000:0000:0690:81ff:fe36:89d0                 v2      tw-eth6
+rdma6   1       1       0000:0000:0000:0000:0000:ffff:0a65:01a1 10.101.1.161    v2      tw-eth6
+rdma7   1       0       fe80:0000:0000:0000:0690:81ff:fe36:7f38                 v2      tw-eth7
+rdma7   1       1       0000:0000:0000:0000:0000:ffff:0a65:01ab 10.101.1.171    v2      tw-eth7
+n_gids_found=16
 ```
 
 Client:
 
 ```bash
-$ show_gid
-DEV       PORT INDEX GID                                     IPv4           VER    DEV
----       ---- ----- ---                                     ------------   ---    ---
-rdma0   1    0     fe80:0000:0000:0000:0690:81ff:fe30:c1b0                v2     Eth1_3_2
-rdma0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a 192.168.1.10   v2     Eth1_3_2
+amd@mia1-p01-g02:~$ ip -br a
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp81s0f0np0     DOWN
+eno1             UP             10.36.40.110/21 fe80::925a:8ff:fe26:4d10/64
+tw-eth3          UP             10.101.2.131/31 fe80::690:81ff:fe38:190/64
+eno0             UP             10.24.16.110/21 fe80::925a:8ff:fe26:48a0/64
+enp81s0f1np1     DOWN
+tw-eth0          UP             10.101.2.101/31 fe80::690:81ff:fe38:53c8/64
+tw-eth2          UP             10.101.2.121/31 fe80::690:81ff:fe38:4cf0/64
+tw-eth1          UP             10.101.2.111/31 fe80::690:81ff:fe38:1f0/64
+tw-eth7          UP             10.101.2.171/31 fe80::690:81ff:fe37:2a98/64
+tw-eth4          UP             10.101.2.141/31 fe80::690:81ff:fe38:54e8/64
+tw-eth6          UP             10.101.2.161/31 fe80::690:81ff:fe38:5c20/64
+tw-eth5          UP             10.101.2.151/31 fe80::690:81ff:fe37:6008/64
+enxbe3af2b6059f  DOWN
+docker0          DOWN           172.17.0.1/16
+amd@mia1-p01-g02:~$ show_gid
+DEV     PORT    INDEX   GID                                     IPv4            VER     DEV
+---     ----    -----   ---                                     ------------    ---     ---
+rdma0   1       0       fe80:0000:0000:0000:0690:81ff:fe38:53c8                 v2      tw-eth0
+rdma0   1       1       0000:0000:0000:0000:0000:ffff:0a65:0265 10.101.2.101    v2      tw-eth0
+rdma1   1       0       fe80:0000:0000:0000:0690:81ff:fe38:01f0                 v2      tw-eth1
+rdma1   1       1       0000:0000:0000:0000:0000:ffff:0a65:026f 10.101.2.111    v2      tw-eth1
+rdma2   1       0       fe80:0000:0000:0000:0690:81ff:fe38:4cf0                 v2      tw-eth2
+rdma2   1       1       0000:0000:0000:0000:0000:ffff:0a65:0279 10.101.2.121    v2      tw-eth2
+rdma3   1       0       fe80:0000:0000:0000:0690:81ff:fe38:0190                 v2      tw-eth3
+rdma3   1       1       0000:0000:0000:0000:0000:ffff:0a65:0283 10.101.2.131    v2      tw-eth3
+rdma4   1       0       fe80:0000:0000:0000:0690:81ff:fe38:54e8                 v2      tw-eth4
+rdma4   1       1       0000:0000:0000:0000:0000:ffff:0a65:028d 10.101.2.141    v2      tw-eth4
+rdma5   1       0       fe80:0000:0000:0000:0690:81ff:fe37:6008                 v2      tw-eth5
+rdma5   1       1       0000:0000:0000:0000:0000:ffff:0a65:0297 10.101.2.151    v2      tw-eth5
+rdma6   1       0       fe80:0000:0000:0000:0690:81ff:fe38:5c20                 v2      tw-eth6
+rdma6   1       1       0000:0000:0000:0000:0000:ffff:0a65:02a1 10.101.2.161    v2      tw-eth6
+rdma7   1       0       fe80:0000:0000:0000:0690:81ff:fe37:2a98                 v2      tw-eth7
+rdma7   1       1       0000:0000:0000:0000:0000:ffff:0a65:02ab 10.101.2.171    v2      tw-eth7
+n_gids_found=16
 ```
 
 ## IB CLI – Duration Based
@@ -65,15 +127,15 @@ rdma0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a 192.168.1.10   v2    
 **Start the server:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001
 ```
 
-**Start IB client (server mgmt IP is 10.235.26.33):**
+**Start IB client (server mgmt IP is 10.24.16.109):**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.235.26.33
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109
 ```
 
 ## IB CLI – Sweep Size
@@ -81,15 +143,15 @@ numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
 **Start the server:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 --tclass 96 -a --report_gbits -b -p 5001
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001
 ```
 
 **Start the client:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001 10.235.26.33
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001 10.24.16.109
 ```
 
 ### GPU2GPU (Peermem)
@@ -103,7 +165,7 @@ lsmod | grep ib_peer_mem
 **Check ROCm option:**
 
 ```bash
-./ib_write_bw -h | grep -i rocm
+$PERTEST/ib_write_bw -h | grep -i rocm
 ```
 
 **If not present, build perftest:**
@@ -123,7 +185,7 @@ Sample output:
 ```bash
 NIC  | Device Name | Active | PCIe Bus ID  | NUMA | Closest GPU(s) | GID Index | GID Descriptor
 -----+-------------+--------+--------------+------+----------------+-----------+-------------------
-0    | rdma0     | Yes    | 0000:0d:00.0 | 0    | 0              | 1         | RoCEv2 IPv4-mapped IPv6
+0    | rdma0       | Yes    | 0000:0d:00.0 | 0    | 0              | 1         | RoCEv2 IPv4-mapped IPv6
 ```
 
 _NIC GPU affinity may not be symmetric._
@@ -133,15 +195,15 @@ _NIC GPU affinity may not be symmetric._
 **Server:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0
 ```
 
 **Client:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.24.16.109
 ```
 
 ## DMABuf Support
@@ -155,10 +217,13 @@ grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/con
 **Build rdma-perftest for DMABuf:**
 
 ```bash
-export RDMA_PERF_TEST=/path/to/rdma-perftest
-cd $RDMA_PERF_TEST
+export AINIC_DIR=${HOME}/ainic_sw
+cd ${AINIC_DIR}
+git clone https://github.com/ROCm/rdma-perftest.git
+export RDMA_PERFTEST=${AINIC_DIR}/rdma-perftest
+cd $RDMA_PERFTEST
 ./autogen.sh
-./configure --prefix=${RDMA_PERF_TEST}/install -enable-rocm --with-rocm=/opt/rocm --enable-rocm-dmabuf
+./configure --prefix=${RDMA_PERFTEST}/install -enable-rocm --with-rocm=/opt/rocm --enable-rocm-dmabuf
 make
 make install
 ```
@@ -166,22 +231,22 @@ make install
 **Check options:**
 
 ```bash
-cd ${RDMA_PERF_TEST}/install/bin
+cd ${RDMA_PERFTEST}/install/bin
 ./ib_write_bw --help | grep rocm
 ```
 
-**Sample DMAbuf run (server):**
+**Server: Sample DMAbuf run:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0 --use_rocm_dmabuf
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ${RDMA_PERFTEST}/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 --use_rocm_dmabuf
 ```
 
-**_Client:_**
+**Client:**
 
 ```bash
-numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33 --use_rocm_dmabuf
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+    ${RDMA_PERFTEST}/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109 --use_rocm=0 --use_rocm_dmabuf
 ```
 
 ### RCCL Benchmarking
@@ -231,7 +296,7 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
     # ... other flags ...
     ${PER_NET_PEER_ARG_OPT_STR} \
     ${EXT_STR} \
-    -x LD_PRELOAD="${ANP_HOME_DIR}/build/librccl-net.so ${RCCL_HOME_DIR}/build/release/librccl.so.1.0" \
+    -x LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0 \
     ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
 ```
 
@@ -380,3 +445,34 @@ mpirun --allow-run-as-root --np <num_gpus> \
 - Use ROCm path: `/opt/rocm` unless customized
 
 ---
+
+### Troubleshooting
+
+```bash
+
+# Check to verify numa_balancing is disbled
+cat /proc/sys/kernel/numa_balancing # expect 0
+
+# Check to verify ACS has been disabled
+sudo lspci -vvv | grep -i "acsctl" | grep + || echo 'DISABLED' # Expect DISABLED
+
+# Verify correct version of host-software
+sudo nicctl show version host-software
+
+# Check ECNs when active:
+sudo nicctl show rdma queue-pair --state active | grep -i ECN
+sudo nicctl show rdma queue-pair --raw | grep -i "cnp\|ecn" | grep -v "0x0"
+
+# Check to see if there is no active running tasks
+rdma res show qp
+ps -as | grep perf # Kill active tasks and re-run shows improvement
+
+# Clear counters and internal states
+sudo nicctl clear port statistics
+sudo nicctl clear pipeline internal state
+
+# Check internal counters
+sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
+
+
+```

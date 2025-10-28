@@ -31,14 +31,14 @@ rccl_script=$(pwd)"/rccl_exec.sh"
 ROCM_PATH=/opt/rocm
 RCCL_INSTALL_DIR=${ROCM_PATH}
 OMPI_INSTALL_DIR=/usr/local
-RCCL_TESTS=/home/amd/ainic_sw/rccl-tests
+AINIC_DIR=/home/amd/ainic_sw
+RCCL_TESTS=${AINIC_DIR}/rccl-tests
 # OOB interface name
 OOB_IF=eno
 # modify RCCL and plugin home directories
-RCCL_HOME_DIR=/home/amd/ainic_sw/rccl
-ANP_HOME_DIR=/home/amd/ainic_sw/amd-anp
-RCCL_LIB=/home/amd/ainic_sw/rccl/build/release/librccl.so
-RCCL_NET_LIB=/home/amd/ainic_sw/amd-anp/build/librccl-net.so
+RCCL_HOME_DIR=${AINIC_DIR}/rccl
+ANP_HOME_DIR=${AINIC_DIR}/amd-anp
+
 # modify list of AINIC interfaces names
 UCX_NET_DEVICE_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
 # modify list of ROCE interfaces
@@ -73,6 +73,7 @@ host_str=$(printf "%s," "${compute_nodes[@]/%/:${NUM_GPUS_PER_NODE}}")
 host_str=${host_str%,}
 export PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
 export LD_LIBRARY_PATH=${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${OMPI_INSTALL_DIR}/lib:${LD_LIBRARY_PATH}
+export LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0
 export NUM_PROCESS=$((NUM_GPUS_PER_NODE*${#compute_nodes[@]}))
 export HOST_LIST=${host_str}
 echo "collectives_list=${collectives_list[@]}"
