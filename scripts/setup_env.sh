@@ -34,7 +34,7 @@ OMPI_INSTALL_DIR=/usr/local
 AINIC_DIR=/home/amd/ainic_sw
 RCCL_TESTS=${AINIC_DIR}/rccl-tests
 # OOB interface name
-OOB_IF=eno
+OOB_IF=eno0
 # modify RCCL and plugin home directories
 RCCL_HOME_DIR=${AINIC_DIR}/rccl
 ANP_HOME_DIR=${AINIC_DIR}/amd-anp
