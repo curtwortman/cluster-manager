@@ -1,9 +1,9 @@
 # Pollara AI-NIC Software and Firmware Installation
 
 This quick start guide describes how to set up a GPU system with AMD MI GPUs and AI-NICs to run **IB** and **RCCL** benchmark tests.
-It focuses only on test enablement. For in-depth configuration and performance tuning, refer to the *AMD Pensando POLLARA Series User Guide (UG1717)*.
+It focuses only on test enablement. For in-depth configuration and performance tuning, refer to the _AMD Pensando POLLARA Series User Guide (UG1717)_.
 
-***Installation Steps Overview***
+**_Installation Steps Overview_**
 
 - Platform (with required BKC)
 - Host setup
@@ -16,7 +16,7 @@ It focuses only on test enablement. For in-depth configuration and performance t
 **Note:**
 BKC (Base Kernel Configuration) is vendor dependent. Verify that your platform firmware matches your system’s supported BKC version.
 
-***
+---
 
 ## 1. Install Host Software
 
@@ -41,7 +41,7 @@ host tools : 1.110.0-a-104
 nicctl show version firmware | grep -i firmware
 ```
 
-***
+---
 
 ## 2. Install AI-NIC Software and Driver
 
@@ -64,7 +64,7 @@ cd /home/user/ainic_bundle/host_sw_pkg
 
 This installs the IONIC driver and associated tools (like `nicctl`).
 
-***
+---
 
 ## 3. Install or Upgrade AI-NIC Firmware
 
@@ -82,7 +82,7 @@ nicctl reset card -c <card_uuid>
 nicctl reset card -all
 ```
 
-***
+---
 
 ## 4. Install ROCm
 
@@ -93,7 +93,7 @@ reboot
 rocm-smi
 ```
 
-***
+---
 
 ## 5. Install UCX and MPI
 
@@ -103,7 +103,7 @@ If UCX version changes, rebuild MPI. Refer to appendix scripts in your package f
 ./install_ucx_mpi_transferbench.sh
 ```
 
-***
+---
 
 ## 6. Install RCCL
 
@@ -124,7 +124,7 @@ After build, verify:
 - `librccl.so.*` in `build/`
 - `hipify/` and `include/` directories
 
-***
+---
 
 ## 7. Build RCCL-Tests
 
@@ -137,7 +137,7 @@ rm -rf build
 make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j
 ```
 
-***
+---
 
 ## 8. Install ANP Plugin
 
@@ -162,7 +162,7 @@ ls build/
 make RCCL_HOME=$RCCL_HOME ROCM_PATH=/path/to/rocm install
 ```
 
-***
+---
 
 ## 9. Host Configuration
 
@@ -182,7 +182,7 @@ setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
 
 Refer to: https://rocm.docs.amd.com/en/docs-6.1.5/how-to/tuning-guides/mi300x/workload.html#disable-acs-for-multi-node-rccl
 
-***
+---
 
 ## 10. Assign Persistent Network Interface Names
 
@@ -201,13 +201,13 @@ ACTION=="add", SUBSYSTEM=="net", KERNELS=="0000:45:00.3", NAME="ai2"
 
 Reload udev rules for effect.
 
-***
+---
 
 ## 11. Configure IP Connectivity
 
 Example for **2 nodes**, 8 AI-NIC ports each.
 
-***Host-A***
+**_Host-A_**
 
 ```bash
 sysctl net.ipv4.conf.all.rp_filter=2
@@ -218,7 +218,7 @@ ip link set ai0 mtu 9000
 ip route add 20.0.4.0/24 via 20.0.3.1
 ```
 
-***Host-B***
+**_Host-B_**
 
 ```bash
 sysctl net.ipv4.conf.all.rp_filter=2
@@ -229,7 +229,7 @@ ip link set ai0 mtu 9000
 ip route add 20.0.3.0/24 via 20.0.4.1
 ```
 
-***
+---
 
 ## 12. Congestion Management
 
@@ -265,7 +265,7 @@ sudo nicctl update qos pfc --priority $data_prio --no-drop enable
 nicctl show port -c <cardID> --brief
 ```
 
-***
+---
 
 ## 13. Configure DCQCN
 
@@ -282,7 +282,7 @@ RATE_INCREASE_THRESHOLD=1
 RATE_INCREASE_INTERVAL=1
 CNP_DSCP=46
 
-ROCE_DEVICES=$(ibv_devices | grep ionic_ | awk '{print $1}' | paste -sd " ")
+ROCE_DEVICES=$(ibv_devices | grep rdma | awk '{print $1}' | paste -sd " ")
 for roce_dev in $ROCE_DEVICES; do
   sudo nicctl update dcqcn -r $roce_dev -i 1 \
     --token-bucket-size $TOKEN_BUCKET_SIZE \
@@ -302,10 +302,10 @@ done
 ### Verify DCQCN
 
 ```bash
-sudo nicctl show dcqcn -r ionic_0 -i 1
+sudo nicctl show dcqcn -r rdma0 -i 1
 ```
 
-***
+---
 
 ## 🧭 Quick Start CLI Summary
 
@@ -393,7 +393,7 @@ done
 ### Apply DCQCN Parameters
 
 ```bash
-for r in $(ibv_devices | grep ionic_ | awk '{print $1}'); do
+for r in $(ibv_devices | grep rdma | awk '{print $1}'); do
   nicctl update dcqcn -r $r -i 1 --token-bucket-size 800000 \
   --ai-rate 160 --alpha-update-interval 1 --alpha-update-g 512 \
   --initial-alpha-value 64 --rate-increase-byte-count 431068 \
@@ -408,5 +408,5 @@ done
 rocm-smi
 nicctl show port -c <cardID> --brief
 nicctl show qos -c <cardID>
-nicctl show dcqcn -r ionic_0 -i 1
+nicctl show dcqcn -r rdma0 -i 1
 ```

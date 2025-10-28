@@ -1,5 +1,5 @@
 #!/bin/bash
-ROOT_DIR=${HOME}/ywonta
+ROOT_DIR=${HOME}/ainic_sw
 cd ${ROOT_DIR}
 git clone https://github.com/ROCm/rdma-perftest.git
 export RDMA_PERF_TEST=${ROOT_DIR}/rdma-perftest

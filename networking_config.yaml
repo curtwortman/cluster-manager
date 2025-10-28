@@ -50,7 +50,7 @@
       - { bdf: "0000:a6:00.0", name: "ai5" }
       - { bdf: "0000:c6:00.0", name: "ai6" }
       - { bdf: "0000:e6:00.0", name: "ai7" }
-    host_group: "host_a"   # Change to 'host_a' or 'host_b' per inventory group
+    host_group: "host_a" # Change to 'host_a' or 'host_b' per inventory group
 
     host_a_ips:
       - { dev: "ai0", ip: "20.0.3.0/31" }
@@ -94,6 +94,25 @@
       tags: [always]
 
   tasks:
+    - name: Check if NUMA balancing is enabled
+      ansible.builtin.shell: sysctl -n kernel.numa_balancing
+      register: numa_balancing_status
+      changed_when: false
+      tags: [numa]
+
+    - name: Disable NUMA balancing if enabled
+      ansible.posix.sysctl:
+        name: kernel.numa_balancing
+        value: 0
+        state: present
+      when: numa_balancing_status.stdout == "1"
+      tags: [numa]
+
+    - name: Report current NUMA balancing status
+      ansible.builtin.debug:
+        msg: "NUMA balancing is {{ 'enabled' if numa_balancing_status.stdout == '1' else 'disabled' }}"
+      tags: [numa]
+
     - name: Get Ethernet controllers BDF, interfaces and MACs
       ansible.builtin.shell: |
         for bdf in $(lspci -D | grep -i ethernet | awk '{print $1}'); do
@@ -120,7 +139,7 @@
     - name: Compose netplan config for backend NICs
       ansible.builtin.copy:
         dest: /etc/netplan/99-backend-nics.yaml
-        mode: '0644'
+        mode: "0644"
         content: |
           network:
             version: 2
@@ -141,7 +160,6 @@
       tags: [fetch_netplan]
     #- name: Apply netplan configuration
     #  ansible.builtin.command: netplan apply
-
 
     - name: Configure udev persistent NIC naming
       ansible.builtin.copy:
@@ -223,7 +241,7 @@
         RATE_INCREASE_THRESHOLD=1
         RATE_INCREASE_INTERVAL=1
         CNP_DSCP=46
-        ROCE_DEVICES=$(ibv_devices | grep ionic_ | awk '{print $1}' | paste -sd " ")
+        ROCE_DEVICES=$(ibv_devices | grep rdma | awk '{print $1}' | paste -sd " ")
         for roce_dev in $ROCE_DEVICES; do
           sudo nicctl update dcqcn -r $roce_dev -i 1 \
             --token-bucket-size $TOKEN_BUCKET_SIZE \
@@ -239,25 +257,6 @@
             --cnp-dscp $CNP_DSCP
         done
       tags: [dcqcn]
-
-    - name: Check if NUMA balancing is enabled
-      ansible.builtin.shell: sysctl -n kernel.numa_balancing
-      register: numa_balancing_status
-      changed_when: false
-      tags: [numa]
-
-    - name: Disable NUMA balancing if enabled
-      ansible.posix.sysctl:
-        name: kernel.numa_balancing
-        value: 0
-        state: present
-      when: numa_balancing_status.stdout == "1"
-      tags: [numa]
-
-    - name: Report current NUMA balancing status
-      ansible.builtin.debug:
-        msg: "NUMA balancing is {{ 'enabled' if numa_balancing_status.stdout == '1' else 'disabled' }}"
-      tags: [numa]
 
     - name: Disable PCIe ACS for AI NIC PCI devices
       ansible.builtin.shell: |
@@ -301,14 +300,14 @@
       tags: [check_nic]
 
     - name: Get ionic devices for DCQCN (ibv_devices output)
-      ansible.builtin.shell: ibv_devices | grep ionic_ | awk '{print $1}'
-      register: ionic_devices
+      ansible.builtin.shell: ibv_devices | grep rdma | awk '{print $1}'
+      register: rdmadevices
       changed_when: false
       tags: [check_nic]
 
     - name: Show DCQCN settings for ionic devices
       ansible.builtin.shell: nicctl show dcqcn -r {{ item }} -i 1
-      loop: "{{ ionic_devices.stdout_lines }}"
+      loop: "{{ rdmadevices.stdout_lines }}"
       register: dcqcn_status
       changed_when: false
       tags: [check_nic]
@@ -338,7 +337,7 @@
             nicctl show qos -c $card
           done
           echo -e "\n===== DCQCN SETTINGS ====="
-          for d in $(ibv_devices | grep ionic_ | awk '{print $1}'); do
+          for d in $(ibv_devices | grep rdma | awk '{print $1}'); do
             nicctl show dcqcn -r $d -i 1
           done
           echo -e "\n===== SYSCTL SETTINGS ====="
@@ -355,4 +354,3 @@
         dest: "{{ local_results_dir }}/"
         flat: yes
       tags: [report]
-

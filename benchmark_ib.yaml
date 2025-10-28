@@ -54,18 +54,17 @@
       file:
         path: "{{ local_results_dir }}"
         state: directory
-        mode: '0775'
+        mode: "0775"
       tags: [always]
 
     - name: Ensure remote results directory exists on host
       file:
         path: "{{ remote_results_dir }}"
         state: directory
-        mode: '0777'
+        mode: "0777"
       tags: [always]
 
   tasks:
-
     - name: Check connectivity to remote server mgmt IP (only on client)
       ansible.builtin.ping:
       delegate_to: "{{ server_mgmt }}"
@@ -94,7 +93,7 @@
 
     - name: Verify ib_write_bw binary exists in AI-NIC Host Tools
       stat:
-        path: "/ainic_bundle-version/host_sw_pkg/ionic_driver/src/drivers-linux/perftest/ib_write_bw"
+        path: "/ainic_bundle-version/host_sw_pkg/rdmadriver/src/drivers-linux/perftest/ib_write_bw"
       register: ib_bw_check
       tags: prechecks
 
@@ -144,4 +143,3 @@
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
       tags: fetch
-

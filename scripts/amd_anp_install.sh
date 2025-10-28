@@ -1,5 +1,5 @@
 #!/bin/bash
-ROOT_DIR=${HOME}/ywonta
+ROOT_DIR=${HOME}/ainic_sw
 cd ${ROOT_DIR}
 wget https://github.com/ROCm/amd-anp/archive/refs/tags/v1.1.0-5.tar.gz
 tar -zxvf v1.1.0-5.tar.gz
@@ -9,7 +9,7 @@ export RCCL_HOME=${ROOT_DIR}/rccl
 #Set OMPI lib path
 export MPI_LIB_PATH=${ROOD_DIR}/ompi-4.1.6/build/ompi/.libs/
 #Set OMPI include path
-export MPI_INCLUDE=${ROOT_DIR}/ompi-4.1.6/install/include 
+export MPI_INCLUDE=${ROOT_DIR}/ompi-4.1.6/install/include
 # build
 make RCCL_HOME=$RCCL_HOME MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
 # to build with telmetry support:

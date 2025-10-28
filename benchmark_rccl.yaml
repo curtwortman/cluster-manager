@@ -34,11 +34,11 @@
     RCCL_INSTALL_DIR: "/opt/rocm"
     OMPI_INSTALL_DIR: "/opt/ompi"
     RCCL_TESTS: "/opt/rccl-tests"
-    RCCL_HOME_DIR: "/opt/rccl_directory"
-    ANP_HOME_DIR: "/opt/anp_directory"
+    RCCL_HOME_DIR: "/opt/rccl"
+    ANP_HOME_DIR: "/opt/amd-anp"
     OOB_IF: "ens50f0"
     UCX_NET_DEVICE_LIST: "benic1p1,benic2p1,benic3p1,benic4p1,benic5p1,benic6p1,benic7p1,benic8p1"
-    NCCL_IB_HCA_LIST: "ionic_0,ionic_1,ionic_2,ionic_3,ionic_4,ionic_5,ionic_6,ionic_7"
+    NCCL_IB_HCA_LIST: "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7"
 
     # RCCL benchmark params with defaults
     collectives: "all_reduce"
@@ -64,14 +64,14 @@
       file:
         path: "{{ local_results_dir }}"
         state: directory
-        mode: '0775'
+        mode: "0775"
       tags: [always]
 
     - name: Ensure remote results directory exists
       file:
         path: "{{ remote_results_dir }}"
         state: directory
-        mode: '0777'
+        mode: "0777"
       tags: [always]
 
     - name: Run fabric ping test (pre-check)
@@ -152,7 +152,7 @@
           -x NET_OPTIONAL_RECV_COMPLETION=1 \
           -x NCCL_IB_USE_INLINE=1 \
           -x NCCL_SOCKET_IFNAME=$OOB_IF \
-          -x IONIC_LOCKFREE=all \
+          -x rdmaLOCKFREE=all \
           -x NCCL_PXN_DISABLE=0 \
           -x LD_PRELOAD="{{ ANP_HOME_DIR }}/build/librccl-net.so {{ RCCL_HOME_DIR }}/build/release/librccl.so.1.0" \
           {{ RCCL_TESTS }}/build/${COLLECTIVE}_perf -b $START_MSG_SIZE -e $END_MSG_SIZE -f 2 -g 1 -n $NUM_ITER -c 1 -w $NUM_WARMUP \
@@ -167,4 +167,3 @@
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
       tags: fetch
-

@@ -54,8 +54,8 @@ for nic in cards_list['nic']:
                             udev_file.write("\n")
                         name_to_mac_dict[name] = sub_lif['spec']['mac_address']
                         with open('60-rdma-persistent-names.rules', 'a') as rdma_udev_file:
-                            #ACTION=="add", KERNELS=="0000:04:00.0", SUBSYSTEM=="infiniband", PROGRAM="rdma_rename %k NAME_FIXED ionic_0"
-                            rdma_udev_file.write(f'ACTION=="add", KERNELS=="{bdf}", SUBSYSTEM=="infiniband", PROGRAM="rdma_rename %k NAME_FIXED ionic_{device_names.index(name)}"\n')
+                            #ACTION=="add", KERNELS=="0000:04:00.0", SUBSYSTEM=="infiniband", PROGRAM="rdma_rename %k NAME_FIXED rdma0"
+                            rdma_udev_file.write(f'ACTION=="add", KERNELS=="{bdf}", SUBSYSTEM=="infiniband", PROGRAM="rdma_rename %k NAME_FIXED rdma{device_names.index(name)}"\n')
         except:
             pass
 

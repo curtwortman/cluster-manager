@@ -111,6 +111,7 @@
       - policycoreutils
       - ibverbs-utils
       - ucx-utils
+      - rdmacm-utils
       - libnl-3-dev
       - libnl-route-3-dev
       - traceroute

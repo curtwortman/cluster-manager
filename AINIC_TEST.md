@@ -16,9 +16,9 @@
 
 IB tests are available at:
 
-`/ainic_bundle-version/host_sw_pkg/ionic_driver/src/drivers-linux/perftest/`
+`/ainic_bundle-version/host_sw_pkg/rdmadriver/src/drivers-linux/perftest/`
 
-***IB CLI Options***
+**_IB CLI Options_**
 
 - `ib_write_bw`: RDMA write ops.
 - `-d`: RoCE device name.
@@ -35,27 +35,29 @@ IB tests are available at:
 
 Other relevant commands:
 
-- `numactl –cpunodebind=netdev:<eth_int>`: CPU cores from NUMA node.
-- `numactl –localalloc`: Memory from NUMA node.
+- `numactl --cpunodebind=netdev:<eth_int>`: CPU cores from NUMA node.
+- `numactl --localalloc`: Memory from NUMA node.
 
 ## Show GID Device Info Example
 
 Server:
 
 ```bash
-DEV       PORT INDEX GID                                    IPv4           VER    DEV
----       ---- ----- ---                                    ------------   ---    ---
-ionic_0   1    0     fe80:0000:0000:0000:0690:81ff:fe31:0020    v2     Eth1_6_1
-ionic_0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:0114    192.168.1.20  v2     Eth1_6_1
+$ show_gid
+DEV       PORT INDEX GID                                     IPv4           VER    DEV
+---       ---- ----- ---                                     ------------   ---    ---
+rdma0   1    0     fe80:0000:0000:0000:0690:81ff:fe31:0020                v2     Eth1_6_1
+rdma0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:0114 192.168.1.20   v2     Eth1_6_1
 ```
 
 Client:
 
 ```bash
-DEV       PORT INDEX GID                                    IPv4           VER    DEV
----       ---- ----- ---                                    ------------   ---    ---
-ionic_0   1    0     fe80:0000:0000:0000:0690:81ff:fe30:c1b0    v2     Eth1_3_2
-ionic_0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a    192.168.1.10  v2     Eth1_3_2
+$ show_gid
+DEV       PORT INDEX GID                                     IPv4           VER    DEV
+---       ---- ----- ---                                     ------------   ---    ---
+rdma0   1    0     fe80:0000:0000:0000:0690:81ff:fe30:c1b0                v2     Eth1_3_2
+rdma0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a 192.168.1.10   v2     Eth1_3_2
 ```
 
 ## IB CLI – Duration Based
@@ -64,14 +66,14 @@ ionic_0   1    1     0000:0000:0000:0000:0000:ffff:c0a8:010a    192.168.1.10  v2
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
+    ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
 ```
 
 **Start IB client (server mgmt IP is 10.235.26.33):**
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.235.26.33
+    ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.235.26.33
 ```
 
 ## IB CLI – Sweep Size
@@ -80,14 +82,14 @@ numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ib_write_bw -d ionic_0 -i 1 -F -x 1 -q 4 --tclass 96 -a --report_gbits -b -p 5001
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 --tclass 96 -a --report_gbits -b -p 5001
 ```
 
 **Start the client:**
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ib_write_bw -d ionic_0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001 10.235.26.33
+    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -a --report_gbits -p 5001 10.235.26.33
 ```
 
 ### GPU2GPU (Peermem)
@@ -107,22 +109,21 @@ lsmod | grep ib_peer_mem
 **If not present, build perftest:**
 
 ```bash
-cd host_sw_pkg/ionic_driver/src/drivers-linux/perftest
+cd host_sw_pkg/rdmadriver/src/drivers-linux/perftest
 ./autogen.sh
 ./configure --prefix=$(pwd) --enable-rocm --with-rocm=/opt/rocm
 make
 make install
 ```
 
-
 ## NIC to GPU Affinity (TransferBench Usage)
 
 Sample output:
 
 ```bash
-NIC | Device Name | Active | PCIe Bus ID | NUMA | Closest GPU(s) | GID Index | GID Descriptor
+NIC  | Device Name | Active | PCIe Bus ID  | NUMA | Closest GPU(s) | GID Index | GID Descriptor
 -----+-------------+--------+--------------+------+----------------+-----------+-------------------
-0    | ionic_0     | Yes    | 0000:0d:00.0 | 0    | 0              | 1         | RoCEv2 IPv4-mapped IPv6
+0    | rdma0     | Yes    | 0000:0d:00.0 | 0    | 0              | 1         | RoCEv2 IPv4-mapped IPv6
 ```
 
 _NIC GPU affinity may not be symmetric._
@@ -133,14 +134,14 @@ _NIC GPU affinity may not be symmetric._
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0
 ```
 
 **Client:**
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33
 ```
 
 ## DMABuf Support
@@ -173,14 +174,14 @@ cd ${RDMA_PERF_TEST}/install/bin
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_6_1 --localalloc \
-    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0 --use_rocm_dmabuf
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=0 --use_rocm_dmabuf
 ```
 
-***Client:***
+**_Client:_**
 
 ```bash
 numactl --cpunodebind=netdev:Eth1_3_2 --localalloc \
-    ./ib_write_bw -d ionic_0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33 --use_rocm_dmabuf
+    ./ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 10.235.26.33 --use_rocm_dmabuf
 ```
 
 ### RCCL Benchmarking
@@ -245,42 +246,42 @@ To enable DMABUF support for RCCL benchmarks, use the environment variable flag 
 #### Script Options Flag Usage
 
 - **ROCM_PATH**
-Set this variable to the correct ROCm installation path.
+  Set this variable to the correct ROCm installation path.
 - **HOSTN_IP**
-Set the IP addresses of the hosts used in testing.
-*Usually given as a comma-separated list; script example is for 2 nodes.*
+  Set the IP addresses of the hosts used in testing.
+  _Usually given as a comma-separated list; script example is for 2 nodes._
 - **COLLECTIVE**
-Set to one of the supported collectives:
-`all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, or `alltoallv`.
-*Default value: `all_reduce` if not provided as an argument.*
+  Set to one of the supported collectives:
+  `all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, or `alltoallv`.
+  _Default value: `all_reduce` if not provided as an argument._
 - **START_MSG_SIZE**
-Smallest message size to test or minimum payload, in bytes.
-*Default value: `1K` if not provided as an argument.*
+  Smallest message size to test or minimum payload, in bytes.
+  _Default value: `1K` if not provided as an argument._
 - **END_MSG_SIZE**
-Upper limit for payload size.
-*Default value: `16G` if not provided as an argument.*
+  Upper limit for payload size.
+  _Default value: `16G` if not provided as an argument._
 - **NUM_ITER**
-Number of measurement iterations to test each size before gathering statistics.
-*Default value: `20` if not provided as an argument.*
+  Number of measurement iterations to test each size before gathering statistics.
+  _Default value: `20` if not provided as an argument._
 - **NUM_WARMUP**
-Number of warmup iterations before starting measurements.
-*Default value: `5` if not provided as an argument.*
+  Number of warmup iterations before starting measurements.
+  _Default value: `5` if not provided as an argument._
 - **/home/amd/ompi-4.1.6/install/bin/mpirun**
-Set this to the correct MPI path for your cluster.
+  Set this to the correct MPI path for your cluster.
 - **np 16**
-Total number of processes to launch.
-*Set this to the number of GPUs in the cluster. Example: 2 nodes × 8 GPUs each = 16.*
+  Total number of processes to launch.
+  _Set this to the number of GPUs in the cluster. Example: 2 nodes × 8 GPUs each = 16._
 - **NCCL_IB_HCA**
-Specify RoCEv2 HCAs to use for this test.
-*Example: use 8 RoCEv2 HCAs with identical names across all cluster nodes.*
+  Specify RoCEv2 HCAs to use for this test.
+  _Example: use 8 RoCEv2 HCAs with identical names across all cluster nodes._
 - **UCX_NET_DEVICES**
-Specify NICs to use for UCX.
-*Example: use 8 NICs with identical naming across nodes.*
+  Specify NICs to use for UCX.
+  _Example: use 8 NICs with identical naming across nodes._
 - **mca btl_tcp_if_include mgmt-net0**
-Specify which management interface MPI should use for TCP communication between ranks.
-*Example: configure the management network for control-plane MPI traffic.*
+  Specify which management interface MPI should use for TCP communication between ranks.
+  _Example: configure the management network for control-plane MPI traffic._
 
-***
+---
 
 ## Quick Start CLI Summary
 
@@ -367,7 +368,7 @@ mpirun --allow-run-as-root --np <num_gpus> \
   <rccl_tests_dir>/<collective>_perf -b <start_size> -e <end_size> -n <num_iter> -w <num_warmup>
 ```
 
-***
+---
 
 **Parameter Quick Reference**
 
@@ -378,4 +379,4 @@ mpirun --allow-run-as-root --np <num_gpus> \
 - Typical Collectives: `all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, `alltoallv`
 - Use ROCm path: `/opt/rocm` unless customized
 
-***
+---

@@ -237,6 +237,17 @@
     # -----------------
     # Run Tests and Logging Section (Test result appended after each run)
     # -----------------
+    - name: Check if NUMA balancing is enabled
+      ansible.builtin.shell: sysctl -n kernel.numa_balancing
+      register: numa_balancing_status
+      changed_when: false
+      tags: [numa]
+
+    - name: Report current NUMA balancing status
+      ansible.builtin.debug:
+        msg: "NUMA balancing is {{ 'enabled' if numa_balancing_status.stdout == '1' else 'disabled' }}"
+      tags: [numa]
+
     - name: Run system info and environment check
       shell: |
         {

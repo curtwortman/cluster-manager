@@ -1,5 +1,5 @@
 #!/bin/bash
-ROOT_DIR=${HOME}/ywonta
+ROOT_DIR=${HOME}/ainic_sw
 cd ${ROOT_DIR}
 git clone https://github.com/ROCm/rccl-tests
 cd rccl-tests

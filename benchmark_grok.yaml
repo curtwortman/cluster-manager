@@ -28,7 +28,7 @@
   vars:
     playname: "benchmark-grok"
     repo_url: "https://github.com/cwortman-amd/grok-benchmark"
-    repo_dest: "~/workspace/grok-benchmark"
+    repo_dest: "/home/amd/workspace/grok-benchmark"
     local_results_dir: "./results/benchmark"
     remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
