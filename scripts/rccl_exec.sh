@@ -58,5 +58,5 @@ set -x
         ${PER_NET_PEER_ARG_OPT_STR} \
         ${EXT_STR} \
         \
-        -x LD_PRELOAD="${RCCL_NET_LIB}:${RCCL_LIB}" \
+        -x LD_PRELOAD="${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0" \
         ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
