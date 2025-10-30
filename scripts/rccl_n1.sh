@@ -7,12 +7,12 @@ NCCL_IB_HCA_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
 UCX_NET_DEVICE_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
 
 HOST_LIST="10.24.16.110:8" 
-RCCL_TESTS=/home/amd/ainic_sw/rccl-tests
+RCCL_TESTS=/opt/rccl-tests
 COLLECTIVE=all_reduce
 START_MSG_SIZE=8
 END_MSG_SIZE=256M
 
-/opt/ompi/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root -H ${HOST_LIST} --bind-to numa \
+mpirun --np ${NUM_PROCESS} --allow-run-as-root -H ${HOST_LIST} --bind-to numa \
   -x NCCL_IB_GID_INDEX=1 \
   -x NCCL_GDR_FLUSH_DISABLE=1 \
   -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
@@ -39,4 +39,3 @@ END_MSG_SIZE=256M
   -x NCCL_WORK_FIFO_BYTES=17179869184 \
   ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1
 
-  #/opt/rccl-tests/build/alltoall_perf -b 16 -e 16G -f 2 -g 1 -n 20 -c 1 -w 5

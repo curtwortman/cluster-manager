@@ -31,7 +31,7 @@ rccl_script=$(pwd)"/rccl_exec.sh"
 ROCM_PATH=/opt/rocm
 RCCL_INSTALL_DIR=${ROCM_PATH}
 OMPI_INSTALL_DIR=/usr/local
-AINIC_DIR=/home/amd/ainic_sw
+AINIC_DIR=/opt
 RCCL_TESTS=${AINIC_DIR}/rccl-tests
 # OOB interface name
 OOB_IF=eno0
