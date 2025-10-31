@@ -281,7 +281,7 @@ export HOST_LIST=${host_str}
 set -x
 ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
     -H ${HOST_LIST} \
-    --bind-to-numa \
+    --bind-to numa \
     -x NCCL_IB_GID_INDEX=1 \
     -x NCCL_GDR_FLUSH_DISABLE=1 \
     -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
@@ -423,7 +423,7 @@ grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/con
 **Minimal `mpirun` template:**
 
 ```bash
-mpirun --allow-run-as-root --np <num_gpus> \
+${OMPI_INSTALL_DIR}/mpirun --allow-run-as-root -np <num_gpus> \
   --mca pml ucx --mca btl ^openib --mca btl_tcp_if_include=<mgmt_if> \
   -x NCCL_DMABUF_ENABLE=1 \
   -x PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH} \
@@ -473,6 +473,9 @@ sudo nicctl clear pipeline internal state
 
 # Check internal counters
 sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
+
+# Check OpenMPI functionality
+/opt/ompi/bin/mpirun --prefix /opt/ompi --host 10.24.16.110,10.24.16.109 -np 2 hostname
 
 
 ```

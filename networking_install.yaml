@@ -1,3 +1,4 @@
+---
 # Playbook: install_rocm_libraries.yaml
 #
 # Updated to include TransferBench and RDMA perftest installation
@@ -13,26 +14,41 @@
 #   anp       - Install AMD ANP plugin
 #   all       - Run all together (default order)
 #   tb        - Only install TransferBench after UCX/MPI
+
 - name: Install ROCm AI Cluster Libraries (UCX, MPI, RCCL, ANP, etc.)
   hosts: ubuntu_servers
-  become: false
+  become: true
   vars:
-    build_root: "/home/amd/ainic_sw"
-    rocm_path: "/opt/rocm"
-    ainic_bundle_path: "/data/networking"
-    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
-    ainic_tmp_dir: "/tmp"
-    ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
+    # Versions
     ucx_version: "1.15.0"
     mpi_version: "4.1.6"
     rccl_tag: "drop/2025-08"
     anp_tag: "v1.1.0-5"
-    ucx_dir: "ucx-{{ ucx_version }}"
-    mpi_dir: "ompi-{{ mpi_version }}"
+    # Source files and repositories
+    ainic_bundle_path: "/data/networking"
+    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
+    ainic_tmp_dir: "/tmp"
+    ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
     transferbench_repo: "https://github.com/ROCm/TransferBench.git"
     rccl_repo: "https://github.com/ROCm/rccl.git"
     rccl_tests_repo: "https://github.com/ROCm/rccl-tests.git"
     anp_repo: "https://github.com/ROCm/amd-anp.git"
+    # Build directories
+    build_root: "/opt"
+    rocm_path: "/opt/rocm"
+    perftest_dir: "{{ build_root }}/rdma-perftest"
+    ucx_dir: "{{ build_root }}/ucx-{{ ucx_version }}"
+    mpi_dir: "{{ build_root }}/ompi-{{ mpi_version }}"
+    transferbench_dir: "{{ build_root }}/TransferBench"
+    rccl_dir: "{{ build_root }}/rccl"
+    rccl_tests_dir: "{{ build_root }}/rccl-tests"
+    anp_dir: "{{ build_root }}/amd-anp"
+    # Installation directories
+    perftest_install_dir: "{{ perftest_dir }}/install"
+    mpi_install_dir: "{{ mpi_dir }}/install"
+    ucx_install_dir: "{{ ucx_dir }}/install"
+    transferbench_install_dir: "{{ transferbench_dir }}"
+    rccl_install_dir: "{{ rccl_dir }}/build"
 
   tasks:
     - name: Ensure dependencies are installed
@@ -56,7 +72,7 @@
       tags: [all, perftest, ucxmpi, rccl, anp]
 
     # --------------------
-    # 0. AINIC Package Host Software Install
+    # 1. AINIC Package Host Software Install
     # --------------------
     - name: Check if AINIC bundle file exists
       stat:
@@ -84,33 +100,48 @@
       args:
         chdir: "{{ ainic_bundle_dir }}/host_sw_pkg"
       when: ainic_bundle_stat.stat.exists
+      become: true
+      tags: [all, ainic]
+
+    - name: Check NICCTL version
+      shell: sudo nicctl --version
+      register: nicctl_version
+      when: ainic_bundle_stat.stat.exists
+      changed_when: false
       tags: [all, ainic]
 
     # --------------------
-    # 1. RDMA Perftest
+    # 2. RDMA Perftest
     # --------------------
     - name: Clone ROCm RDMA perftest
       git:
         repo: "https://github.com/ROCm/rdma-perftest.git"
-        dest: "{{ build_root }}/rdma-perftest"
+        dest: "{{ perftest_dir }}"
         force: yes
       tags: [all, perftest]
 
     - name: Build and install RDMA perftest with ROCm
       shell: |
-        cd {{ build_root }}/rdma-perftest
+        cd {{ perftest_dir }}
         ./autogen.sh
-        ./configure --prefix={{ build_root }}/rdma-perftest/install --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
+        ./configure --prefix={{ perftest_install_dir }} --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
         make -j16
         make install
+      become: true
+      tags: [all, perftest]
+
+    - name: Check perftest version
+      shell: "{{ perftest_install_dir }}/bin/ib_write_bw --version | awk '/^Version:/ {print $2}'"
+      register: perftest_version
+      changed_when: false
       tags: [all, perftest]
 
     # --------------------
-    # 2. UCX + OpenMPI + TransferBench
+    # 3. UCX + OpenMPI + TransferBench
     # --------------------
     - name: Create UCX source directory
       file:
-        path: "{{ build_root }}/{{ ucx_dir }}"
+        path: "{{ ucx_dir }}"
         state: directory
         mode: '0755'
       tags: [all, ucxmpi]
@@ -122,23 +153,24 @@
             dest: "/tmp/ucx-{{ ucx_version }}.tar.gz"
         - unarchive:
             src: "/tmp/ucx-{{ ucx_version }}.tar.gz"
-            dest: "{{ build_root }}/{{ ucx_dir }}"
+            dest: "{{ ucx_dir }}"
             extra_opts: [--strip-components=1]
             remote_src: yes
       tags: [all, ucxmpi]
 
     - name: Build and install UCX
       shell: |
-        cd {{ build_root }}/{{ ucx_dir }}
+        cd {{ ucx_dir }}
         mkdir -p build && cd build
-        ../configure --prefix={{ build_root }}/{{ ucx_dir }}/install --with-rocm={{ rocm_path }}
+        ../configure --prefix={{ ucx_install_dir }} --with-rocm={{ rocm_path }}
         make -j16
         make install
+      become: true
       tags: [all, ucxmpi]
 
-    - name: Create UCX source directory
+    - name: Create MPI source directory
       file:
-        path: "{{ build_root }}/{{ mpi_dir }}"
+        path: "{{ mpi_dir }}"
         state: directory
         mode: '0755'
       tags: [all, ucxmpi]
@@ -150,55 +182,71 @@
             dest: "/tmp/openmpi-{{ mpi_version }}.tar.gz"
         - unarchive:
             src: "/tmp/openmpi-{{ mpi_version }}.tar.gz"
-            dest: "{{ build_root }}/{{ mpi_dir }}"
+            dest: "{{ mpi_dir }}"
             extra_opts: [--strip-components=1]
             remote_src: yes
       tags: [all, ucxmpi]
 
     - name: Build and install OpenMPI
       shell: |
-        cd {{ build_root }}/{{ mpi_dir }}
+        cd {{ mpi_dir }}
         mkdir -p build && cd build
-        ../configure --prefix={{ build_root }}/{{ mpi_dir }}/install --with-ucx={{ build_root }}/{{ ucx_dir }}/install --disable-oshmem --disable-mpi-fortran
+        ../configure --prefix={{ mpi_install_dir }} --with-ucx={{ ucx_install_dir }} --disable-oshmem --disable-mpi-fortran
         make -j16
         make install
+      become: true
       tags: [all, ucxmpi]
 
+    - name: Check OMPI version
+      shell: "{{ mpi_install_dir }}/bin/ompi_info --version | head -n1 | awk '{print $3}'"
+      register: ompi_version
+      changed_when: false
+      tags: [all, ucxmpi]
+
+    # --------------------
+    # 4. TransferBench (optional)
+    # --------------------
     - name: Optionally clone and build TransferBench
       when: transferbench_install | default(false)
       git:
         repo: "{{ transferbench_repo }}"
-        dest: "{{ build_root }}/TransferBench"
+        dest: "{{ transferbench_dir }}"
         force: yes
-      tags: [all, tb, ucxmpi]
+      tags: [all, tb]
 
     - name: Build TransferBench (if enabled)
       when: transferbench_install | default(false)
       shell: |
-        cd {{ build_root }}/TransferBench
+        cd {{ transferbench_dir }}
         make -j
-      tags: [all, tb, ucxmpi]
+      tags: [all, tb]
+
+    - name: Check TransferBench version
+      shell: "{{ transferbench_install_dir }}/bin/TransferBench | head -n1 | awk '{print $2}'"
+      register: transferbench_version
+      changed_when: false
+      tags: [all, tb]
 
     # --------------------
-    # 3. RCCL + RCCL-tests
+    # 5. RCCL + RCCL-tests
     # --------------------
     - name: Clone RCCL
       git:
         repo: "{{ rccl_repo }}"
-        dest: "{{ build_root }}/rccl"
+        dest: "{{ rccl_dir }}"
         version: "{{ rccl_tag }}"
         force: yes
       tags: [all, rccl]
 
     - name: Build RCCL
       shell: |
-        cd {{ build_root }}/rccl
-        ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
+        cd {{ rccl_dir }}
+        ./install.sh -l --prefix={{ rccl_install_dir }} --disable-mscclpp --disable-msccl-kernel
       tags: [all, rccl]
 
     - name: Validate RCCL build success
       stat:
-        path: "{{ build_root }}/rccl/build/release/librccl.so"
+        path: "{{ rccl_install_dir }}/release/librccl.so"
       register: rccl_lib
       failed_when: not rccl_lib.stat.exists
       tags: [all, rccl]
@@ -206,46 +254,74 @@
     - name: Clone RCCL-tests
       git:
         repo: "{{ rccl_tests_repo }}"
-        dest: "{{ build_root }}/rccl-tests"
+        dest: "{{ rccl_tests_dir }}"
         force: yes
       tags: [all, rccl]
 
     - name: Build RCCL-tests
       shell: |
-        cd {{ build_root }}/rccl-tests
+        cd {{ rccl_tests_dir }}
         rm -rf build
-        make MPI=1 MPI_HOME={{ build_root }}/{{ mpi_dir }}/install NCCL_HOME={{ build_root }}/rccl -j
+        make MPI=1 MPI_HOME={{ mpi_install_dir }} NCCL_HOME={{ rccl_install_dir }} -j
+      tags: [all, rccl]
+
+    - name: Check RCCL Tests version
+      shell: "{{ rccl_install_dir }}/all_reduce_perf | grep rccl-tests: | awk '{print $3}'"
+      register: rccl_tests_version
+      changed_when: false
       tags: [all, rccl]
 
     # --------------------
-    # 4. AMD ANP Plugin
+    # 6. AMD ANP Plugin
     # --------------------
     - name: Clone AMD ANP repository with submodules
       git:
         repo: "{{ anp_repo }}"
-        dest: "{{ build_root }}/amd-anp"
+        dest: "{{ anp_dir }}"
         version: "{{ anp_tag }}"
         recursive: yes
         force: yes
       tags: [all, anp]
 
-    - name: Build AMD ANP plugin
+    - name: Build AMD ANP plugin based upon RCCL source tree
       shell: |
-        cd {{ build_root }}/amd-anp
-        make RCCL_HOME={{ build_root }}/rccl \
-             MPI_INCLUDE={{ build_root }}/{{ mpi_dir }}/install/include \
-             MPI_LIB_PATH={{ build_root }}/{{ mpi_dir }}/build/ompi/.libs
+        cd {{ anp_dir }}
+        make RCCL_HOME={{ rccl_dir }} \
+             MPI_INCLUDE={{ mpi_install_dir }}/include/ \
+             MPI_LIB_PATH={{ mpi_dir }}/build/ompi/.libs/
       tags: [all, anp]
+             #MPI_LIB_PATH={{ mpi_install_dir }}/lib
 
     - name: Verify ANP build output
       stat:
-        path: "{{ build_root }}/amd-anp/build/librccl-net.so"
+        path: "{{ anp_dir }}/build/librccl-net.so"
       register: anp_lib
       failed_when: not anp_lib.stat.exists
       tags: [all, anp]
 
-    - name: Install ANP plugin into ROCm environment
+    - name: Install ANP plugin into ROCm environment (/opt/rocm/lib)
       shell: |
-        cd {{ build_root }}/amd-anp
-        make RCCL_HOME={{ build_root }}/rccl ROCM_PATH={{ rocm_path }}
+        cd {{ anp_dir }}
+        make RCCL_HOME={{ rccl_dir }} ROCM_PATH={{ rocm_path }} install
+      become: true
       tags: [all, anp]
+
+    - name: Check ANP plugin version
+      shell: "ldconfig -p | grep librccl-net.so | head -n1 | awk '{print $4}'"
+      register: anp_version
+      changed_when: false
+      tags: [all, anp]
+
+    # --------------------
+    # Summary of Installed Versions
+    # --------------------
+    - name: Display installed component versions
+      debug:
+        msg: |
+          NICCTL Version: {{ nicctl_version.stdout | default('N/A') }}
+          RDMA Perftest Version: {{ perftest_version.stdout | default('N/A') }}
+          OpenMPI Version: {{ ompi_version.stdout | default('N/A') }}
+          TransferBench Version: {{ transferbench_version.stdout | default('N/A') }}
+          RCCL Version: {{ rccl_tests_version.stdout | default('N/A') }}
+          AMD ANP Plugin Path: {{ anp_version.stdout | default('N/A') }}
+      tags: [all]
