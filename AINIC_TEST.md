@@ -474,8 +474,29 @@ sudo nicctl clear pipeline internal state
 # Check internal counters
 sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
 
-# Check OpenMPI functionality
+# Check Default OpenMPI functionality
+mpirun --host 10.24.16.110,10.24.16.109 -np 2 hostname
+mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
+
+# Check Compiled OpenMPI functionality
 /opt/ompi/bin/mpirun --prefix /opt/ompi --host 10.24.16.110,10.24.16.109 -np 2 hostname
 
+# Error -> bash: line 1: /opt/ompi/bin/orted: No such file or directory
+# Remove the compiled version and run mpirun from default location /usr/bin/mpirun
+
+# Check with libraries are included for rccl
+sudo ldconfig
+ldconfig -p | grep librccl
+
+# Error -> ionic_poll_recv:956: rq is empty 5
+LD_LIBRARY_PATH=/opt/rccl/build/release
+# or
+source setup_env.sh
+
+# Hangs before execution. Last line Librccl path : /opt/rccl/build/release/librccl.so.1.0
+LD_LIBRARY_PATH=/opt/rccl/build/release
+
+# Error -> rc_iface.c:513  UCX  ERROR ibv_create_srq() failed: Operation not supported
+# Remove local compiled mpirun from path ie. PATH=/home/amd/ainic_sw/ompi-4.1.6/install/bin:... to PATH=/usr/bin:...
 
 ```

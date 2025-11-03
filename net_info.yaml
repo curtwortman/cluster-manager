@@ -30,8 +30,8 @@
 
   vars:
     playname: "net_info"
-    remote_results_dir: "/data/results/net_info"
-    local_results_dir: "./results/net_info"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "./results/{{ playname }}"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ datetime }}.log"
 
   tasks:
@@ -144,6 +144,7 @@
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
+  post_tasks:
     # --------------------
     # BASIC SUMMARY
     # --------------------

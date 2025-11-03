@@ -1,0 +1,218 @@
+---
+# Playbook: net_debug.yaml
+#
+# Description:
+#   Collects basic or detailed networking information for AMD Pollara NIC RDMA clusters.
+#   Supports targeted execution for clearing stats, gathering detailed info, and performing checks.
+#
+#   Modes:
+#     - basic:    Basic system info summary output to stdout.
+#     - detailed: Detailed command outputs saved to remote log files and fetched locally.
+#     - check:    Validates collected data against expected thresholds and fails on anomalies.
+#
+# Usage:
+#   ansible-playbook net_debug.yaml --tags clear     # Clear port statistics and internal states.
+#   ansible-playbook net_debug.yaml --tags info      # Collect detailed information and save logs.
+#   ansible-playbook net_debug.yaml --tags check     # Run validations on collected data.
+#   ansible-playbook net_debug.yaml                   # Run all steps in sequence.
+#
+# Tags:
+#   clear     Clear statistics and internal states.
+#   info      Gather detailed diagnostics and system info.
+#   check     Perform data validation and comparisons.
+#   always    Tasks to always run (e.g., directory creation, result fetching).
+#
+
+- name: Pollara NIC and RDMA Network Debug with Tagging and Result Fetching
+  hosts: all
+  gather_facts: no
+  become: yes
+
+  pre_tasks:
+    - name: Set datetime for reference
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+  vars:
+    playname: "net_info"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "./results/{{ playname }}"
+    log_file: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  tasks:
+    - name: Ensure remote results directory exists
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
+
+    - name: Ensure local results directory exists on control node
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0755"
+      tags: [always]
+
+    # Clear tasks
+    - name: Clear port statistics
+      command: "nicctl clear port statistics"
+      when: ansible_tags is defined and 'clear' in ansible_tags
+      tags: [clear]
+
+    - name: Clear pipeline internal state
+      command: "nicctl clear pipeline internal state"
+      when: ansible_tags is defined and 'clear' in ansible_tags
+      tags: [clear]
+
+    - name: Clear RDMA internal queue-pair
+      command: "nicctl clear rdma internal queue-pair"
+      when: ansible_tags is defined and 'clear' in ansible_tags
+      tags: [clear]
+
+    # Info collection tasks
+    - name: Verify PCIe link speed and width
+      command: "lspci -d 1dd8: -vvv"
+      register: pci_output
+      tags: [info]
+
+    - name: Collect nicctl port statistics JSON
+      command: "nicctl show port statistics --json"
+      register: port_stats_json
+      tags: [info]
+
+    - name: Collect QoS info
+      command: "nicctl show qos"
+      register: qos_info
+      ignore_errors: yes
+      tags: [info]
+
+    - name: Collect Pollara firmware version JSON
+      command: "nicctl show version firmware --json"
+      register: firmware_info
+      tags: [info]
+
+    - name: Collect NIC ECN & CNP counters via ethtool
+      command: "ethtool -S {{ nic_interface | default('eth1') }}"
+      register: ethtool_stats
+      ignore_errors: yes
+      tags: [info]
+
+    - name: Collect interface info
+      command: "ifconfig {{ nic_interface | default('eth1') }}"
+      register: ifconfig_stats
+      ignore_errors: yes
+      tags: [info]
+
+    - name: Collect RDMA RX packets count from sysfs
+      shell: "cat /sys/class/infiniband/*/ports/*/counters/rx_packets || echo 'No RDMA packets count found'"
+      register: rdma_rx_packets
+      ignore_errors: yes
+      tags: [info]
+
+    - name: Collect switch buffer and congestion info via SSH
+      ansible.builtin.shell: |
+        echo "Buffer utilization:"
+        show buffers
+        echo
+        echo "PFC pause frames:"
+        show interfaces pause
+        echo
+        echo "Switch congestion ports:"
+        show congestion-ports
+      delegate_to: "{{ inventory_hostname }}"
+      register: switch_info
+      ignore_errors: yes
+      tags: [info]
+
+    # Check tasks
+    - name: Fail if PCIe link speed or width below Gen4 x16 / 32Gbps
+      fail:
+        msg: "PCIe link below Gen4 x16 or 32Gbps:\n{{ pci_output.stdout }}"
+      when: pci_output.stdout is search("LnkSta.*Speed [^1]6GT/s|LnkSta.*Width [^x]16")
+      tags: [check]
+
+    - name: Fail if any NIC port not UP or not 400G
+      fail:
+        msg: "NIC port(s) not UP or not 400G: {{ invalid_ports }}"
+      vars:
+        ports: "{{ port_stats_json.stdout | from_json }}"
+        invalid_ports: >-
+          {{
+            ports | selectattr('link_status', 'ne', 'UP') | list +
+            (ports | selectattr('speed', 'ne', '400G') | list)
+          }}
+      when: port_stats_json.stdout is defined and ports | length > 0
+      tags: [check]
+
+    - name: Fail if mismatched firmware versions detected
+      fail:
+        msg: "Firmware versions mismatch: {{ firmware_info.stdout }}"
+      vars:
+        fw_versions: "{{ firmware_info.stdout | from_json | map(attribute='version') | unique | list }}"
+      when: fw_versions | length > 1
+      tags: [check]
+
+    - name: Aggregate collected diagnostics into log file
+      ansible.builtin.shell: |
+        {
+          echo "===== SYSTEM INFO ====="
+          uname -a
+          echo -e "\n===== IP ADDRESSES ====="
+          ip addr show
+          echo -e "\n===== ROUTES ====="
+          ip route show
+          echo -e "\n===== NICCTL PORTS ====="
+          for card in $(nicctl --list | awk 'NR>1 {print $1}'); do
+            nicctl show port --brief --card $card
+          done
+          echo -e "\n===== NICCTL QOS ====="
+          for card in $(nicctl --list | awk 'NR>1 {print $1}'); do
+            nicctl show qos -c $card
+          done
+          echo -e "\n===== DCQCN SETTINGS ====="
+          for d in $(ibv_devices | grep rdma | awk '{print $1}'); do
+            nicctl show dcqcn -r $d -i 1
+          done
+          echo -e "\n===== SYSCTL SETTINGS ====="
+          sysctl net.ipv4.conf.all.rp_filter
+          sysctl kernel.numa_balancing
+
+          echo -e "\n=== PCIe Link Info ==="
+          {{ pci_output.stdout }}
+
+          echo -e "\n=== NIC Port Stats (JSON) ==="
+          {{ port_stats_json.stdout }}
+
+          echo -e "\n=== QoS Info ==="
+          {{ qos_info.stdout }}
+
+          echo -e "\n=== Firmware Info ==="
+          {{ firmware_info.stdout }}
+
+          echo -e "\n=== ethtool Stats ==="
+          {{ ethtool_stats.stdout }}
+
+          echo -e "\n=== Interface Info ==="
+          {{ ifconfig_stats.stdout }}
+
+          echo -e "\n=== RDMA RX Packets ==="
+          {{ rdma_rx_packets.stdout }}
+
+          echo -e "\n=== Switch Info ==="
+          {{ switch_info.stdout }}
+        } > "{{ log_file }}"
+      args:
+        executable: /bin/bash
+      tags: [report]
+
+
+    - name: Fetch remote log file to control node
+      fetch:
+        src: "{{ log_file }}"
+        dest: "{{ local_results_dir }}/"
+        flat: yes
+      tags: [always]
+

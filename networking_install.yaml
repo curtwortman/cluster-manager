@@ -10,10 +10,11 @@
 #   ainic     - Install AINIC host software
 #   perftest  - RDMA perftest with ROCm support
 #   ucxmpi    - Install UCX and OpenMPI (+optional TransferBench)
+#   tb        - Install TransferBench after UCX/MPI
 #   rccl      - Install RCCL and RCCL-tests
 #   anp       - Install AMD ANP plugin
 #   all       - Run all together (default order)
-#   tb        - Only install TransferBench after UCX/MPI
+#   check     - Check versions of installed components
 
 - name: Install ROCm AI Cluster Libraries (UCX, MPI, RCCL, ANP, etc.)
   hosts: ubuntu_servers
@@ -31,28 +32,29 @@
     ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
     transferbench_repo: "https://github.com/ROCm/TransferBench.git"
     rccl_repo: "https://github.com/ROCm/rccl.git"
-    rccl_tests_repo: "https://github.com/ROCm/rccl-tests.git"
+    rccltests_repo: "https://github.com/ROCm/rccl-tests.git"
     anp_repo: "https://github.com/ROCm/amd-anp.git"
     # Build directories
     build_root: "/opt"
     rocm_path: "/opt/rocm"
-    perftest_dir: "{{ build_root }}/rdma-perftest"
-    ucx_dir: "{{ build_root }}/ucx-{{ ucx_version }}"
-    mpi_dir: "{{ build_root }}/ompi-{{ mpi_version }}"
-    transferbench_dir: "{{ build_root }}/TransferBench"
-    rccl_dir: "{{ build_root }}/rccl"
-    rccl_tests_dir: "{{ build_root }}/rccl-tests"
-    anp_dir: "{{ build_root }}/amd-anp"
+    perftest_src_dir: "{{ build_root }}/rdma-perftest"
+    ucx_src_dir: "{{ build_root }}/ucx-{{ ucx_version }}"
+    mpi_src_dir: "{{ build_root }}/ompi-{{ mpi_version }}"
+    transferbench_src_dir: "{{ build_root }}/TransferBench"
+    rccl_src_dir: "{{ build_root }}/rccl"
+    rccltests_src_dir: "{{ build_root }}/rccl-tests"
+    anp_src_dir: "{{ build_root }}/amd-anp"
     # Installation directories
-    perftest_install_dir: "{{ perftest_dir }}/install"
-    mpi_install_dir: "{{ mpi_dir }}/install"
-    ucx_install_dir: "{{ ucx_dir }}/install"
-    transferbench_install_dir: "{{ transferbench_dir }}"
-    rccl_install_dir: "{{ rccl_dir }}/build"
+    perftest_install_dir: "{{ perftest_src_dir }}/install"
+    mpi_install_dir: "{{ mpi_src_dir }}/install"
+    ucx_install_dir: "{{ ucx_src_dir }}/install"
+    transferbench_install_dir: "{{ transferbench_src_dir }}/install"
+    rccl_install_dir: "{{ rccl_src_dir }}/install"
+    rccltests_install_dir: "{{ rccltests_src_dir }}/build"
+    anp_install_dir: "{{ rocm_path }}"
 
   tasks:
     - name: Ensure dependencies are installed
-      become: true
       apt:
         name:
           - wget
@@ -71,10 +73,10 @@
         state: present
       tags: [all, perftest, ucxmpi, rccl, anp]
 
-    # --------------------
+    # ----------------------------------------
     # 1. AINIC Package Host Software Install
-    # --------------------
-    - name: Check if AINIC bundle file exists
+    # ----------------------------------------
+    - name: Determine if AINIC bundle file exists
       stat:
         path: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
       register: ainic_bundle_stat
@@ -103,26 +105,43 @@
       become: true
       tags: [all, ainic]
 
+    - name: Resolve path of NICCTL binary
+      command: which nicctl
+      register: nicctl_path
+      changed_when: false
+      tags: [all, ainic, check]
+
     - name: Check NICCTL version
       shell: sudo nicctl --version
       register: nicctl_version
-      when: ainic_bundle_stat.stat.exists
       changed_when: false
-      tags: [all, ainic]
+      tags: [all, ainic, check]
 
-    # --------------------
+    - name: Get NICCTL file stat
+      stat:
+        path: "{{ nicctl_path.stdout }}"
+      register: nicctl_file
+      tags: [all, ainic, check]
+
+    - name: Fail if NICCTL date not found or invalid
+      fail:
+        msg: "NICCTL binary file: {{ nicctl_path.stdout }} - date missing or invalid!"
+      when: nicctl_file.stat is not defined or nicctl_file.stat.mtime is not defined or nicctl_file.stat.mtime | int <= 0
+      tags: [all, ainic, check]
+
+    # ----------------------------------------
     # 2. RDMA Perftest
-    # --------------------
+    # ----------------------------------------
     - name: Clone ROCm RDMA perftest
       git:
         repo: "https://github.com/ROCm/rdma-perftest.git"
-        dest: "{{ perftest_dir }}"
+        dest: "{{ perftest_src_dir }}"
         force: yes
       tags: [all, perftest]
 
     - name: Build and install RDMA perftest with ROCm
       shell: |
-        cd {{ perftest_dir }}
+        cd {{ perftest_src_dir }}
         ./autogen.sh
         ./configure --prefix={{ perftest_install_dir }} --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
         make -j16
@@ -134,14 +153,26 @@
       shell: "{{ perftest_install_dir }}/bin/ib_write_bw --version | awk '/^Version:/ {print $2}'"
       register: perftest_version
       changed_when: false
-      tags: [all, perftest]
+      tags: [all, perftest, check]
 
-    # --------------------
-    # 3. UCX + OpenMPI + TransferBench
-    # --------------------
+    - name: Get perftest file stat
+      stat:
+        path: "{{ perftest_install_dir }}/bin/ib_write_bw"
+      register: perftest_file
+      tags: [all, perftest, check]
+
+    - name: Fail if RDMA perftest date not found or invalid
+      fail:
+        msg: "RDMA Perftest binary file: {{ perftest_install_dir }}/bin/ib_write_bw - date missing or invalid!"
+      when: perftest_file.stat is not defined or perftest_file.stat.mtime is not defined or perftest_file.stat.mtime | int <= 0
+      tags: [all, perftest, check]
+
+    # ----------------------------------------
+    # 3. UCX + OpenMPI
+    # ----------------------------------------
     - name: Create UCX source directory
       file:
-        path: "{{ ucx_dir }}"
+        path: "{{ ucx_src_dir }}"
         state: directory
         mode: '0755'
       tags: [all, ucxmpi]
@@ -153,14 +184,14 @@
             dest: "/tmp/ucx-{{ ucx_version }}.tar.gz"
         - unarchive:
             src: "/tmp/ucx-{{ ucx_version }}.tar.gz"
-            dest: "{{ ucx_dir }}"
+            dest: "{{ ucx_src_dir }}"
             extra_opts: [--strip-components=1]
             remote_src: yes
       tags: [all, ucxmpi]
 
     - name: Build and install UCX
       shell: |
-        cd {{ ucx_dir }}
+        cd {{ ucx_src_dir }}
         mkdir -p build && cd build
         ../configure --prefix={{ ucx_install_dir }} --with-rocm={{ rocm_path }}
         make -j16
@@ -170,7 +201,7 @@
 
     - name: Create MPI source directory
       file:
-        path: "{{ mpi_dir }}"
+        path: "{{ mpi_src_dir }}"
         state: directory
         mode: '0755'
       tags: [all, ucxmpi]
@@ -182,14 +213,14 @@
             dest: "/tmp/openmpi-{{ mpi_version }}.tar.gz"
         - unarchive:
             src: "/tmp/openmpi-{{ mpi_version }}.tar.gz"
-            dest: "{{ mpi_dir }}"
+            dest: "{{ mpi_src_dir }}"
             extra_opts: [--strip-components=1]
             remote_src: yes
       tags: [all, ucxmpi]
 
     - name: Build and install OpenMPI
       shell: |
-        cd {{ mpi_dir }}
+        cd {{ mpi_src_dir }}
         mkdir -p build && cd build
         ../configure --prefix={{ mpi_install_dir }} --with-ucx={{ ucx_install_dir }} --disable-oshmem --disable-mpi-fortran
         make -j16
@@ -201,120 +232,196 @@
       shell: "{{ mpi_install_dir }}/bin/ompi_info --version | head -n1 | awk '{print $3}'"
       register: ompi_version
       changed_when: false
-      tags: [all, ucxmpi]
+      tags: [all, ucxmpi, check]
 
-    # --------------------
-    # 4. TransferBench (optional)
-    # --------------------
-    - name: Optionally clone and build TransferBench
-      when: transferbench_install | default(false)
+    - name: Get OMPI file stat
+      stat:
+        path: "{{ mpi_install_dir }}/bin/ompi_info"
+      register: ompi_file
+      tags: [all, ucxmpi, check]
+
+    - name: Fail if OMPI date not found or invalid
+      fail:
+        msg: "OpenMPI binary file: {{ mpi_install_dir }}/bin/ompi_info - date missing or invalid!"
+      when: ompi_file.stat is not defined or ompi_file.stat.mtime is not defined or ompi_file.stat.mtime | int <= 0
+      tags: [all, ucxmpi, check]
+
+    # ----------------------------------------
+    # 4. TransferBench
+    # ----------------------------------------
+    - name: Clone and build TransferBench
       git:
         repo: "{{ transferbench_repo }}"
-        dest: "{{ transferbench_dir }}"
+        dest: "{{ transferbench_src_dir }}"
         force: yes
       tags: [all, tb]
 
-    - name: Build TransferBench (if enabled)
-      when: transferbench_install | default(false)
+    - name: Build TransferBench
       shell: |
-        cd {{ transferbench_dir }}
+        cd {{ transferbench_src_dir }}
         make -j
+      tags: [all, tb]
+
+    - name: Install TransferBench
+      shell: |
+         mkdir -p {{ transferbench_install_dir }}/bin
+         cp {{ transferbench_src_dir }}/build/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
       tags: [all, tb]
 
     - name: Check TransferBench version
       shell: "{{ transferbench_install_dir }}/bin/TransferBench | head -n1 | awk '{print $2}'"
       register: transferbench_version
       changed_when: false
-      tags: [all, tb]
+      tags: [all, tb, check]
 
-    # --------------------
+    - name: Get TransferBench file stat
+      stat:
+        path: "{{ transferbench_install_dir }}/bin/TransferBench"
+      register: transferbench_file
+      tags: [all, tb, check]
+
+    - name: Fail if TransferBench date not found or invalid
+      fail:
+        msg: "TransferBench binary file: {{ transferbench_install_dir }}/bin/TransferBench - date missing or invalid!"
+      when: transferbench_file.stat is not defined or transferbench_file.stat.mtime is not defined or transferbench_file.stat.mtime | int <= 0
+      tags: [all, tb, check]
+
+    # ----------------------------------------
     # 5. RCCL + RCCL-tests
-    # --------------------
+    # ----------------------------------------
     - name: Clone RCCL
       git:
         repo: "{{ rccl_repo }}"
-        dest: "{{ rccl_dir }}"
+        dest: "{{ rccl_src_dir }}"
         version: "{{ rccl_tag }}"
         force: yes
       tags: [all, rccl]
 
     - name: Build RCCL
       shell: |
-        cd {{ rccl_dir }}
+        cd {{ rccl_src_dir }}
         ./install.sh -l --prefix={{ rccl_install_dir }} --disable-mscclpp --disable-msccl-kernel
       tags: [all, rccl]
 
-    - name: Validate RCCL build success
+    - name: Verify RCCL build lib output
       stat:
-        path: "{{ rccl_install_dir }}/release/librccl.so"
+        path: "{{ rccl_install_dir }}/lib/librccl.so"
       register: rccl_lib
       failed_when: not rccl_lib.stat.exists
-      tags: [all, rccl]
+      tags: [all, rccl, check]
+
+    - name: Get LIBRCCL file stat
+      stat:
+        path: "{{ rccl_install_dir }}/lib/librccl.so"
+      register: rccl_file
+      tags: [all, rccl, check]
+
+    - name: Fail if LIBRCCL date not found or invalid
+      fail:
+        msg: "RCCL lib file: {{ rccl_install_dir }}/lib/librccl.so - date missing or invalid!"
+      when: rccl_file.stat is not defined or rccl_file.stat.mtime is not defined or rccl_file.stat.mtime | int <= 0
+      tags: [all, rccl, check]
 
     - name: Clone RCCL-tests
       git:
-        repo: "{{ rccl_tests_repo }}"
-        dest: "{{ rccl_tests_dir }}"
+        repo: "{{ rccltests_repo }}"
+        dest: "{{ rccltests_src_dir }}"
         force: yes
       tags: [all, rccl]
 
-    - name: Build RCCL-tests
+    - name: Build RCCL-tests with MPI and RCCL from /opt/rocm
       shell: |
-        cd {{ rccl_tests_dir }}
+        cd {{ rccltests_src_dir }}
         rm -rf build
-        make MPI=1 MPI_HOME={{ mpi_install_dir }} NCCL_HOME={{ rccl_install_dir }} -j
+        #make MPI=1 MPI_HOME={{ mpi_install_dir }} NCCL_HOME={{ rccl_install_dir }} -j
+        make MPI=1 CUSTOM_RCCL_LIB={{ rccl_install_dir }}/lib/librccl.so MPI_HOME={{ mpi_install_dir }} NCCL_HOME={{ rccl_install_dir }} -j
       tags: [all, rccl]
 
-    - name: Check RCCL Tests version
-      shell: "{{ rccl_install_dir }}/all_reduce_perf | grep rccl-tests: | awk '{print $3}'"
-      register: rccl_tests_version
+    - name: Check RCCL-tests version
+      shell: "{{ rccltests_install_dir }}/all_reduce_perf | grep rccl-tests: | awk '{print $3}'"
+      register: rccltests_version
       changed_when: false
-      tags: [all, rccl]
+      tags: [all, rccl, check]
 
-    # --------------------
+    - name: Get RCCL Tests file stat
+      stat:
+        path: "{{ rccltests_install_dir }}/all_reduce_perf"
+      register: rccltests_file
+      tags: [all, rccl, check]
+
+    - name: Fail if RCCL Tests date not found or invalid
+      fail:
+        msg: "RCCL-tests executable file: {{ rccltests_install_dir }}/all_reduce_perf - date missing or invalid!"
+      when: rccltests_file.stat is not defined or rccltests_file.stat.mtime is not defined or rccltests_file.stat.mtime | int <= 0
+      tags: [all, rccl, check]
+
+    # ----------------------------------------
     # 6. AMD ANP Plugin
-    # --------------------
+    # ----------------------------------------
     - name: Clone AMD ANP repository with submodules
       git:
         repo: "{{ anp_repo }}"
-        dest: "{{ anp_dir }}"
+        dest: "{{ anp_src_dir }}"
         version: "{{ anp_tag }}"
         recursive: yes
         force: yes
       tags: [all, anp]
 
-    - name: Build AMD ANP plugin based upon RCCL source tree
+    - name: Build AMD ANP plugin lib based upon RCCL source tree
       shell: |
-        cd {{ anp_dir }}
-        make RCCL_HOME={{ rccl_dir }} \
+        cd {{ anp_src_dir }}
+        make RCCL_HOME={{ rccl_src_dir }} \
              MPI_INCLUDE={{ mpi_install_dir }}/include/ \
-             MPI_LIB_PATH={{ mpi_dir }}/build/ompi/.libs/
-      tags: [all, anp]
-             #MPI_LIB_PATH={{ mpi_install_dir }}/lib
-
-    - name: Verify ANP build output
-      stat:
-        path: "{{ anp_dir }}/build/librccl-net.so"
-      register: anp_lib
-      failed_when: not anp_lib.stat.exists
+             MPI_LIB_PATH={{ mpi_install_dir }}/lib
       tags: [all, anp]
 
     - name: Install ANP plugin into ROCm environment (/opt/rocm/lib)
       shell: |
-        cd {{ anp_dir }}
-        make RCCL_HOME={{ rccl_dir }} ROCM_PATH={{ rocm_path }} install
+        cd {{ anp_src_dir }}
+        make RCCL_HOME={{ rccl_src_dir }} ROCM_PATH={{ anp_install_dir }} install
       become: true
       tags: [all, anp]
 
-    - name: Check ANP plugin version
-      shell: "ldconfig -p | grep librccl-net.so | head -n1 | awk '{print $4}'"
-      register: anp_version
-      changed_when: false
+    - name: Verify ANP build lib output
+      stat:
+        path: "{{ anp_install_dir }}/lib/librccl-net.so"
+      register: anp_lib
+      failed_when: not anp_lib.stat.exists
       tags: [all, anp]
 
-    # --------------------
+    - name: Fail if ANP plugin lib date not found or invalid
+      fail:
+        msg: "AMD ANP plugin library file: {{ anp_lib.stat.path }} - date missing or invalid!"
+      when: anp_lib.stat is not defined or anp_lib.stat.mtime is not defined or anp_lib.stat.mtime | int <= 0
+      tags: [all, anp]
+
+    - name: Get ANP plugin lib file stat
+      stat:
+        path: "{{ anp_install_dir }}/lib/librccl-net.so"
+      register: anp_lib
+      tags: [all, anp, check]
+
+    - name: Fail if ANP date not found or invalid
+      fail:
+        msg: "AMD ANP plugin library file: {{ anp_lib.stat.path }} - date missing or invalid!"
+      when: anp_lib.stat is not defined or anp_lib.stat.mtime is not defined or anp_lib.stat.mtime | int <= 0
+      tags: [all, anp, check]
+
+    # ----------------------------------------
     # Summary of Installed Versions
-    # --------------------
+    # ----------------------------------------
+    - name: Display installed component installation file paths
+      debug:
+        msg: |
+          NICCTL Path: {{ nicctl_file.stat.path | default('N/A') }}
+          RDMA Perftest Path: {{ perftest_file.stat.path | default('N/A') }}
+          OpenMPI Path: {{ ompi_file.stat.path | default('N/A') }}
+          TransferBench Path: {{ transferbench_file.stat.path | default('N/A') }}
+          RCCL-Tests Path: {{ rccltests_file.stat.path | default('N/A') }}
+          RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
+          ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
+      tags: [all, check]
+
     - name: Display installed component versions
       debug:
         msg: |
@@ -322,6 +429,26 @@
           RDMA Perftest Version: {{ perftest_version.stdout | default('N/A') }}
           OpenMPI Version: {{ ompi_version.stdout | default('N/A') }}
           TransferBench Version: {{ transferbench_version.stdout | default('N/A') }}
-          RCCL Version: {{ rccl_tests_version.stdout | default('N/A') }}
-          AMD ANP Plugin Path: {{ anp_version.stdout | default('N/A') }}
-      tags: [all]
+          RCCL-Tests Version: {{ rccltests_version.stdout | default('N/A') }}
+          RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
+          ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
+      tags: [all, check]
+
+    - name: Display installed component installation dates if human readable format
+      debug:
+        msg: |
+          NICCTL Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(nicctl_file.stat.mtime) }}
+          RDMA Perftest Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(perftest_file.stat.mtime) }}
+          OpenMPI Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(ompi_file.stat.mtime) }}
+          TransferBench Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(transferbench_file.stat.mtime) }}
+          RCCL-Tests Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccltests_file.stat.mtime) }}
+          RCCL Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccl_lib.stat.mtime) }}
+          ANP Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(anp_lib.stat.mtime) }}
+      tags: [all, check]
+
+    - name: Display PATH and LD_LIBRARY_PATH for new components
+      debug:
+        msg: |
+          PATH={{ nicctl_file.stat.path | dirname }}:{{ perftest_file.stat.path | dirname }}:{{ ompi_file.stat.path | dirname }}:{{ transferbench_file.stat.path | dirname }}:{{ rccltests_file.stat.path | dirname }}
+          LD_LIBRARY_PATH={{ rccl_lib.stat.path | dirname }}:{{ anp_lib.stat.path | dirname }}
+      tags: [all, check]
