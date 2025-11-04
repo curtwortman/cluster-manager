@@ -1,0 +1,16 @@
+[Unit]
+Description=RAP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c '/usr/bin/XAI/POC/node_scripts/disable_acs.sh && /usr/bin/XAI/POC/node_scripts/qos_cfg.sh && /usr/bin/XAI/POC/node_scripts/dcqcn_cfg.sh'
+StandardOutput=journal
+StandardError=journal
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+

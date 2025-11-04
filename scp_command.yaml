@@ -1,0 +1,47 @@
+---
+# Playbook: SCP Adhoc Playbook
+#
+# Description:
+#   Run simple adhoc shell commands
+#
+# Usage:
+#   ansible-playbook shell.yaml --limit server1,server2
+#
+# Tags:
+
+- name: SCP Adhoc Execution
+  hosts: ubuntu_servers
+  become: no
+
+  vars:
+    files:
+      "~/Downloads/POC_READY_UEC_User_Guide_117.5.a.22.pdf": "/data/docs/POC_READY_UEC_User_Guide_117.5.a.22.pdf"
+      "~/Downloads/ainic_bundle_1.117.5-a-22.tar.zip": "/data/networking/ainic_bundle_1.117.5-a-22.tar.zip"
+      "~/Downloads/AINIC_Configuration_and_Benchmarking-09162025.pdf": "/data/docs/AINIC_Configuration_and_Benchmarking-09162025.pdf"
+      "~/Downloads/argus_1.117.5-a-22.tar.gz": "/data/networking/argus_1.117.5-a-22.tar.gz"
+      "~/Downloads/SCELNX_64": "/data/system/SCELNX_64"
+      "~/Downloads/AMD_MI350_355H_01.25.15.04.76.pldm": "/data/system/AMD_MI350_355H_01.25.15.04.76.pldm"
+      "~/Downloads/agfhc-mi300_1.25.1_ub2204.tar.bz2": "/data/agfhc/agfhc-mi300_1.25.1_ub2204.tar.bz2"
+      "~/Downloads/H14DSG-OD_1.7a_AS01.04.00.02_SAA1.3.0-p5.zip": "/data/system/H14DSG-OD_1.7a_AS01.04.00.02_SAA1.3.0-p5.zip"
+      "~/Downloads/H14DSG-OD_BIOS_1.7a_release_notes.pdf": "/data/docs/H14DSG-OD_BIOS_1.7a_release_notes.pdf"
+      "~/Downloads/anp-jun13-ba97c9c-splane-rx-off-dis.tar.gz": "/data/networking/anp-jun13-ba97c9c-splane-rx-off-dis.tar.gz"
+      "~/Downloads/rccl-jun13-ba97c9c.tar.gz": "/data/networking/rccl-jun13-ba97c9c.tar.gz"
+      "~/Downloads/nicctl.tar.gz": "/data/networking/nicctl.tar.gz"
+
+  tasks:
+    - name: Execute adhoc shell commands
+      shell: |
+        {
+          set -x
+          # scp {{item.key}} {{ ansible_user }}@{{ ansible_host }}:{{ item.value }}
+          rsync --ignore-existing -avh {{ item.key }} {{ ansible_user }}@{{ ansible_host }}:{{ item.value }}
+        } 2>&1
+      register: shell_display
+      delegate_to: localhost
+      loop: "{{ files | dict2items }}"
+      changed_when: false
+
+    - name: Display shell outputs for each file copy
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines }}"
+      loop: "{{ shell_display.results }}"

@@ -9,17 +9,18 @@
 #   YAML file.
 #
 # Usage:
-#   ansible-playbook control_ipmi.yaml
+#   ansible-playbook ipmi_power.yaml
 #     -> displays remote server power status only
 #
-#   ansible-playbook control_ipmi.yaml --tags "on"
+#   ansible-playbook ipmi_power.yaml --tags "on"
 #     -> powers on the remote server
 #
 #   Available tags:
+#     ansible-playbook ipmi_power.yaml --tags cycle
 #     on, off, cycle, reset, soft, diag
 #
 #   To run multiple tags:
-#     ansible-playbook control_ipmi.yaml --tags "on,diag"
+#     ansible-playbook ipmi_power.yaml --tags "on,diag"
 #
 # Vars:
 #   External: bmc_creds.yaml
@@ -30,10 +31,7 @@
 - name: IPMI Power Control Playbook
   hosts: bmc_servers
   connection: local
-  gather_facts: false
-
-  vars_files:
-    - bmc_creds.yaml
+  gather_facts: no
 
   tasks:
     - name: Check Power Status

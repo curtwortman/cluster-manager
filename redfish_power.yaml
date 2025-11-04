@@ -13,15 +13,15 @@
 #
 # Usage Examples:
 #   - Show current power status (default task):
-#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags status
+#       ansible-playbook redfish_power.yaml --tags status
 #   - Power off servers immediately:
-#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags off
+#       ansible-playbook redfish_power.yaml --tags off
 #   - Graceful shutdown:
-#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags shutdown
+#       ansible-playbook redfish_power.yaml --tags shutdown
 #   - Force restart:
-#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags restart
+#       ansible-playbook redfish_power.yaml --tags restart
 #   - Power on servers:
-#       ansible-playbook -i bmc_inventory.yaml redfish_power.yaml --tags on
+#       ansible-playbook redfish_power.yaml --tags on
 #
 # Tags:
 #   - validation: Validate required BMC variables
@@ -40,10 +40,22 @@
 
   vars:
     power_action_map:
-      off: ForceOff
-      shutdown: GracefulShutdown
-      restart: ForceRestart
-      on: On
+      power_action_map:
+      off: PowerForceOff
+      shutdown: PowerGracefulShutdown
+      restart: PowerForceRestart
+      on: PowerOn
+      reboot: PowerReboot
+      cycle: PowerCycle
+      one_time_boot: SetOneTimeBoot
+      enable_boot_override: EnableContinuousBootOverride
+      disable_boot_override: DisableBootOverride
+      led_on: IndicatorLedOn
+      led_off: IndicatorLedOff
+      led_blink: IndicatorLedBlink
+      media_insert: VirtualMediaInsert
+      media_eject: VirtualMediaEject
+      verify_bios: VerifyBiosAttributes
     system_id: "1"
     max_timeout: 30
     max_wait: 300
@@ -88,67 +100,57 @@
         - shutdown
         - restart
         - on
+        - reboot
+        - cycle
+        - one_time_boot
+        - enable_boot_override
+        - disable_boot_override
+        - led_on
+        - led_off
+        - led_blink
+        - media_insert
+        - media_eject
+        - verify_bios
       tags:
         - off
         - shutdown
         - restart
         - on
+        - reboot
+        - cycle
+        - one_time_boot
+        - enable_boot_override
+        - disable_boot_override
+        - led_on
+        - led_off
+        - led_blink
+        - media_insert
+        - media_eject
+        - verify_bios
 
     - name: Execute power action
-      redfish_command:
+      community.general.redfish_command:
         baseuri: "https://{{ bmc_ip }}"
         username: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
-        validate_certs: false
         category: Systems
-        command: Reset
-        id: "{{ system_id }}"
-        body:
-          ResetType: "{{ power_action }}"
+        command: "{{ power_action }}"
+        resource_id: "{{ system_id }}"
       register: power_result
-      when: power_action is defined and
-        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
+      when: power_action is defined
       tags:
         - off
         - shutdown
         - restart
         - on
-
-    - name: Wait for power state change
-      uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}"
-        method: GET
-        user: "{{ bmc_user }}"
-        password: "{{ bmc_passwd }}"
-        force_basic_auth: true
-        validate_certs: false
-        timeout: "{{ max_timeout }}"
-        return_content: true
-        status_code: 200
-        headers:
-          Accept: "application/json"
-      register: final_state
-      retries: "{{ (max_wait / 10) | int }}"
-      delay: 10
-      until: >
-        final_state.json.PowerState is defined and
-        (final_state.json.PowerState == 'Off' or final_state.json.PowerState == 'On')
-      when: power_action is defined and
-        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
-      tags:
-        - off
-        - shutdown
-        - restart
-        - on
-
-    - name: Display final power state
-      debug:
-        msg: "{{ inventory_hostname }}: PowerState={{ final_state.json.PowerState | default('Unknown') }}"
-      when: power_action is defined and
-        (('off' in ansible_run_tags) or ('shutdown' in ansible_run_tags) or ('restart' in ansible_run_tags) or ('on' in ansible_run_tags))
-      tags:
-        - off
-        - shutdown
-        - restart
-        - on
-
+        - reboot
+        - cycle
+        - one_time_boot
+        - enable_boot_override
+        - disable_boot_override
+        - led_on
+        - led_off
+        - led_blink
+        - media_insert
+        - media_eject
+        - verify_bios

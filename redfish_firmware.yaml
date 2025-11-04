@@ -59,8 +59,9 @@
   vars:
     local_results_dir: "./results/redfish"
     inventory_dumpfile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
-    bios_dumpfile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
-    bios_loadfile: "./bios_to_load.json"
+    bios_savefile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
+    bios_goldenfile: "{{ local_results_dir}}/bios-goldenfile.json"
+    bios_loadfile: "{{ local_results_dir}}/bios-delta-attributes.json"
     bios_reset_action: false
     # Use UTC time, ISO8601 format; modify as needed
     current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
@@ -81,12 +82,12 @@
         return_content: yes
         status_code: 200
       register: firmware_inventory
-      tags: inventory, bios, bmc, all
+      tags: inventory, bmc, all
 
     - name: Display firmware inventory on stdout
       ansible.builtin.debug:
         msg: "{{ firmware_inventory }}"
-      tags: inventory, bios, bmc, all
+      tags: inventory, bmc, all
 
     - name: Get detailed firmware info for each member
       uri:
@@ -103,11 +104,11 @@
       loop: "{{ firmware_inventory.json.Members }}"
       loop_control:
         label: "{{ item['@odata.id'] }}"
-      tags: inventory, bios, bmc, all
+      tags: inventory, bmc, all
 
     - name: Save Redfish firmware inventory to local file
       copy:
-        dest: "{{ inventory_dumpfile }}"
+        dest: "{{ inventory_savefile }}"
         content: "{{ firmware_member_details.results | map(attribute='json') | list | to_nice_json }}"
       tags: inventory, all
 
@@ -222,6 +223,7 @@
           {% for version in bios_versions %}
           - {{ version }}
           {% endfor %}
+      when: item.json.Name is defined and 'BIOS' in item.json.Name and item.json.Version is defined
       tags: bios, all
 
     # --- BIOS Save ---
@@ -241,8 +243,28 @@
 
     - name: Save BIOS settings to JSON file
       copy:
-        dest: "{{ bios_dumpfile }}"
+        dest: "{{ bios_savefile }}"
         content: "{{ bios_settings.json | to_nice_json }}"
+      tags: bios, all
+
+    - name: Check if golden BIOS file exists
+      stat:
+        path: "{{ bios_goldenfile }}"
+      register: bios_goldenfile_stat
+      tags: bios, all
+
+    - name: Diff BIOS settings using shell diff command
+      shell: diff "{{ bios_goldenfile }}" "{{ bios_savefile }}"
+      register: bios_diff
+      ignore_errors: true
+      when: bios_goldenfile_stat.stat.exists
+      tags: bios, all
+
+    - name: Show BIOS diff if any
+      debug:
+        msg: "{{ bios_diff.stdout_lines }}"
+      when: bios_diff.rc != 0 and bios_goldenfile_stat.stat.exists
+      when: bios_goldenfile_stat.stat.exists
       tags: bios, all
 
     # --- BIOS Load ---
@@ -258,21 +280,73 @@
         src: "{{ bios_loadfile }}"
       register: bios_load_json
       when: stat_bios_load.stat.exists
-      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
-    - name: Apply loaded BIOS settings
+    - name: Load BIOS settings file for update
+      set_fact:
+        bios_attributes: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
+      tags: bios_load
+
+    - name: Show the debug info message
+      debug:
+        msg:
+          - "Redfish BIOS update parameters:"
+          - "Base URI: https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}"
+          - "System ID: {{ systems_id }}"
+          - "BIOS Load File: {{ bios_loadfile }}"
+          - "BIOS attributes: {{ bios_attributes | to_json }}"
+          - ""
+      tags: bios_load
+
+    - name: Update BIOS settings using curl
+      shell: |
+        PATCH_DATA='{
+          "Attributes": {
+            "SMTControl": "Auto",
+            "ACSEnable": "Disabled",
+            "MemoryTargetSpeed": "DDR6400"
+          }
+        }'
+        curl -ks -u {{ bmc_user }}:{{ bmc_passwd }} -X PATCH -H "Content-Type: application/json" -d "$PATCH_DATA" https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios
+
+    - name: Update BIOS settings using uri
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios/Settings"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios"
         method: PATCH
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
         force_basic_auth: true
         validate_certs: false
-        headers: { Content-Type: "application/json" }
-        body: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
-        status_code: 200
-      when: (ansible_run_tags is defined and 'bios_load' in ansible_run_tags) and stat_bios_load.stat.exists and bios_load_json is defined
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "Attributes": {{ bios_attributes | to_json }}
+          }
+        body_format: json
+        status_code: [200, 202]
+      register: bios_settings
+      tags: bios_load
+
+    - name: Reboot the system if BIOS changes were applied
+      community.general.redfish_command:
+        category: Systems
+        command: PowerCycle
+        baseuri: https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      when: bios_settings.changed
+      register: reboot_result
+      tags: bios_load
+
+    - name: Wait for the system to come back online after reboot
+      ansible.builtin.wait_for:
+        port: 443 # Or 80 depending on your BMC's web interface port
+        host: "{{ bmc_ip }}"
+        delay: 60
+        timeout: 300 # Adjust timeout based on typical boot time
+      delegate_to: localhost
+      when: reboot_result.changed
       tags: bios_load
 
     # --- BIOS Reset ---

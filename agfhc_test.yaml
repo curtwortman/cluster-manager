@@ -108,12 +108,12 @@
     # all_lvl5 hbm_lvl5 hbm_lvl4 hbm_lvl1 (5 hours) + pcie_lvl4 xgmi_lvl4 miniHPL (5 hours)
     - name: Run AGFHC stress tests/recipes
       ansible.builtin.shell: |
-        {{ agfhc_install_dir }}/agfhc -r all_lvl5
-        {{ agfhc_install_dir }}/agfhc -r hbm_lvl5
-        {{ agfhc_install_dir }}/agfhc -r hbm_lvl4
-        {{ agfhc_install_dir }}/agfhc -r hbm_lvl1
-        {{ agfhc_install_dir }}/agfhc -r pcie_lvl4
-        {{ agfhc_install_dir }}/agfhc -r xgmi_lvl4
+        {{ agfhc_install_dir }}/agfhc -r all_lvl1
+        {{ agfhc_install_dir }}/agfhc -r single_pass
+        {{ agfhc_install_dir }}/agfhc -r xgmi_lvl4 all_lvl5 hbm_lvl5 pcie_lvl4
+        {{ agfhc_install_dir }}/agfhc -t minihpl:d=3h
+        {{ agfhc_install_dir }}/agfhc -r hbm_lvl4 hbm_lvl1
+        {{ agfhc_install_dir }}/agfhc -t minihpl:d=3h
       register: agfhc_results
       tags: [stress]
 
