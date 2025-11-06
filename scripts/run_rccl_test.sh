@@ -62,7 +62,7 @@ function run_rccl_tests() { # argument=<number_of_nodes>
     local suts
     suts="$(gethosts "$num_nodes")"
     for bench in all_reduce_perf; do
-        local cmd="/opt/ompi/bin/mpirun -np $((num_nodes * GPUPERNODE)) -H ${suts} ${gid_index} ${MPIARGS} --mca pml ucx --mca btl ^openib /opt/rccl-tests/build/${bench} -b 8 -e 16G -f 2 -g 1 -c 1 -n 100"
+        local cmd="mpirun -np $((num_nodes * GPUPERNODE)) -H ${suts} ${gid_index} ${MPIARGS} --mca pml ucx --mca btl ^openib /opt/rccl-tests/build/${bench} -b 8 -e 16G -f 2 -g 1 -c 1 -n 100"
         local outfile="${TIMESTAMP}_${num_nodes}nodes_${bench}.txt"
         echo "Running '${cmd}'" 2>&1 | tee -a "${outfile}"
         echo "outputfile: '${outfile}'"
@@ -84,7 +84,7 @@ function run_rccl_tests_four_bytes_aligned() { # argument=<number_of_nodes>
     suts="$(gethosts "$num_nodes")"
     local small_msg=$((GPUPERNODE * num_nodes * 4)) # 4 bytes aligned
     for bench in all_gather_perf all_reduce_perf alltoall_perf broadcast_perf gather_perf reduce_perf reduce_scatter_perf scatter_perf sendrecv_perf; do
-        local cmd="/opt/ompi/bin/mpirun -np $((num_nodes * GPUPERNODE)) -H ${suts} ${gid_index} -x NCCL_DEBUG=version --mca pml ucx --mca btl ^openib /opt/rccl-tests/build/${bench} -b ${small_msg} -e 32G -f 2 -g 1"
+        local cmd="mpirun -np $((num_nodes * GPUPERNODE)) -H ${suts} ${gid_index} -x NCCL_DEBUG=version --mca pml ucx --mca btl ^openib /opt/rccl-tests/build/${bench} -b ${small_msg} -e 32G -f 2 -g 1"
         local outfile="${TIMESTAMP}_${num_nodes}nodes_${bench}_4bytes_aligned.txt"
         echo "Running '${cmd}'"
         echo "outputfile: '${outfile}'"

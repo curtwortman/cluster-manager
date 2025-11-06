@@ -33,7 +33,7 @@ rccl_script=$(pwd)"/rccl_exec.sh"
 # rocm installation dir/paths
 ROCM_PATH=/opt/rocm
 RCCL_INSTALL_DIR=${ROCM_PATH}
-OMPI_INSTALL_DIR=/usr/local
+OMPI_INSTALL_DIR=/opt/ompi-4.1.6/install
 AINIC_DIR=/opt
 RCCL_TESTS=${AINIC_DIR}/rccl-tests
 

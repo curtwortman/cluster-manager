@@ -1,89 +1,122 @@
-#!/usr/bin/env bash
-# RCCL compact diagnostics collector (Bash version)
-# Usage: ./rccl_diag.sh ; requires RCCL_PATH set in environment (e.g., export RCCL_PATH=/opt/rocm/lib)
+#!/bin/bash
+# RCCL diagnostics collector (Bash version)
+# Usage: ./rccl_diag.sh
 
-ts=$(date +"%Y%m%d_%H%M%S")
-host=$(hostname)
-out="rccl_diag_${host}_${ts}.txt"
-rccl_lib="${RCCL_PATH%/}/librccl.so"
+set -euo pipefail
 
-# helper to capture stdout
+DATETIME=$(date +"%Y%m%d_%H%M%S")
+HOST=$(hostname)
+LOG="rccl_diag-${HOST}.${DATETIME}.log"
+
+# Requires RCCL_PATH set in environment (e.g., export RCCL_PATH=/opt/rocm/lib)
+RCCL_PATH=${RCCL_PATH:-"/opt/rocm/lib"}
+RCCL_LIB="${RCCL_PATH%/}/librccl.so"
+SUMFILE=$(mktemp)
+DETAILFILE=$(mktemp)
+
 run() {
   local name="$1" cmd="$2"
-  local output status summary
-  output=$(eval "$cmd" 2>&1)
-  [[ -n "$output" ]] && summary=$(echo "$output" | head -n 1) || summary="Unable to detect"
+  local logput status summary
+
+  logput=$(eval "$cmd" 2>&1)
+  [[ -n "$logput" ]] && summary=$(echo "$logput" | head -n 1) || summary="Unable to detect"
   status="OK"
   [[ "$summary" =~ "Unable"|"Error"|"not found" ]] && status="WARN"
-  printf "%-30s| %-10s | %s\n" "$name" "$status" "$summary" >> "$sumfile"
-  echo -e "\n===== $name =====\n$output\n" >> "$detailfile"
+
+  printf "%-30s| %-10s | %s\n" "$name" "$status" "$summary" | tee -a "$SUMFILE"
+  echo -e "\n===== $name =====\n$logput\n" >> "$DETAILFILE"
 }
 
-sumfile=$(mktemp)
-detailfile=$(mktemp)
+collect_system_info() {
+  run "Host Name" "hostname"
+  run "OS Version" "grep PRETTY_NAME /etc/os-release"
+  run "Linux Kernel Version" "uname -r"
+}
 
-echo "Collecting RCCL diagnostics summary and details..."
-echo "System: $host, Timestamp: $ts"
-echo "=============================================="
+collect_rocm_info() {
+  run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null"
+  run "HIP Version" "hipconfig --version 2>/dev/null"
+  run "RCCL Version" "[ -f \"$RCCL_LIB\" ] && (strings \"$RCCL_LIB\" | grep 'RCCL version' | head -1) || echo 'RCCL library not found'"
+  run "VRAM Info" "rocm-smi --showmeminfo vram 2>/dev/null"
+  run "ROCm Info" "rocminfo | grep -E 'Name:|Compute Unit' | head -n 10"
+}
 
-# Standard system info
-run "Host Name" "hostname"
-run "OS Version" "grep PRETTY_NAME /etc/os-release"
-run "Linux Kernel Version" "uname -r"
+collect_network_info() {
+  run "IP Address Info" "ip a"
+  run "IP Link Info" "ip link"
+  run "IP Route Info" "ip route"
+}
 
-# ROCm stack
-run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null"
-run "HIP Version" "hipconfig --version 2>/dev/null"
-run "RCCL Version" "[ -f \"$rccl_lib\" ] && (strings $rccl_lib | grep 'RCCL version' | head -1) || echo 'RCCL library not found'"
-run "VRAM Info" "rocm-smi --showmeminfo vram 2>/dev/null"
-run "ROCm Info" "rocminfo | grep -E 'Name:|Compute Unit' | head -n 10"
+collect_ucx_mpi_info() {
+  run "UCX Version" "ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available'"
+  run "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not available'"
+}
 
-# UCX / MPI
-run "UCX Version" "ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available'"
-run "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not available'"
+collect_gpu_driver_info() {
+  run "GPU Driver" "dkms status | grep amdgpu || echo 'No GPU driver detected'"
+  run "DKMS Status" "dkms status"
+}
 
-# GPU driver and DKMS
-run "GPU Driver" "dkms status | grep amdgpu || echo 'No GPU driver detected'"
-run "DKMS Status" "dkms status"
+collect_system_settings() {
+  run "NUMA Balancing" "cat /proc/sys/kernel/numa_balancing"
+  run "Resource limits (ulimit)" "ulimit -a"
+  run "Limits File" "grep -E 'nofile|memlock' /etc/security/limits.conf 2>/dev/null || echo 'limits.conf not found'"
+  run "Env Vars" "printenv | sort"
+}
 
-# System settings
-run "NUMA Balancing" "cat /proc/sys/kernel/numa_balancing"
-run "Resource limits (ulimit)" "ulimit -a"
-run "Limits File" "grep -E 'nofile|memlock' /etc/security/limits.conf 2>/dev/null || echo 'limits.conf not found'"
-run "Env Vars" "printenv | sort"
+collect_rdma_info() {
+  run "RDMA Link Info" "rdma link 2>/dev/null || echo 'RDMA not configured'"
+  run "IB Status" "ibstatus 2>/dev/null || echo 'IB not present'"
+  run "IB Devices" "ibv_devices 2>/dev/null"
+  run "IB DevInfo" "ibv_devinfo 2>/dev/null | head -n 20"
+  run "IBStat Info" "ibstat 2>/dev/null"
+}
 
-# Networking
-run "IP Address Info" "ip a"
-run "IP Link Info" "ip link"
-run "IP Route Info" "ip route"
+collect_acs_info() {
+  if [ "$EUID" -eq 0 ]; then
+    run "ACS Status" "lspci -vvv | grep ACSCtl || echo 'No ACS info available'"
+  else
+    run "ACS Status" "echo 'Requires sudo privileges (skipped)'"
+  fi
+}
 
-# RDMA / IB
-run "RDMA Link Info" "rdma link 2>/dev/null || echo 'RDMA not configured'"
-run "IB Status" "ibstatus 2>/dev/null || echo 'IB not present'"
-run "IB Devices" "ibv_devices 2>/dev/null"
-run "IB DevInfo" "ibv_devinfo 2>/dev/null | head -n 20"
-run "IBStat Info" "ibstat 2>/dev/null"
+generate_report() {
+  local border
+  border=$(printf '=%.0s' {1..119})
 
-# ACS (requires root)
-if [ "$EUID" -eq 0 ]; then
-  run "ACS Status" "lspci -vvv | grep ACSCtl || echo 'No ACS info available'"
-else
-  run "ACS Status" "echo 'Requires sudo privileges (skipped)'"
-fi
+  {
+    echo "$border"
+    printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
+    echo "$border"
+    cat "$SUMFILE"
+    echo "$border"
+  } | tee "$LOG"
+  cat "$DETAILFILE" >> "$LOG"
+}
 
-# Combine summary and details
-border=$(printf '=%.0s' {1..119})
-{
-  echo "$border"
-  printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
-  echo "$border"
-  cat "$sumfile"
-  echo "$border"
-} > "$out"
+cleanup() {
+  rm -f "$SUMFILE" "$DETAILFILE"
+}
 
-echo -e "\n\nDetailed Output:" >> "$out"
-cat "$detailfile" >> "$out"
+main() {
+  echo "==============================================" | tee -a "$LOG"
+  echo "Collecting RCCL diagnostics summary and details..." | tee "$LOG"
+  echo "System: $HOST, Timestamp: $DATETIME" | tee -a "$LOG"
+  echo "==============================================" | tee -a "$LOG"
 
-rm -f "$sumfile" "$detailfile"
-echo "Report complete: $PWD/$out"
+  collect_system_info
+  collect_rocm_info
+  collect_ucx_mpi_info
+  collect_gpu_driver_info
+  collect_system_settings
+  collect_network_info
+  collect_rdma_info
+  collect_acs_info
+  generate_report
+  cleanup
+
+  echo "Report complete: $PWD/$LOG"
+}
+
+main
 

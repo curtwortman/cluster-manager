@@ -16,9 +16,9 @@ NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
 NCCL_IB_TC=104
 NCCL_IB_FIFO_TC=192
 
-OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-4.1.6"}
-ANP_HOME_DIR=${ANP_HOME_DIR:-""}
-RCCL_HOME_DIR=${ROCM_HOME_DIR:-"/opt/rocm"}
+OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-4.1.6/install"}
+ANP_HOME_DIR=${ANP_HOME_DIR:-"/opt/amd-anp"}
+RCCL_HOME_DIR=${ROCM_HOME_DIR:-"/opt/rccl"}
 RCCL_TESTS=${RCCL_TESTS:-"/opt/rccl-tests"}
 
 parse_args() {
@@ -78,6 +78,10 @@ run_rccl() {
     EXT_STR="-x RCCL_LL128_FORCE_ENABLE=1"
   fi
 
+  PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
+  LD_LIBRARY_PATH=${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${OMPI_INSTALL_DIR}/lib:${LD_LIBRARY_PATH}
+  LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0
+
   ${OMPI_INSTALL_DIR}/bin/mpirun --np ${num_process} --allow-run-as-root \
   -H "${hosts_csv}" \
   --bind-to numa \
@@ -85,7 +89,7 @@ run_rccl() {
     -x NCCL_GDR_FLUSH_DISABLE=1 \
     -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
     -x NCCL_GDRCOPY_ENABLE=0 \
-    -x PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH} \
+    -x PATH=${PATH} \
     -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
     -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
     --mca btl ^vader,openib \
@@ -105,7 +109,7 @@ run_rccl() {
     ${PER_NET_PEER_ARG_OPT_STR} \
     ${EXT_STR} \
     \
-    -x LD_PRELOAD="${ANP_HOME_DIR}/build/librccl-net.so ${RCCL_HOME_DIR}/build/release/librccl.so.1.0" \
+    -x LD_PRELOAD=${LD_PRELOAD} \
     ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
 
     #-x NCCL_TOPO_FILE=/home/amd/topo.xml \

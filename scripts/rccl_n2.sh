@@ -17,6 +17,7 @@ NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
 NUM_ITER=${NUM_ITER:-20}
 NUM_WARMUP=${NUM_WARMUP:-5}
 
+# Specific for 2 nodes
 ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
   -H ${HOST_LIST} \
   --bind-to numa \
@@ -41,7 +42,6 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
   -x NCCL_SOCKET_IFNAME=${OOB_IF} \
   -x IONIC_LOCKFREE=all \
   -x NCCL_PXN_DISABLE=0 \
-  # Specific for 2 nodes
   -x RCCL_DISABLE_RAIL_TREES=1 \
   -x NCCL_WORK_FIFO_BYTES=17179869184 \
   \
