@@ -23,26 +23,39 @@ NUM_WARMUP=${5:-5}
 NUM_GPUS_PER_NODE=8
 NUM_CHANNEL=64
 NUM_QP_PER_CHANNEL=${6:-1}
+
 # set this to 1 for RCCL over VF, set to 0 for PF
 RCCL_OVER_VF=0
+
 # set rccl script path accordingly
 rccl_script=$(pwd)"/rccl_exec.sh"
+
 # rocm installation dir/paths
 ROCM_PATH=/opt/rocm
 RCCL_INSTALL_DIR=${ROCM_PATH}
 OMPI_INSTALL_DIR=/usr/local
 AINIC_DIR=/opt
 RCCL_TESTS=${AINIC_DIR}/rccl-tests
+
 # OOB interface name
 OOB_IF=eno0
+
 # modify RCCL and plugin home directories
 RCCL_HOME_DIR=${AINIC_DIR}/rccl
 ANP_HOME_DIR=${AINIC_DIR}/amd-anp
 
 # modify list of AINIC interfaces names
 UCX_NET_DEVICE_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
+
 # modify list of ROCE interfaces
 NCCL_IB_HCA_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
+
+# modify NCCL_IB_TC
+NCCL_IB_TC=104
+
+# modify NCCL_IB_FIFO_TC
+NCCL_IB_FIFO_TC=192
+
 # collectives to run in the rccl test modify as per the test
 collectives_list=(
   "all_reduce"
@@ -56,6 +69,7 @@ collectives_list=(
   "gather"
   "sendrecv"
 )
+
 # modify list of compute nodes
 compute_nodes=(
   "10.24.16.109"
@@ -67,6 +81,7 @@ compute_nodes=(
   "10.24.16.115"
   "10.24.16.116"
 )
+
 # RCCL script type (bash or python) and script name, fix before use
 rccl_script_type="/bin/bash"
 host_str=$(printf "%s," "${compute_nodes[@]/%/:${NUM_GPUS_PER_NODE}}")

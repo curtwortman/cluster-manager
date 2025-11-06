@@ -6,7 +6,7 @@ OOB_IF="eno0" # Server Management Interface IP Address
 NCCL_IB_HCA_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
 UCX_NET_DEVICE_LIST=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1
 
-HOST_LIST="10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.115:8,10.24.16.116:8" 
+HOST_LIST="10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.115:8,10.24.16.116:8"
 RCCL_TESTS=/opt/rccl-tests
 COLLECTIVE=all_reduce
 START_MSG_SIZE=8
@@ -21,12 +21,12 @@ mpirun --np ${NUM_PROCESS} --allow-run-as-root -H ${HOST_LIST} --bind-to numa \
   -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
   -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
   -x NCCL_DMABUF_ENABLE=0 \
-  --mca oob_tcp_if_include ${OOB_IF} \
+  --mca btl ^vader,openib \
   --mca btl_tcp_if_include ${OOB_IF} \
   -x NCCL_IB_QPS_PER_CONNECTION=1 \
-  -x NCCL_TOPO_DUMP_FILE=/tmp/system_rccl_n2.txt \
+  -x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
   -x HSA_NO_SCRATCH_RECLAIM=1 \
-  -x NCCL_IB_TC=104 \
+  -x NCCL_IB_TC=${NCCL_IB_TC} \
   -x NCCL_IB_FIFO_TC=192 \
   -x NCCL_IGNORE_CPU_AFFINITY=1 \
   -x NCCL_DEBUG=VERSION \

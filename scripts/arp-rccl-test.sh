@@ -65,7 +65,7 @@ mpirun --bind-to numa --allow-run-as-root \
 -x NCCL_IB_QPS_PER_CONNECTION=2 \
 -x NCCL_IB_SPLIT_DATA_ON_QPS=0 \
 -x NCCL_IB_PCI_RELAXED_ORDERING=1 \
--x NCCL_IB_TC=104 \
+-x NCCL_IB_TC=${NCCL_IB_TC} \
 -x NCCL_P2P_NET_CHUNKSIZE=2097152 \
 -np ${NEW_NP} -H ${NEW_HOSTS} \
 /usr/local/bin/all_reduce_perf -g1 -b 1G -f 2 -e 16G

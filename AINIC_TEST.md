@@ -395,15 +395,17 @@ lsmod | grep ib_peer_mem
 **Server:**
 
 ```bash
+PERFTEST_INSTALL_DIR=/opt/rdma-perftest/install/bin
 numactl --cpunodebind=netdev:<server_nic> --localalloc \
-  ./ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=<gpu_id>
+  $PERFTEST_INSTALL_DIR/ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=<gpu_id>
 ```
 
 **Client:**
 
 ```bash
+PERFTEST_INSTALL_DIR=/opt/rdma-perftest/install/bin
 numactl --cpunodebind=netdev:<client_nic> --localalloc \
-  ./ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=<gpu_id> <server_IP>
+  $PERFTEST_INSTALL_DIR/ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=<gpu_id> <server_IP>
 ```
 
 **Check kernel DMABuf support:**
@@ -459,6 +461,10 @@ sudo lspci -vvv | grep -i "acsctl" | grep + || echo 'DISABLED' # Expect DISABLED
 # Verify correct version of host-software
 sudo nicctl show version host-software
 
+# Check to verify that the NIC is in a good state
+ip link | grep -i "state" # Expect UP
+rdma link show
+
 # Check ECNs when active:
 sudo nicctl show rdma queue-pair --state active | grep -i ECN
 sudo nicctl show rdma queue-pair --raw | grep -i "cnp\|ecn" | grep -v "0x0"
@@ -478,8 +484,10 @@ sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
 mpirun --host 10.24.16.110,10.24.16.109 -np 2 hostname
 mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
 
-# Check Compiled OpenMPI functionality
-/opt/ompi/bin/mpirun --prefix /opt/ompi --host 10.24.16.110,10.24.16.109 -np 2 hostname
+# Check Compiled OpenMPI functionality (compiled location exists on all remote servers)
+OMPI_INSTALL_DIR=/opt/ompi-4.1.6/install/bin
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.110,10.24.16.109 -np 2 hostname
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
 
 # Error -> bash: line 1: /opt/ompi/bin/orted: No such file or directory
 # Remove the compiled version and run mpirun from default location /usr/bin/mpirun
