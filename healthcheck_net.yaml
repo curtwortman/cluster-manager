@@ -6,18 +6,14 @@
 #   Perftest, TransferBench, OpenMPI, OSU Microbenchmark, and RCCL-tests evaluation.
 #
 # Usage Examples:
-#   - Install all prerequisites:
-#       ansible-playbook healthcheck_net.yaml --tags install
-#   - Build all benchmarks/clones:
-#       ansible-playbook healthcheck_net.yaml --tags build
+#   - Check prerequisites:
+#       ansible-playbook healthcheck_net.yaml --tags check
 #   - Run specific benchmark, e.g., OSU Microbenchmark only:
-#       ansible-playbook healthcheck_net.yaml --tags run_osu
+#       ansible-playbook healthcheck_net.yaml --tags osu
 #   - Collect logs and generate detailed summary:
 #       ansible-playbook healthcheck_net.yaml --tags system_info
 #
 # Tag Reference:
-#   install        Install all required packages and tools
-#   build          Clone or build all benchmarks and dependencies
 #   system_info    Gather detailed system and environment info
 #   <test>         Run individual test (rdma, perftest, transferbench, osu, rccl)
 #
@@ -58,11 +54,197 @@
     playname: "healthcheck_net"
     common_build: "/opt"
     common_bin: "/usr/local/bin"
+    # Versions
+    ucx_version: "1.19.0"
+    mpi_version: "5.0.8"
+    osu_version: "7.5.1"
+    rccl_tag: "drop/2025-08"
+    anp_tag: "v1.1.0-5"
+    # Source files and repositories
+    ainic_bundle_path: "/data/networking"
+    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
+    ainic_tmp_dir: "/tmp"
+    ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
+    transferbench_repo: "https://github.com/ROCm/TransferBench.git"
+    rccl_repo: "https://github.com/ROCm/rccl.git"
+    rccltests_repo: "https://github.com/ROCm/rccl-tests.git"
+    anp_repo: "https://github.com/ROCm/amd-anp.git"
+    # Build directories
+    build_root: "/opt"
+    rocm_path: "/opt/rocm"
+    perftest_src_dir: "{{ build_root }}/rdma-perftest"
+    ucx_src_dir: "{{ build_root }}/ucx-{{ ucx_version }}"
+    mpi_src_dir: "{{ build_root }}/ompi-{{ mpi_version }}"
+    transferbench_src_dir: "{{ build_root }}/TransferBench"
+    osu_src_dir: "{{ build_root }}/osu-micro-benchmarks-{{ osu_version }}"
+    rccl_src_dir: "{{ build_root }}/rccl"
+    rccltests_src_dir: "{{ build_root }}/rccl-tests"
+    anp_src_dir: "{{ build_root }}/amd-anp"
+    # Installation directories
+    perftest_install_dir: "{{ perftest_src_dir }}/install"
+    mpi_install_dir: "{{ mpi_src_dir }}/install"
+    ucx_install_dir: "{{ ucx_src_dir }}/install"
+    transferbench_install_dir: "{{ transferbench_src_dir }}/install"
+    osu_install_dir: "{{ osu_src_dir }}"
+    rccl_install_dir: "{{ rccl_src_dir }}/install"
+    rccltests_install_dir: "{{ rccltests_src_dir }}/build"
+    anp_install_dir: "{{ rocm_path }}"
     local_results_dir: "./results/healthcheck"
     remote_results_dir: "/data/results/healthcheck"
     log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 
   tasks:
+    # -----------------
+    # Verify Network Packages
+    # -----------------
+    - name: Resolve path of NICCTL binary
+      command: which nicctl
+      register: nicctl_path
+      changed_when: false
+      tags: [all, ainic, check]
+
+    - name: Check NICCTL version
+      shell: sudo nicctl --version
+      register: nicctl_version
+      changed_when: false
+      tags: [all, ainic, check]
+
+    - name: Get NICCTL file stat
+      stat:
+        path: "{{ nicctl_path.stdout }}"
+      register: nicctl_file
+      tags: [all, ainic, check]
+
+    - name: Fail if NICCTL date not found or invalid
+      fail:
+        msg: "NICCTL binary file: {{ nicctl_path.stdout }} - date missing or invalid!"
+      when: nicctl_file.stat is not defined or nicctl_file.stat.mtime is not defined or nicctl_file.stat.mtime | int <= 0
+      tags: [all, ainic, check]
+
+    - name: Check perftest version
+      shell: "{{ perftest_install_dir }}/bin/ib_write_bw --version | awk '/^Version:/ {print $2}'"
+      register: perftest_version
+      changed_when: false
+      tags: [all, perftest, check]
+
+    - name: Get perftest file stat
+      stat:
+        path: "{{ perftest_install_dir }}/bin/ib_write_bw"
+      register: perftest_file
+      tags: [all, perftest, check]
+
+    - name: Fail if RDMA perftest date not found or invalid
+      fail:
+        msg: "RDMA Perftest binary file: {{ perftest_install_dir }}/bin/ib_write_bw - date missing or invalid!"
+      when: perftest_file.stat is not defined or perftest_file.stat.mtime is not defined or perftest_file.stat.mtime | int <= 0
+      tags: [all, perftest, check]
+
+    - name: Check OMPI version
+      shell: "{{ mpi_install_dir }}/bin/ompi_info --version | head -n1 | awk '{print $3}'"
+      register: ompi_version
+      changed_when: false
+      tags: [all, ucxmpi, check]
+
+    - name: Get OMPI file stat
+      stat:
+        path: "{{ mpi_install_dir }}/bin/ompi_info"
+      register: ompi_file
+      tags: [all, ucxmpi, check]
+
+    - name: Fail if OMPI date not found or invalid
+      fail:
+        msg: "OpenMPI binary file: {{ mpi_install_dir }}/bin/ompi_info - date missing or invalid!"
+      when: ompi_file.stat is not defined or ompi_file.stat.mtime is not defined or ompi_file.stat.mtime | int <= 0
+      tags: [all, ucxmpi, check]
+
+    - name: Check TransferBench version
+      shell: "{{ transferbench_install_dir }}/bin/TransferBench | head -n1 | awk '{print $2}'"
+      register: transferbench_version
+      changed_when: false
+      tags: [all, tb, check]
+
+    - name: Get TransferBench file stat
+      stat:
+        path: "{{ transferbench_install_dir }}/bin/TransferBench"
+      register: transferbench_file
+      tags: [all, tb, check]
+
+    - name: Fail if TransferBench date not found or invalid
+      fail:
+        msg: "TransferBench binary file: {{ transferbench_install_dir }}/bin/TransferBench - date missing or invalid!"
+      when: transferbench_file.stat is not defined or transferbench_file.stat.mtime is not defined or transferbench_file.stat.mtime | int <= 0
+      tags: [all, tb, check]
+
+    - name: Check OSU Micro-Benchmarks version
+      shell: "{{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency --version | head -n1 | awk '{print $6}'"
+      register: osu_version_check
+      changed_when: false
+      tags: [all, osu]
+
+    - name: Get OSU Micro-Benchmarks file stat
+      stat:
+        path: "{{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency"
+      register: osu_file
+      tags: [all, osu, check]
+
+    - name: Fail if OSU Micro-Benchmarks date not found or invalid
+      fail:
+        msg: "OSU Micro-Benchmarks binary file: {{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency - date missing or invalid!"
+      when: osu_file.stat is not defined or osu_file.stat.mtime is not defined or osu_file.stat.mtime | int <= 0
+      tags: [all, osu, check]
+
+    - name: Verify RCCL build lib output
+      stat:
+        path: "{{ rccl_install_dir }}/lib/librccl.so"
+      register: rccl_lib
+      failed_when: not rccl_lib.stat.exists
+      tags: [all, rccl, check]
+
+    - name: Get LIBRCCL file stat
+      stat:
+        path: "{{ rccl_install_dir }}/lib/librccl.so"
+      register: rccl_file
+      tags: [all, rccl, check]
+
+    - name: Fail if LIBRCCL date not found or invalid
+      fail:
+        msg: "RCCL lib file: {{ rccl_install_dir }}/lib/librccl.so - date missing or invalid!"
+      when: rccl_file.stat is not defined or rccl_file.stat.mtime is not defined or rccl_file.stat.mtime | int <= 0
+      tags: [all, rccl, check]
+
+    - name: Check RCCL-tests version
+      shell: "{{ rccltests_install_dir }}/all_reduce_perf | grep rccl-tests: | awk '{print $3}'"
+      register: rccltests_version
+      changed_when: false
+      tags: [all, rccl, check]
+
+    - name: Get RCCL Tests file stat
+      stat:
+        path: "{{ rccltests_install_dir }}/all_reduce_perf"
+      register: rccltests_file
+      tags: [all, rccl, check]
+
+    - name: Fail if RCCL Tests date not found or invalid
+      fail:
+        msg: "RCCL-tests executable file: {{ rccltests_install_dir }}/all_reduce_perf - date missing or invalid!"
+      when: rccltests_file.stat is not defined or rccltests_file.stat.mtime is not defined or rccltests_file.stat.mtime | int <= 0
+      tags: [all, rccl, check]
+
+    - name: Get ANP plugin lib file stat
+      stat:
+        path: "{{ anp_install_dir }}/lib/librccl-net.so"
+      register: anp_lib
+      tags: [all, anp, check]
+
+    - name: Fail if ANP date not found or invalid
+      fail:
+        msg: "AMD ANP plugin library file: {{ anp_lib.stat.path }} - date missing or invalid!"
+      when: anp_lib.stat is not defined or anp_lib.stat.mtime is not defined or anp_lib.stat.mtime | int <= 0
+      tags: [all, anp, check]
+
+    # -----------------
+    # Configuration and Detailed Network Info
+    # -----------------
     - name: Disable NUMA balancing
       ansible.posix.sysctl:
         name: kernel.numa_balancing
@@ -72,181 +254,66 @@
         reload: yes
       become: yes
 
-    # -----------------
-    # Install and Build Section
-    # -----------------
-    - name: Update system packages
-      apt:
-        update_cache: yes
-        upgrade: dist
-      become: yes
-      tags: [install]
-
-    - name: Install RDMA, build-essential, ROCm, MPI
-      apt:
-        name:
-          - build-essential
-          - git
-          - cmake
-          - autoconf
-          - automake
-          - libtool
-          - openmpi-bin
-          - libopenmpi-dev
-          - wget
-          - ibverbs-utils
-          - librdmacm1
-          - librdmacm-dev
-        state: present
-      become: yes
-      tags: [install]
-
-    - name: Install required RDMA and build dependencies for Perftest
-      apt:
-        name:
-          - libibumad3
-          - libibumad-dev
-          - libibverbs-dev
-          - librdmacm-dev
-          - libpci-dev
-          - libmlx5-1
-          - autoconf
-          - automake
-          - libtool
-          - pkg-config
-          - build-essential
-          - git
-        state: present
-      become: yes
-      tags: [install]
-
-    - name: Install networking packages
-      apt:
-        name:
-          - ethtool
-          - pciutils
-          - infiniband-diags
-          - dpkg-dev
-          - device-tree-compiler
-          - dwarves
-          - net-tools
-          - sshpass
-          - expect
-          - gcc-12
-          - make-guile
-          - pssh
-          - policycoreutils
-          - pkg-config
-          - libnl-3-dev
-          - libnl-route-3-dev
-          - libtool
-          - libpci-dev
-        state: present
-      become: yes
-      tags: [install]
-
-    - name: Clone and build Perftest
-      git:
-        repo: "https://github.com/linux-rdma/perftest.git"
-        dest: "{{ common_build }}/perftest"
-        update: yes
-      become: yes
-      tags: [build]
-
-    - name: Locate makefile and append -D__HIP_PLATFORM_AMD__ to CFLAGS and CXXFLAGS.
-      debug:
-        msg: "TODO: append -D__HIP_PLATFORM_AMD__ to CFLAGS and CXXFLAGS. This is required to compile the code correctly for this guide."
-      tags: [build]
-
-    - name: Build Perftest with ROCm support
+    - name: Check ACS status using lspci
       shell: |
-        ./autogen.sh
-        ./configure --prefix="${PWD}/install" --enable-rocm --with-rocm=/opt/rocm
-        make -j$(nproc)
-        make install
-      args:
-        chdir: "{{ common_build }}/perftest"
-      become: yes
-      tags: [build]
+        if lspci -vvv | grep -i "acsctl" | grep +; then
+          echo ENABLED
+        else
+          echo DISABLED
+        fi
+      register: acs_enabled_check
+      changed_when: false
+      tags: system_info
 
-    - name: Clone and build TransferBench
-      git:
-        repo: "https://github.com/ROCm/TransferBench.git"
-        dest: "{{ common_build }}/TransferBench"
-        update: yes
+    - name: Check ACS capability presence
+      command: setpci -s {{ item }} ECAP_ACS+0x6.w
+      register: acs_check
+      ignore_errors: yes
       become: yes
-      tags: [build]
+      loop: "{{ bdf_list }}"
+      when: acs_enabled_check.stdout != 'DISABLED'
+      tags: config
 
-    - name: Build TransferBench using hipcc
-      shell: |
-        mkdir -p build
-        cd build
-        CXX=/opt/rocm/bin/hipcc cmake ..
-        make
-        make install
-      args:
-        chdir: "{{ common_build }}/TransferBench"
+    - name: Disable ACS if present
+      command: setpci -s {{ item.item }} ECAP_ACS+0x6.w=0000
       become: yes
-      tags: [build]
+      loop: "{{ acs_check.results | default([]) }}"
+      when:
+        - acs_enabled_check.stdout != 'DISABLED'
+        - item.rc is defined
+        - item.rc == 0
+      tags: config
 
-    - name: Download OSU Micro-Benchmarks
-      shell: |
-        mkdir -p build
-        cd build
-        export OSU_VERSION=7.5.1
-        wget -nc --no-check-certificate http://mvapich.cse.ohio-state.edu/download/mvapich/osu-micro-benchmarks-${OSU_VERSION}.tar.gz
-        tar xf osu-micro-benchmarks-${OSU_VERSION}.tar.gz
-        cp -rf osu-micro-benchmarks-${OSU_VERSION} "{{ common_build }}/osu-micro-benchmarks"
+    - name: Verify ACS status on PCI devices
+      command: setpci -s {{ item }} ECAP_ACS+0x6.w
+      register: acs_status
+      ignore_errors: yes
+      loop: "{{ bdf_list }}"
       become: yes
-      tags: [build]
-
-    - name: Build OSU Micro-Benchmarks
-      shell: |
-        ./autogen.sh || true
-        ./configure CC=mpicc CXX=mpicxx --enable-rocm --with-rocm=/opt/rocm
-        make -j$(nproc)
-      args:
-        chdir: "{{ common_build }}/osu-micro-benchmarks"
-      become: yes
-      tags: [build]
-
-    - name: Clone RCCL-tests
-      git:
-        repo: "https://github.com/ROCm/rccl-tests.git"
-        dest: "{{ common_build }}/rccl-tests"
-        update: yes
-      become: yes
-      tags: [build]
-
-    - name: Build RCCL-tests
-      shell: ./install.sh
-      args:
-        chdir: "{{ common_build }}/rccl-tests"
-      become: yes
-      tags: [build]
-
-    - name: Copy rccl-tests build binaries to common bin
-      copy:
-        src: "{{ common_build }}/rccl-tests/build/"
-        dest: "{{ common_bin }}/"
-        remote_src: yes
-        mode: '0755'
-      become: yes
-      tags: [build]
+      changed_when: false
+      when: acs_enabled_check.stdout != 'DISABLED'
+      tags: config
 
     # -----------------
-    # Run Tests and Logging Section (Test result appended after each run)
+    # Run Tests and Logging Section
     # -----------------
     - name: Check if NUMA balancing is enabled
       ansible.builtin.shell: sysctl -n kernel.numa_balancing
       register: numa_balancing_status
       changed_when: false
-      tags: [numa]
+      tags: system_info
 
     - name: Report current NUMA balancing status
       ansible.builtin.debug:
         msg: "NUMA balancing is {{ 'enabled' if numa_balancing_status.stdout == '1' else 'disabled' }}"
-      tags: [numa]
+      tags: system_info
+
+    - name: Fail if ACS is enabled
+      fail:
+        msg: "ACS is still enabled on one or more PCI devices."
+      when: acs_enabled_check.stdout == 'ENABLED'
+      become: yes
+      tags: system_info
 
     - name: Run system info and environment check
       shell: |
@@ -317,47 +384,18 @@
     - name: Gather PCI device BDFs
       command: lspci -Dn
       register: pci_devices
+      tags: system_info
 
     - name: Extract BDF list
       set_fact:
         bdf_list: "{{ pci_devices.stdout_lines | map('regex_replace', '^([0-9a-fA-F:.]+).*$', '\\1') | list }}"
+      tags: system_info
 
-    - name: Check ACS capability presence
-      command: setpci -s {{ item }} ECAP_ACS+0x6.w
-      register: acs_check
-      ignore_errors: yes
-      become: yes
-      loop: "{{ bdf_list }}"
-
-    - name: Disable ACS if present
-      command: setpci -s {{ item.item }} ECAP_ACS+0x6.w=0000
-      when: acs_check.results is defined and item.rc == 0
-      become: yes
-      loop: "{{ acs_check.results }}"
-
-    - name: Verify ACS status on PCI devices
-      command: setpci -s {{ item }} ECAP_ACS+0x6.w
-      register: acs_status
-      ignore_errors: yes
-      loop: "{{ bdf_list }}"
-      become: yes
-      changed_when: false
-
-    - name: Fail if any device still has ACS enabled
-      fail:
-        msg: "ACS is still enabled on PCI device {{ item.item }} with value {{ item.stdout }}"
-      when: item.stdout != '0000' and item.stdout != ''
-      loop: "{{ acs_status.results }}"
-      become: yes
-
-    # -----------------
-    # Perftest
-    # -----------------
     - name: RDMA device info (ibv_devinfo)
       shell: ibv_devinfo
       register: ibv_devinfo_out
-      tags: rdma
       ignore_errors: yes
+      tags: system_info
 
     - name: Append RDMA info to log
       copy:
@@ -369,12 +407,12 @@
         force: no
         remote_src: yes
       when: ibv_devinfo_out is defined
-      tags: rdma
+      tags: system_info
 
     - name: List Ethernet Controller devices (lspci)
       shell: "lspci | egrep 'Ethernet controller'"
       register: lspci_out
-      tags: rdma
+      tags: system_info
 
     - name: Append lspci output to log
       copy:
@@ -385,157 +423,33 @@
         mode: '0644'
         force: no
         remote_src: yes
-      tags: rdma
+      tags: system_info
 
     # -----------------
     # Perftest
     # -----------------
-    - name: Run Perftest (host-to-host) with timeout
+    - name: Check if ib_write_bw executable exists
+      stat:
+        path: "{{ common_build }}/perftest/install/bin/ib_write_bw"
+      register: ib_write_bw_stat
+      tags: perftest
+
+    - name: Fail if ib_write_bw is missing
+      fail:
+        msg: "ib_write_bw binary not found at {{ common_build }}/perftest/install/bin/ib_write_bw"
+      when: not ib_write_bw_stat.stat.exists
+      tags: perftest
+
+    - name: Run RDMA bandwidth test with ib_write_bw on single NIC and timeout 60s
       shell: |
-        {{ common_build }}/perftest/install/bin/ib_write_bw -x 3 -a -b -F -d mlx5_0 --report_gbits 127.0.0.1
+        {{ common_build }}/perftest/install/bin/ib_write_bw -d rdma0 -F & SERVER_PID=$!;
+        sleep 3;
+        timeout 60 {{ common_build }}/perftest/install/bin/ib_write_bw -d rdma0 -F 127.0.0.1;
+        sleep 3;
+        if kill -0 $SERVER_PID 2>/dev/null; then kill $SERVER_PID; fi
+      args:
+        executable: /bin/bash
       register: perftest_host_out
-      async: 300
-      poll: 300
-      ignore_errors: yes
-      tags: perftest
-
-    - name: Append Perftest host-to-host to log
-      copy:
-        content: |
-          ======= PERFTETST HOST-HOST =======
-          {{ perftest_host_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      tags: perftest
-
-    # -----------------
-    # TransferBench
-    # -----------------
-    - name: Run TransferBench GPU P2P
-      shell: "NUM_WARMUPS=10 {{ common_build }}/TransferBench/build/TransferBench p2p"
-      register: transferbench_p2p_out
-      tags: transferbench_p2p
-
-    - name: Append TransferBench P2P to log
-      copy:
-        content: |
-          ======= TRANSFERBENCH P2P =======
-          {{ transferbench_p2p_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      tags: transferbench_p2p
-
-    # -----------------
-    # OSU
-    # -----------------
-    - name: Run OSU Microbenchmark (osu_bw host-host)
-      shell: "mpirun -n 2 {{ common_build }}/osu-micro-benchmarks/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
-      register: osu_bw_host_out
-      tags: osu
-
-    - name: Append OSU Microbenchmark host-host to log
-      copy:
-        content: |
-          ======= OSU MICROBENCHMARK HOST-HOST =======
-          {{ osu_bw_host_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      tags: osu
-
-    # -----------------
-    # RCCL
-    # -----------------
-    - name: Run RCCL-tests allreduce single node
-      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
-      register: rccl_allreduce_out
-      tags: rccl
-
-    - name: Append RCCL allreduce to log
-      copy:
-        content: |
-          ======= RCCL ALLREDUCE =======
-          {{ rccl_allreduce_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      tags: rccl
-
-
-    - name: Append lspci output to log
-      copy:
-        content: |
-          ======= LSPCI OUTPUT =======
-          {{ lspci_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      when: lspci_out is defined
-      tags: rdma
-
-    - name: Run TransferBench GPU P2P
-      shell: "NUM_WARMUPS=10 {{ common_build }}/TransferBench/build/TransferBench p2p"
-      register: transferbench_p2p_out
-      tags: transferbench_p2p
-
-    - name: Append TransferBench P2P to log
-      copy:
-        content: |
-          ======= TRANSFERBENCH P2P =======
-          {{ transferbench_p2p_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      when: transferbench_p2p_out is defined
-      tags: transferbench_p2p
-
-    - name: Run OSU Microbenchmark (osu_bw host-host)
-      shell: "mpirun -n 2 {{ common_build }}/osu-micro-benchmarks/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
-      register: osu_bw_host_out
-      tags: osu
-
-    - name: Append OSU Microbenchmark host-host to log
-      copy:
-        content: |
-          ======= OSU MICROBENCHMARK HOST-HOST =======
-          {{ osu_bw_host_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      when: osu_bw_host_out is defined
-      tags: osu
-
-    - name: Run RCCL-tests allreduce single node
-      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
-      register: rccl_allreduce_out
-      tags: rccl
-
-    - name: Append RCCL allreduce to log
-      copy:
-        content: |
-          ======= RCCL ALLREDUCE =======
-          {{ rccl_allreduce_out.stdout | default('') }}
-        dest: "{{ log }}"
-        mode: '0644'
-        force: no
-        remote_src: yes
-      when: rccl_allreduce_out is defined
-      tags: rccl
-
-    - name: Run Perftest (host-to-host) with timeout
-      shell: "{{ common_build }}/perftest/ib_write_bw"
-      register: perftest_host_out
-      async: 300   # maximum runtime in seconds
-      poll: 300    # wait for task to complete within timeout
       ignore_errors: yes
       tags: perftest
 
@@ -550,6 +464,132 @@
         remote_src: yes
       when: perftest_host_out is defined
       tags: perftest
+
+    - name: Display Perftest output to user
+      debug:
+        msg: |
+          ======= PERFTETST HOST-HOST =======
+          {{ perftest_host_out.stdout | default('No output captured') }}
+      when: perftest_host_out is defined
+      tags: perftest
+
+    # -----------------
+    # TransferBench
+    # -----------------
+    - name: Check if TransferBench executable exists
+      stat:
+        path: "{{ common_build }}/TransferBench/TransferBench"
+      register: transferbench_stat
+      tags: transferbench
+
+    - name: Fail if TransferBench is missing
+      fail:
+        msg: "TransferBench binary not found at {{ common_build }}/TransferBench/TransferBench"
+      when: not transferbench_stat.stat.exists
+      tags: transferbench
+
+    - name: Run TransferBench GPU P2P
+      shell: "NUM_WARMUPS=10 {{ common_build }}/TransferBench/TransferBench p2p"
+      register: transferbench_p2p_out
+      tags: transferbench
+
+    - name: Append TransferBench P2P to log
+      copy:
+        content: |
+          ======= TRANSFERBENCH P2P =======
+          {{ transferbench_p2p_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: transferbench_p2p_out is defined
+      tags: transferbench
+
+    - name: Display TransferBench output to user
+      debug:
+        msg: |
+          ======= TRANSFERBENCH P2P =======
+          {{ transferbench_p2p_out.stdout | default('No output captured') }}
+      when: transferbench_p2p_out is defined
+      tags: transferbench
+
+    # -----------------
+    # OSU Microbenchmark
+    # -----------------
+    - name: Check if OSU Microbenchmark executable exists
+      stat:
+        path: "/usr/local/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
+      register: osu_bw_stat
+      tags: osu
+
+    - name: Fail if OSU Microbenchmark is missing
+      fail:
+        msg: "OSU Microbenchmark binary not found at /usr/local/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
+      when: not osu_bw_stat.stat.exists
+      tags: osu
+
+    - name: Run OSU Microbenchmark (osu_bw host-host)
+      shell: "mpirun -n 2 /usr/local/libexec/osu-micro-benchmarks/mpi/pt2pt/osu_bw"
+      register: osu_bw_host_out
+      tags: osu
+
+    - name: Append OSU Microbenchmark host-host to log
+      copy:
+        content: |
+          ======= OSU MICROBENCHMARK HOST-HOST =======
+          {{ osu_bw_host_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: osu
+
+    - name: Display OSU Microbenchmark output to user
+      debug:
+        msg: |
+          ======= OSU MICROBENCHMARK HOST-HOST =======
+          {{ osu_bw_host_out.stdout | default('No output captured') }}
+      when: osu_bw_host_out is defined
+      tags: osu
+
+    # -----------------
+    # RCCL Tests
+    # -----------------
+    - name: Check if RCCL-tests executable exists
+      stat:
+        path: "{{ common_build }}/rccl-tests/build/all_reduce_perf"
+      register: rccl_tests_stat
+      tags: rccl
+
+    - name: Fail if RCCL-tests is missing
+      fail:
+        msg: "RCCL-tests binary not found at {{ common_build }}/rccl-tests/build/all_reduce_perf"
+      when: not rccl_tests_stat.stat.exists
+      tags: rccl
+
+    - name: Run RCCL-tests allreduce single node
+      shell: "{{ common_build }}/rccl-tests/build/all_reduce_perf -b 8 -e 16G -f 2 -g 8"
+      register: rccl_allreduce_out
+      tags: rccl
+
+    - name: Append RCCL allreduce to log
+      copy:
+        content: |
+          ======= RCCL ALLREDUCE =======
+          {{ rccl_allreduce_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      tags: rccl
+
+    - name: Display RCCL output to user
+      debug:
+        msg: |
+          ======= RCCL ALLREDUCE =======
+          {{ rccl_allreduce_out.stdout | default('No output captured') }}
+      when: rccl_allreduce_out is defined
+      tags: rccl
 
     # -----------------
     # Collect Logs and Generate Summary Section
@@ -580,6 +620,53 @@
       args:
         executable: /bin/bash
       tags: system_info
+
+    - name: Display installed component installation file paths
+      debug:
+        msg: |
+          NICCTL Path: {{ nicctl_file.stat.path | default('N/A') }}
+          RDMA Perftest Path: {{ perftest_file.stat.path | default('N/A') }}
+          OpenMPI Path: {{ ompi_file.stat.path | default('N/A') }}
+          TransferBench Path: {{ transferbench_file.stat.path | default('N/A') }}
+          OSU Micro-Benchmarks Path: {{ osu_file.stat.path | default('N/A') }}
+          RCCL-Tests Path: {{ rccltests_file.stat.path | default('N/A') }}
+          RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
+          ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
+      tags: [all, check]
+
+    - name: Display installed component versions
+      debug:
+        msg: |
+          NICCTL Version: {{ nicctl_version.stdout | default('N/A') }}
+          RDMA Perftest Version: {{ perftest_version.stdout | default('N/A') }}
+          OpenMPI Version: {{ ompi_version.stdout | default('N/A') }}
+          TransferBench Version: {{ transferbench_version.stdout | default('N/A') }}
+          OSU Micro-Benchmarks Version: {{ osu_version_check.stdout | default('N/A') }}
+          RCCL-Tests Version: {{ rccltests_version.stdout | default('N/A') }}
+          RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
+          ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
+      tags: [all, check]
+
+    - name: Display installed component installation dates if human readable format
+      debug:
+        msg: |
+          NICCTL Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(nicctl_file.stat.mtime) | default('N/A') }}
+          RDMA Perftest Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(perftest_file.stat.mtime) | default('N/A') }}
+          OpenMPI Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(ompi_file.stat.mtime) | default('N/A') }}
+          TransferBench Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(transferbench_file.stat.mtime) | default('N/A') }}
+          OSU Micro-Benchmarks Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(osu_file.stat.mtime) | default('N/A') }}
+          RCCL-Tests Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccltests_file.stat.mtime) | default('N/A') }}
+          RCCL Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccl_lib.stat.mtime) | default('N/A') }}
+          ANP Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(anp_lib.stat.mtime) }}
+      tags: [all, check]
+
+    - name: Display PATH and LD_LIBRARY_PATH for new components
+      debug:
+        msg: |
+          PATH={{ ompi_file.stat.path | dirname }}:{{ nicctl_file.stat.path | dirname }}:{{ perftest_file.stat.path | dirname }}:{{ transferbench_file.stat.path | dirname }}:{{ osu_file.stat.path | dirname }}:{{ rccltests_file.stat.path | dirname }}
+          LD_LIBRARY_PATH={{ rccl_lib.stat.path | dirname }}:{{ anp_lib.stat.path | dirname }}
+          LD_PRELOAD={{ anp_lib.stat.path }}:{{ rccl_lib.stat.path }}
+      tags: [all, check]
 
     - name: Fetch remote log file to local results directory
       fetch:

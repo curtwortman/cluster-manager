@@ -16,14 +16,13 @@
 #   basic          Basic system info summary (text)
 #   detailed       Detailed system info (command outputs + log fetch)
 #   detailed_json  Detailed system info as JSON (ansible facts)
-
-- name: Networking Information Collection
+- name: RCCL and Networking Diagnostics Collection
   hosts: ubuntu_servers
-  become: no
+  become: yes
   gather_facts: yes
 
   pre_tasks:
-    - name: Set datetime for reference
+    - name: Set datetime fact
       set_fact:
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       tags: [always]
@@ -32,156 +31,159 @@
     playname: "net_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "./results/{{ playname }}"
-    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ datetime }}.log"
+    summary_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_summary.txt"
+    detail_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_details.txt"
+    combined_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}.txt"
 
   tasks:
 
-    - name: Ensure remote results directory exists
-      become: yes
+    - name: Ensure remote and local directories exist
       file:
-        path: "{{ remote_results_dir }}"
+        path: "{{ item.path }}"
         state: directory
-        mode: "0777"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ remote_results_dir }}", mode: "0777" }
+        - { path: "{{ local_results_dir }}", mode: "0755" }
+      delegate_to: "{{ 'localhost' if item.path == local_results_dir else inventory_hostname }}"
       tags: [always]
 
-    - name: Ensure local results directory exists on control node
-      delegate_to: localhost
-      file:
-        path: "{{ local_results_dir }}"
-        state: directory
-        mode: "0755"
-      tags: [always]
-
-    # --------------------
-    # DETAILED INFO
-    # --------------------
-    - name: Run detailed network commands to log file
+    # ---------------------
+    # Detailed RCCL/System Diagnostics
+    # ---------------------
+    - name: Run RCCL and system diagnostics commands
       shell: |
+        tmp_sum=$(mktemp)
+        tmp_detail=$(mktemp)
+
+        log_run () {
+          name="$1"
+          cmd="$2"
+          out=$(eval "$cmd" 2>&1)
+          [[ -n "$out" ]] && first=$(echo "$out" | head -n 1) || first="Unavailable"
+          status="OK"
+          [[ "$first" =~ "Unable"|"Error"|"not found" ]] && status="WARN"
+          printf "%-30s| %-10s | %s\n" "$name" "$status" "$first" >> "$tmp_sum"
+          echo -e "\n===== $name =====\n$out\n" >> "$tmp_detail"
+        }
+
+        echo "System: $(hostname), Timestamp: $(date +'%Y%m%d_%H%M%S')"
+        echo "===================================="
+
+        # --- Standard Info ---
+        log_run "Host Name" "hostname"
+        log_run "OS Version" "grep PRETTY_NAME /etc/os-release"
+        log_run "Kernel Version" "uname -r"
+
+        # --- ROCm Stack ---
+        log_run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null"
+        log_run "HIP Version" "hipconfig --version 2>/dev/null"
+        log_run "RCCL Version" "[ -f ${RCCL_PATH%/}/librccl.so ] && (strings ${RCCL_PATH%/}/librccl.so | grep 'RCCL version' | head -1) || echo 'RCCL not found'"
+        log_run "VRAM Info" "rocm-smi --showmeminfo vram 2>/dev/null"
+        log_run "ROCm Info" "rocminfo | grep -E 'Name:|Compute Unit' | head -n 10"
+
+        # --- UCX / MPI ---
+        log_run "UCX Version" "ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available'"
+        log_run "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not available'"
+
+        # --- Benchmarks ---
+        log_run "RDMA Perftest Version" "ib_read_bw -V 2>/dev/null | head -1 || echo 'RDMA Perftest not available'"
+        log_run "TransferBench Version" "transferbench --version 2>/dev/null || echo 'TransferBench not available'"
+        log_run "OSU Microbench Version" "osu_info 2>/dev/null | grep 'OSU Micro-Benchmarks Version' || echo 'OSU Microbench not available'"
+
+        # --- GPU Driver / DKMS ---
+        log_run "GPU Driver" "dkms status | grep amdgpu || echo 'No GPU driver detected'"
+        log_run "DKMS Status" "dkms status"
+
+        # --- System Settings ---
+        log_run "NUMA Balancing" "cat /proc/sys/kernel/numa_balancing"
+        log_run "Resource limits (ulimit)" "ulimit -a"
+        log_run "Limits File" "grep -E 'nofile|memlock' /etc/security/limits.conf 2>/dev/null || echo 'limits.conf not found'"
+        log_run "Env Vars" "printenv | sort"
+
+        # --- Networking ---
+        log_run "IP Address Info" "ip a"
+        log_run "IP Link Info" "ip link"
+        log_run "IP Route Info" "ip route"
+
+        # --- RDMA / IB ---
+        log_run "RDMA Link Info" "rdma link 2>/dev/null || echo 'RDMA not configured'"
+        log_run "IB Status" "ibstatus 2>/dev/null || echo 'IB not present'"
+        log_run "IB Devices" "ibv_devices 2>/dev/null"
+        log_run "IB DevInfo" "ibv_devinfo 2>/dev/null | head -n 20"
+        log_run "IBStat Info" "ibstat 2>/dev/null"
+
+        # --- ACS (root only) ---
+        if [ "$EUID" -eq 0 ]; then
+          log_run "ACS Status" "lspci -vvv | grep ACSCtl || echo 'No ACS info available'"
+        else
+          log_run "ACS Status" "echo 'Requires sudo privileges'"
+        fi
+
+        border=$(printf '=%.0s' {1..119})
         {
-          echo "======= DETAILED NETWORK INFORMATION ======="
-          echo "--- DateTime ---"
-          date
-          echo "--- lspci Ethernet & Network Controllers ---"
-          lspci | egrep 'Ethernet controller|Network controller'
-          echo "--- ip addr output ---"
-          ip a
-          echo "--- rdma link ---"
-          rdma link || echo "rdma link command not found or no RDMA devices"
-          echo "--- ibv_devinfo ---"
-          ibv_devinfo || echo "ibv_devinfo not available or no RDMA devices"
-          echo "--- ethtool info per interface ---"
-          for iface in $(ip -o link show | awk -F': ' '{print $2}' | grep -v lo); do
-            echo "Interface: $iface"
-            ethtool "$iface" || echo "No ethtool info for $iface"
-            echo "--- Link speed info for $iface ---"
-            cat /sys/class/net/"$iface"/speed 2>/dev/null || echo "No speed info for $iface"
-          done
-        } > "{{ log }}" 2>&1
+          echo "$border"
+          printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
+          echo "$border"
+          cat "$tmp_sum"
+          echo "$border"
+          echo
+          echo "===== Detailed Output ====="
+          cat "$tmp_detail"
+        } > "{{ combined_log }}"
+
+        rm -f "$tmp_sum" "$tmp_detail"
+      args:
+        executable: /bin/bash
       tags: detailed
 
-    - name: Fetch detailed log file to local control node
+    - name: Fetch combined diagnostic log to control node
       fetch:
-        src: "{{ log }}"
+        src: "{{ combined_log }}"
         dest: "{{ local_results_dir }}/"
         flat: yes
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
+      when: "'detailed' in ansible_run_tags"
       tags: detailed
 
-    # --------------------
-    # RDMA LINK INFO
-    # --------------------
-    - name: Gather RDMA link info
-      shell: rdma link || echo "rdma link command not found or no RDMA devices"
-      register: rdma_link_output
-      changed_when: false
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Display RDMA link info
-      ansible.builtin.debug:
-        msg: "{{ rdma_link_output.stdout_lines }}"
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    # --------------------
-    # ETHERNET LINK SPEED PER INTERFACE
-    # --------------------
-    - name: Gather ethernet interfaces excluding loopback
-      shell: |
-        ip -o link show | sed -n 's/^[0-9]\+: \([^:]*\):.*/\1/p' | grep -v '^lo$'
-      register: interfaces
-      changed_when: false
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Gather ethtool info and link speed per interface
-      shell: |
-        iface="{{ item }}"
-        echo "Interface: $iface"
-        ethtool "$iface" || echo "No ethtool info for $iface"
-        echo "Speed from /sys/class/net/${iface}/speed:"
-        cat /sys/class/net/"$iface"/speed 2>/dev/null || echo "No speed info"
-      loop: "{{ interfaces.stdout_lines }}"
-      register: ethtool_results
-      changed_when: false
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Display ethernet link speeds per interface
-      ansible.builtin.debug:
-        msg: "{{ ethtool_results.results | map(attribute='stdout_lines') | list }}"
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    # --------------------
-    # DETAILED JSON FACTS
-    # --------------------
-    - name: Save detailed JSON facts to local file
+    # ---------------------
+    # JSON System Facts (for programmatic capture)
+    # ---------------------
+    - name: Save gathered facts to JSON
       delegate_to: localhost
       copy:
         content: "{{ hostvars[inventory_hostname] | to_nice_json }}"
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
-      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      when: "'detailed_json' in ansible_run_tags"
       tags: detailed_json
 
   post_tasks:
-    # --------------------
-    # BASIC SUMMARY
-    # --------------------
-    - name: Gather and display basic system and network summary
+    # ---------------------
+    # Basic Summary
+    # ---------------------
+    - name: Generate simplified system summary
       shell: |
         {
           echo "======= BASIC SYSTEM SUMMARY ======="
           echo "Hostname: $(hostname)"
-          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
           echo "Kernel: $(uname -r)"
-          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
-          echo "CPU Cores: $(nproc)"
-          echo "Architecture: $(uname -m)"
-          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-          echo "Cmdline: $(cat /proc/cmdline)"
-          echo "Uptime: $(uptime -p)"
-          echo "Disk Space: $(df -h /)"
-          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing || echo 'DISABLED')"
-          echo "ACS: $(sudo lspci -vvv | grep -i "acsctl" | grep + || echo 'DISABLED')"
-          echo "======= NETWORKING INFORMATION ======="
-          echo "- Detected NICs (lspci):"
-          lspci | egrep 'Ethernet controller|Network controller'
+          echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing)"
+          echo "RCCL: $(strings ${RCCL_PATH%/}/librccl.so | grep 'RCCL version' | head -1 || echo 'Not found')"
+          echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available')"
+          echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
           echo
-          echo "- IP Address Summary:"
+          echo "======= NETWORK OVERVIEW ======="
           ip -br a
-          echo
-          echo "- RDMA Devices Summary (if present):"
-          ibv_devinfo | grep hca_id || echo 'No RDMA device found'
-          echo
-          echo "- Network Bus info:"
-          sudo lshw -c network -businfo
+          echo "RDMA Devices:"
+          ibv_devices 2>/dev/null || echo "No RDMA device found"
         } 2>&1
-      register: basic_info
+      register: basic_summary
       changed_when: false
       tags: basic
 
-    - name: Display basic system and network info
-      ansible.builtin.debug:
-        msg: "{{ basic_info.stdout_lines }}"
+    - name: Display basic summary info
+      debug:
+        msg: "{{ basic_summary.stdout_lines }}"
       tags: basic

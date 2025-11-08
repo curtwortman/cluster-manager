@@ -481,13 +481,13 @@ sudo nicctl clear pipeline internal state
 sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
 
 # Check Default OpenMPI functionality
-mpirun --host 10.24.16.110,10.24.16.109 -np 2 hostname
-mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
+mpirun --host 10.24.16.109:8,10.24.16.110:8 -np 2 hostname
+mpirun --host 10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8,10.24.16.115:8,10.24.16.116:8 -np 8 hostname
 
 # Check Compiled OpenMPI functionality (compiled location exists on all remote servers)
 OMPI_INSTALL_DIR=/opt/ompi-4.1.6/install/bin
-$OMPI_INSTALL_DIR/mpirun --host 10.24.16.110,10.24.16.109 -np 2 hostname
-$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109:8,10.24.16.110:8 -np 2 hostname
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8,10.24.16.115:8,10.24.16.116:8 -np 8 hostname
 
 # Error -> bash: line 1: /opt/ompi/bin/orted: No such file or directory
 # Remove the compiled version and run mpirun from default location /usr/bin/mpirun
@@ -506,5 +506,23 @@ LD_LIBRARY_PATH=/opt/rccl/build/release
 
 # Error -> rc_iface.c:513  UCX  ERROR ibv_create_srq() failed: Operation not supported
 # Remove local compiled mpirun from path ie. PATH=/home/amd/ainic_sw/ompi-4.1.6/install/bin:... to PATH=/usr/bin:...
+# Rebuild ompi-4.1.6
 
-```
+# RDMA for single card single host
+PERFTEST_INSTALL_DIR=/opt/perftest/install/bin
+$PERFTEST_INSTALL_DIR/ib_write_bw -d rdma0 -F & SERVER_PID=$!; sleep 1; timeout 60 $PERFTEST_INSTALL_DIR/ib_write_bw -d rdma0 --out_json -F 127.0.0.1; kill $SERVER_PID
+
+# Check performance on all_reduce_perf on single node with 8 GPUs (max 394 GB/s)
+all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50
+
+# Error 8 copies and 0 GB/s -> rebuild rccl-tests to properly use MPI
+mpirun -np 8 --bind-to numa all_reduce_perf -b 1M -e 8G -f 2 -g 1 -n 50
+/usr/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
+/opt/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
+/tensorwave/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /tensorwave/rccl-tests/build/all_reduce_perf/numa /all_reduce_perf -b 1M -e 8G -f 2 -g 1
+
+#/opt/ompi-4.1.6/install/bin:
+#/opt/ompi-4.1.6/install/lib:
+export PATH=/opt/ompi-5.0.8/install/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+export LD_LIBRARY_PATH=/opt/ompi-5.0.8/install/lib:/opt/rccl/build/release:/opt/amd-anp/build
+export LD_PRELOAD=/opt/amd-anp/build/librccl-net.so:/opt/rccl/build/release/librccl.so.1.0

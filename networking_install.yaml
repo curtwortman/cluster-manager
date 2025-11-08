@@ -21,8 +21,11 @@
   become: true
   vars:
     # Versions
-    ucx_version: "1.15.0"
-    mpi_version: "4.1.6"
+    #ucx_version: "1.15.0"
+    #mpi_version: "4.1.6"
+    ucx_version: "1.19.0"
+    mpi_version: "5.0.8"
+    osu_version: "7.5.1"
     rccl_tag: "drop/2025-08"
     anp_tag: "v1.1.0-5"
     # Source files and repositories
@@ -41,6 +44,7 @@
     ucx_src_dir: "{{ build_root }}/ucx-{{ ucx_version }}"
     mpi_src_dir: "{{ build_root }}/ompi-{{ mpi_version }}"
     transferbench_src_dir: "{{ build_root }}/TransferBench"
+    osu_src_dir: "{{ build_root }}/osu-micro-benchmarks-{{ osu_version }}"
     rccl_src_dir: "{{ build_root }}/rccl"
     rccltests_src_dir: "{{ build_root }}/rccl-tests"
     anp_src_dir: "{{ build_root }}/amd-anp"
@@ -49,6 +53,7 @@
     mpi_install_dir: "{{ mpi_src_dir }}/install"
     ucx_install_dir: "{{ ucx_src_dir }}/install"
     transferbench_install_dir: "{{ transferbench_src_dir }}/install"
+    osu_install_dir: "{{ osu_src_dir }}"
     rccl_install_dir: "{{ rccl_src_dir }}/install"
     rccltests_install_dir: "{{ rccltests_src_dir }}/build"
     anp_install_dir: "{{ rocm_path }}"
@@ -71,7 +76,21 @@
           - libfmt-dev
           - policycoreutils
         state: present
-      tags: [all, perftest, ucxmpi, rccl, anp]
+      tags: [all, perftest, ucxmpi, rccl, tb, anp]
+
+    - name: Remove previous build directories (clean)
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_items:
+        - "{{ perftest_src_dir }}"
+        - "{{ mpi_src_dir }}"
+        - "{{ ucx_src_dir }}"
+        - "{{ transferbench_src_dir }}"
+        - "{{ rccl_src_dir }}"
+        - "{{ rccltests_src_dir }}"
+        - "{{ anp_src_dir }}"
+      tags: [all, clean, perftest, ucxmpi, rccl, tb, anp]
 
     # ----------------------------------------
     # 1. AINIC Package Host Software Install
@@ -144,7 +163,7 @@
         cd {{ perftest_src_dir }}
         ./autogen.sh
         ./configure --prefix={{ perftest_install_dir }} --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
-        make -j16
+        make -j $(nproc)
         make install
       become: true
       tags: [all, perftest]
@@ -194,7 +213,7 @@
         cd {{ ucx_src_dir }}
         mkdir -p build && cd build
         ../configure --prefix={{ ucx_install_dir }} --with-rocm={{ rocm_path }}
-        make -j16
+        make -j $(nproc)
         make install
       become: true
       tags: [all, ucxmpi]
@@ -222,8 +241,9 @@
       shell: |
         cd {{ mpi_src_dir }}
         mkdir -p build && cd build
-        ../configure --prefix={{ mpi_install_dir }} --with-ucx={{ ucx_install_dir }} --disable-oshmem --disable-mpi-fortran
-        make -j16
+        ../configure --prefix={{ mpi_install_dir }} --with-ucx={{ ucx_install_dir }} --with-rocm={{ rocm_path }}
+        # --disable-oshmem --disable-mpi-fortran
+        make -j $(nproc)
         make install
       become: true
       tags: [all, ucxmpi]
@@ -259,13 +279,13 @@
     - name: Build TransferBench
       shell: |
         cd {{ transferbench_src_dir }}
-        make -j
+        make -j $(nproc)
       tags: [all, tb]
 
     - name: Install TransferBench
       shell: |
          mkdir -p {{ transferbench_install_dir }}/bin
-         cp {{ transferbench_src_dir }}/build/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
+         cp {{ transferbench_src_dir }}/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
       tags: [all, tb]
 
     - name: Check TransferBench version
@@ -287,7 +307,52 @@
       tags: [all, tb, check]
 
     # ----------------------------------------
-    # 5. RCCL + RCCL-tests
+    # 3. OSU Micro-Benchmarks
+    # ----------------------------------------
+    - name: Download OSU Micro-Benchmarks
+      shell: |
+        wget -nc --no-check-certificate http://mvapich.cse.ohio-state.edu/download/mvapich/osu-micro-benchmarks-{{ osu_version }}.tar.gz
+        tar xf osu-micro-benchmarks-{{ osu_version }}.tar.gz
+        cp -rf osu-micro-benchmarks-{{ osu_version }} "{{ osu_src_dir }}"
+      become: yes
+      args:
+        chdir: "/tmp"
+      tags: [all, osu]
+
+    - name: Build OSU Micro-Benchmarks
+      shell: |
+        ./configure --enable-rocm --with-rocm=/opt/rocm CC=mpicc CXX=mpicxx
+        # CC=$OMPI_DIR/bin/mpicc CXX=$OMPI_DIR/bin/mpicxx \
+        # LDFLAGS="-L$OMPI_DIR/lib/ -lmpi -L/opt/rocm/lib/ -lamdhip64" \
+        # CFLAGS="$(hipconfig -C | tr -d '\n')"
+        # CXXFLAGS="-std=c++11"
+        make -j$(nproc)
+        make install
+      args:
+        chdir: "{{ osu_src_dir }}"
+      become: yes
+      tags: [all, osu]
+
+    - name: Check OSU Micro-Benchmarks version
+      shell: "{{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency --version | head -n1 | awk '{print $6}'"
+      register: osu_version_check
+      changed_when: false
+      tags: [all, osu]
+
+    - name: Get OSU Micro-Benchmarks file stat
+      stat:
+        path: "{{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency"
+      register: osu_file
+      tags: [all, osu, check]
+
+    - name: Fail if OSU Micro-Benchmarks date not found or invalid
+      fail:
+        msg: "OSU Micro-Benchmarks binary file: {{ osu_install_dir }}/c/mpi/pt2pt/standard/osu_latency - date missing or invalid!"
+      when: osu_file.stat is not defined or osu_file.stat.mtime is not defined or osu_file.stat.mtime | int <= 0
+      tags: [all, osu, check]
+
+    # ----------------------------------------
+    # 6. RCCL + RCCL-tests
     # ----------------------------------------
     - name: Clone RCCL
       git:
@@ -356,7 +421,7 @@
       tags: [all, rccl, check]
 
     # ----------------------------------------
-    # 6. AMD ANP Plugin
+    # 7. AMD ANP Plugin
     # ----------------------------------------
     - name: Clone AMD ANP repository with submodules
       git:
@@ -417,6 +482,7 @@
           RDMA Perftest Path: {{ perftest_file.stat.path | default('N/A') }}
           OpenMPI Path: {{ ompi_file.stat.path | default('N/A') }}
           TransferBench Path: {{ transferbench_file.stat.path | default('N/A') }}
+          OSU Micro-Benchmarks Path: {{ osu_file.stat.path | default('N/A') }}
           RCCL-Tests Path: {{ rccltests_file.stat.path | default('N/A') }}
           RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
           ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
@@ -429,6 +495,7 @@
           RDMA Perftest Version: {{ perftest_version.stdout | default('N/A') }}
           OpenMPI Version: {{ ompi_version.stdout | default('N/A') }}
           TransferBench Version: {{ transferbench_version.stdout | default('N/A') }}
+          OSU Micro-Benchmarks Version: {{ osu_version_check.stdout | default('N/A') }}
           RCCL-Tests Version: {{ rccltests_version.stdout | default('N/A') }}
           RCCL Lib Path: {{ rccl_lib.stat.path | default('N/A') }}
           ANP Lib Path: {{ anp_lib.stat.path | default('N/A') }}
@@ -441,6 +508,7 @@
           RDMA Perftest Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(perftest_file.stat.mtime) }}
           OpenMPI Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(ompi_file.stat.mtime) }}
           TransferBench Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(transferbench_file.stat.mtime) }}
+          OSU Micro-Benchmarks Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(osu_file.stat.mtime) }}
           RCCL-Tests Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccltests_file.stat.mtime) }}
           RCCL Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(rccl_lib.stat.mtime) }}
           ANP Lib Date: {{ '%Y-%m-%d %H:%M:%S'|strftime(anp_lib.stat.mtime) }}
@@ -449,6 +517,7 @@
     - name: Display PATH and LD_LIBRARY_PATH for new components
       debug:
         msg: |
-          PATH={{ nicctl_file.stat.path | dirname }}:{{ perftest_file.stat.path | dirname }}:{{ ompi_file.stat.path | dirname }}:{{ transferbench_file.stat.path | dirname }}:{{ rccltests_file.stat.path | dirname }}
+          PATH={{ ompi_file.stat.path | dirname }}:{{ nicctl_file.stat.path | dirname }}:{{ perftest_file.stat.path | dirname }}:{{ transferbench_file.stat.path | dirname }}:{{ osu_file.stat.path | dirname }}:{{ rccltests_file.stat.path | dirname }}
           LD_LIBRARY_PATH={{ rccl_lib.stat.path | dirname }}:{{ anp_lib.stat.path | dirname }}
+          LD_PRELOAD={{ anp_lib.stat.path }}:{{ rccl_lib.stat.path }}
       tags: [all, check]
