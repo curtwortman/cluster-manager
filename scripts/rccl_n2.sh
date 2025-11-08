@@ -18,14 +18,14 @@ NUM_ITER=${NUM_ITER:-20}
 NUM_WARMUP=${NUM_WARMUP:-5}
 
 # Specific for 2 nodes
-${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
+mpirun --np ${NUM_PROCESS} --allow-run-as-root \
   -H ${HOST_LIST} \
   --bind-to numa \
   -x NCCL_IB_GID_INDEX=1 \
   -x NCCL_GDR_FLUSH_DISABLE=1 \
   -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
   -x NCCL_GDRCOPY_ENABLE=0 \
-  -x PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH} \
+  -x PATH=${PATH} \
   -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
   -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
   --mca btl ^vader,openib \
@@ -45,5 +45,5 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
   -x RCCL_DISABLE_RAIL_TREES=1 \
   -x NCCL_WORK_FIFO_BYTES=17179869184 \
   \
-  -x LD_PRELOAD="${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0" \
+  -x LD_PRELOAD=${LD_PRELOAD} \
   ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}

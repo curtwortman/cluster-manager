@@ -16,7 +16,7 @@ NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
 NCCL_IB_TC=104
 NCCL_IB_FIFO_TC=192
 
-OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-4.1.6/install"}
+OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-5.0.8/install"}
 ANP_HOME_DIR=${ANP_HOME_DIR:-"/opt/amd-anp"}
 RCCL_HOME_DIR=${ROCM_HOME_DIR:-"/opt/rccl"}
 RCCL_TESTS=${RCCL_TESTS:-"/opt/rccl-tests"}
@@ -79,7 +79,7 @@ run_rccl() {
   fi
 
   PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
-  LD_LIBRARY_PATH=${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${OMPI_INSTALL_DIR}/lib:${LD_LIBRARY_PATH}
+  LD_LIBRARY_PATH=${OMPI_INSTALL_DIR}/lib:${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${LD_LIBRARY_PATH}
   LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0
 
   ${OMPI_INSTALL_DIR}/bin/mpirun --np ${num_process} --allow-run-as-root \

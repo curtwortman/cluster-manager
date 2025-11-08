@@ -33,7 +33,7 @@ rccl_script=$(pwd)"/rccl_exec.sh"
 # rocm installation dir/paths
 ROCM_PATH=/opt/rocm
 RCCL_INSTALL_DIR=${ROCM_PATH}
-OMPI_INSTALL_DIR=/opt/ompi-4.1.6/install
+OMPI_INSTALL_DIR=/opt/ompi-5.0.8/install
 AINIC_DIR=/opt
 RCCL_TESTS=${AINIC_DIR}/rccl-tests
 
@@ -87,7 +87,7 @@ rccl_script_type="/bin/bash"
 host_str=$(printf "%s," "${compute_nodes[@]/%/:${NUM_GPUS_PER_NODE}}")
 host_str=${host_str%,}
 export PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
-export LD_LIBRARY_PATH=${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${OMPI_INSTALL_DIR}/lib:${LD_LIBRARY_PATH}
+export LD_LIBRARY_PATH=${OMPI_INSTALL_DIR}/lib:${RCCL_HOME_DIR}/build/release:${ANP_HOME_DIR}/build:${LD_LIBRARY_PATH}
 export LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0
 export NUM_PROCESS=$((NUM_GPUS_PER_NODE*${#compute_nodes[@]}))
 export HOST_LIST=${host_str}
