@@ -13,6 +13,7 @@ RCCL_PATH=${RCCL_PATH:-"/opt/rocm/lib"}
 RCCL_LIB="${RCCL_PATH%/}/librccl.so"
 SUMFILE=$(mktemp)
 DETAILFILE=$(mktemp)
+BORDER=$(printf '=%.0s' {1..119})
 
 run() {
   local name="$1" cmd="$2"
@@ -81,15 +82,13 @@ collect_acs_info() {
 }
 
 generate_report() {
-  local border
-  border=$(printf '=%.0s' {1..119})
 
   {
-    echo "$border"
+    echo "$BORDER"
     printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
-    echo "$border"
+    echo "$BORDER"
     cat "$SUMFILE"
-    echo "$border"
+    echo "$BORDER"
   } | tee "$LOG"
   cat "$DETAILFILE" >> "$LOG"
 }
@@ -99,10 +98,10 @@ cleanup() {
 }
 
 main() {
-  echo "==============================================" | tee -a "$LOG"
+  echo "$BORDER" | tee -a "$LOG"
   echo "Collecting RCCL diagnostics summary and details..." | tee "$LOG"
   echo "System: $HOST, Timestamp: $DATETIME" | tee -a "$LOG"
-  echo "==============================================" | tee -a "$LOG"
+  echo "$BORDER" | tee -a "$LOG"
 
   collect_system_info
   collect_rocm_info

@@ -481,13 +481,13 @@ sudo nicctl clear pipeline internal state
 sudo nicctl show port statistics | grep PAUSE | grep -v " 0"
 
 # Check Default OpenMPI functionality
-mpirun --host 10.24.16.109:8,10.24.16.110:8 -np 2 hostname
-mpirun --host 10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8,10.24.16.115:8,10.24.16.116:8 -np 8 hostname
+mpirun --host 10.24.16.109,10.24.16.110 -np 2 hostname
+mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
 
 # Check Compiled OpenMPI functionality (compiled location exists on all remote servers)
 OMPI_INSTALL_DIR=/opt/ompi-4.1.6/install/bin
-$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109:8,10.24.16.110:8 -np 2 hostname
-$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8,10.24.16.115:8,10.24.16.116:8 -np 8 hostname
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109,10.24.16.110 -np 2 hostname
+$OMPI_INSTALL_DIR/mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
 
 # Error -> bash: line 1: /opt/ompi/bin/orted: No such file or directory
 # Remove the compiled version and run mpirun from default location /usr/bin/mpirun
@@ -515,14 +515,73 @@ $PERFTEST_INSTALL_DIR/ib_write_bw -d rdma0 -F & SERVER_PID=$!; sleep 1; timeout 
 # Check performance on all_reduce_perf on single node with 8 GPUs (max 394 GB/s)
 all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50
 
+# Check the mpirun library dependencies
+which mpirun
+ldd $(which mpirun)
+
 # Error 8 copies and 0 GB/s -> rebuild rccl-tests to properly use MPI
 mpirun -np 8 --bind-to numa all_reduce_perf -b 1M -e 8G -f 2 -g 1 -n 50
 /usr/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
 /opt/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
+/home/amd/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
 /tensorwave/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /tensorwave/rccl-tests/build/all_reduce_perf/numa /all_reduce_perf -b 1M -e 8G -f 2 -g 1
+
+# Error: There are not enough slots available in the system to satisfy the...
+# Use --hostfile when you want precise, explicit control of hosts and slots. It is robust and recommended in unmanaged or multi-node clusters.
+mpirun --host $HOST_LIST -np 64 hostname
+mpirun --hostfile myhost.txt -np 64 hostname
 
 #/opt/ompi-4.1.6/install/bin:
 #/opt/ompi-4.1.6/install/lib:
 export PATH=/opt/ompi-5.0.8/install/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
 export LD_LIBRARY_PATH=/opt/ompi-5.0.8/install/lib:/opt/rccl/build/release:/opt/amd-anp/build
 export LD_PRELOAD=/opt/amd-anp/build/librccl-net.so:/opt/rccl/build/release/librccl.so.1.0
+
+export PATH=/home/amd/ompi-4.1.6/install/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+export LD_LIBRARY_PATH=/home/amd/amd-anp/build:/home/amd/rccl/build/release:/home/amd/ompi-4.1.6/install/lib
+export LD_PRELOAD=/home/amd/amd-anp/build/librccl-net.so:/home/amd/rccl/build/release/librccl.so.1.0
+
+export PATH=/home/amd/ompi-5.0.8/install/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+export LD_LIBRARY_PATH=/home/amd/amd-anp/build:/home/amd/rccl/build/release:/home/amd/ompi-5.0.8/install/lib
+export LD_PRELOAD=/home/amd/amd-anp/build/librccl-net.so:/home/amd/rccl/build/release/librccl.so.1.0
+mpirun --host 10.24.16.109,10.24.16.110 -np 2 hostname
+mpirun --host 10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116 -np 8 hostname
+/home/amd/ompi-4.1.6/install/bin/mpirun -np 8 --bind-to numa /opt/rccl-tests/build/all_reduce_perf -b 1M -e 8G -f 2 -g 1
+
+#HOST_LIST="10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8,10.24.16.115:8,10.24.16.116:8"
+#mpirun -np 64 --allow-run-as-root \
+#HOST_LIST="10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8"
+#mpirun -np 32 --allow-run-as-root \
+#HOST_LIST="10.24.16.109:8,10.24.16.110:8"
+#mpirun -np 16 --allow-run-as-root \
+HOST_LIST="10.24.16.109:8,10.24.16.110:8,10.24.16.111:8,10.24.16.112:8,10.24.16.113:8,10.24.16.114:8"
+mpirun -np 48 --allow-run-as-root \
+-H ${HOST_LIST}  \
+--bind-to numa \
+-x NCCL_IB_GID_INDEX=1 \
+-x NCCL_GDR_FLUSH_DISABLE=1 \
+-x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
+-x NCCL_GDRCOPY_ENABLE=0 \
+-x PATH=${PATH} \
+-x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+-x NCCL_IB_HCA=rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1 \
+--mca btl ^vader,openib \
+--mca btl_tcp_if_include eno0 \
+-x NCCL_IB_QPS_PER_CONNECTION=1 \
+-x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
+-x HSA_NO_SCRATCH_RECLAIM=1 \
+-x NCCL_IB_TC=104 \
+-x NCCL_IB_FIFO_TC=192 \
+-x NCCL_IGNORE_CPU_AFFINITY=1 \
+-x NCCL_DEBUG=VERSION \
+-x NET_OPTIONAL_RECV_COMPLETION=1 \
+-x NCCL_IB_USE_INLINE=1 \
+-x NCCL_SOCKET_IFNAME=eno0 \
+-x IONIC_LOCKFREE=all \
+-x NCCL_PXN_DISABLE=0 \
+-x RCCL_LL128_FORCE_ENABLE=1 \
+${PER_NET_PEER_ARG_OPT_STR} \
+${EXT_STR} \
+-x LD_PRELOAD="${LD_PRELOAD}" \
+  /home/amd/rccl-tests/build/all_reduce_perf -b 1K -e 8G -f 2 -g 1 -n 50
+```
