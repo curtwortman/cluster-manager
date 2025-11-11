@@ -38,8 +38,8 @@ collect_rocm_info() {
   run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null"
   run "HIP Version" "hipconfig --version 2>/dev/null"
   run "RCCL Version" "[ -f \"$RCCL_LIB\" ] && (strings \"$RCCL_LIB\" | grep 'RCCL version' | head -1) || echo 'RCCL library not found'"
-  run "VRAM Info" "rocm-smi --showmeminfo vram 2>/dev/null"
-  run "ROCm Info" "rocminfo | grep -E 'Name:|Compute Unit' | head -n 10"
+  run "VRAM Info" "rocm-smi --showmeminfo vram | grep VRAM | head -1 2>/dev/null"
+  run "ROCm Info" "rocminfo | grep -E 'Marketing Name:' | grep 'MI' | head -1 || echo 'AMD MI GPU not found'"
 }
 
 collect_network_info() {
@@ -49,7 +49,7 @@ collect_network_info() {
 }
 
 collect_ucx_mpi_info() {
-  run "UCX Version" "ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available'"
+  run "UCX Version" "ucx_info -v 2>/dev/null | grep 'version' || echo 'UCX not available'"
   run "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not available'"
 }
 
@@ -82,7 +82,6 @@ collect_acs_info() {
 }
 
 generate_report() {
-
   {
     echo "$BORDER"
     printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"

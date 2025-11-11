@@ -27,16 +27,17 @@
 
 - name: Install Networking Components and Benchmark Libraries
   hosts: ubuntu_servers
-  become: true
+  become: no
 
   vars:
+    # User Specified Build Parameters
+    common_build: "/home/amd/ainic_sw"
     ucx_version: "1.19.0"
     mpi_version: "5.0.8"
     rccl_tag: "drop/2025-08"
     anp_tag: "v1.1.0-5"
     osu_version: "7.5.1"
     rocm_path: "/opt/rocm"
-    common_build: "/opt"
 
     # AINIC configuration
     ainic_bundle_path: "/data/networking"
@@ -179,6 +180,7 @@
         cd {{ perftest_src_dir }}
         ./autogen.sh
         ./configure --prefix={{ perftest_install_dir }} --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
+        make clean
         make -j$(nproc)
         make install
       become: true
@@ -197,6 +199,7 @@
     - name: Build and install TransferBench
       shell: |
         cd {{ transferbench_src_dir }}
+        make clean
         make -j$(nproc)
         mkdir -p {{ transferbench_install_dir }}/bin
         cp {{ transferbench_src_dir }}/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
@@ -207,6 +210,8 @@
     # ----------------------------------------
     - name: Download and extract OSU Micro-Benchmarks
       shell: |
+        set -ex
+        rm -rf {{ osu_src_dir }}
         wget -nc --no-check-certificate http://mvapich.cse.ohio-state.edu/download/mvapich/osu-micro-benchmarks-{{ osu_version }}.tar.gz
         tar xf osu-micro-benchmarks-{{ osu_version }}.tar.gz
         cp -rf osu-micro-benchmarks-{{ osu_version }} "{{ osu_src_dir }}"
@@ -218,6 +223,7 @@
     - name: Build and install OSU Micro-Benchmarks
       shell: |
         ./configure --enable-rocm --with-rocm=/opt/rocm CC=mpicc CXX=mpicxx
+        make clean
         make -j$(nproc)
         make install
       args:

@@ -19,26 +19,30 @@
 
 - name: RCCL Benchmark
   hosts: ubuntu_servers
-  become: yes
-  gather_facts: no
+  serial: 1
+  become: no
+  gather_facts: yes
 
   vars:
     playname: "benchmark_rccl"
     local_results_dir: "./results/benchmark"
     remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
-    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    log: "{{ playname }}-{{ ansible_hostname }}-{{ collectives }}-np{{ num_processes }}.{{ datetime }}.log"
+    json: "{{ playname }}-{{ ansible_hostname }}-{{ collectives }}-np{{ num_processes }}.{{ datetime }}.json"
 
     # RCCL test environment variables; adjust paths as needed
-    ROCM_PATH: "/opt/rocm"
-    RCCL_INSTALL_DIR: "/opt/rocm"
-    OMPI_INSTALL_DIR: "/opt/ompi"
+    OMPI_INSTALL_DIR: "/opt/ompi-5.0.8"
     RCCL_TESTS: "/opt/rccl-tests"
     RCCL_HOME_DIR: "/opt/rccl"
     ANP_HOME_DIR: "/opt/amd-anp"
-    OOB_IF: "ens50f0"
-    UCX_NET_DEVICE_LIST: "benic1p1,benic2p1,benic3p1,benic4p1,benic5p1,benic6p1,benic7p1,benic8p1"
-    NCCL_IB_HCA_LIST: "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7"
+    ROCM_PATH: "/opt/rocm"
+
+    NCCL_IB_HCA_LIST: "rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1"
+    NCCL_IB_TC: "104"
+    NCCL_IB_FIFO_TC: "192"
+    NCCL_IB_QPS_PER_CONNECTION: "1"
+    OOB_IF: "eno0"
 
     # RCCL benchmark params with defaults
     collectives: "all_reduce"
@@ -47,18 +51,26 @@
     num_iter: 20
     num_warmup: 5
     num_gpus_per_node: 8
-    num_channel: 64
-    num_qp_per_channel: 1
-    rccl_over_vf: 0
     compute_nodes:
-      - "192.168.10.1"
-      - "192.168.20.1"
+      - "10.24.16.109"
+      - "10.24.16.110"
+      - "10.24.16.111"
+      - "10.24.16.112"
+      - "10.24.16.113"
+      - "10.24.16.114"
+      - "10.24.16.115"
+      - "10.24.16.116"
 
     # Derived
-    num_processes: "{{ num_gpus_per_node * compute_nodes | length }}"
-    host_list: "{{ compute_nodes | map('regex_replace', '(.*)', '\\1:' ~ num_gpus_per_node) | join(',') }}"
+    num_processes: "{{ num_gpus_per_node * (compute_nodes | length) }}"
+    host_list: "{{ compute_nodes | map('regex_replace', '$', ':' ~ num_gpus_per_node) | join(',') }}"
 
   pre_tasks:
+    - name: Set deterministic timestamp for filenames
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
     - name: Ensure local results directory exists
       delegate_to: localhost
       file:
@@ -72,6 +84,7 @@
         path: "{{ remote_results_dir }}"
         state: directory
         mode: "0777"
+      become: yes
       tags: [always]
 
     - name: Run fabric ping test (pre-check)
@@ -98,72 +111,83 @@
       tags: prechecks
 
   tasks:
-    - name: Setup environment for RCCL benchmark
-      set_fact:
-        env_vars: |
-          PATH={{ OMPI_INSTALL_DIR }}/bin:{{ ROCM_PATH }}/bin:{{ ansible_env.PATH }}
-          LD_LIBRARY_PATH={{ RCCL_HOME_DIR }}/build/release:{{ ANP_HOME_DIR }}/build:{{ OMPI_INSTALL_DIR }}/lib:{{ ansible_env.LD_LIBRARY_PATH }}
-          NUM_PROCESS={{ num_processes }}
-          HOST_LIST={{ host_list }}
-          NCCL_IB_HCA={{ NCCL_IB_HCA_LIST }}
-          UCX_NET_DEVICES={{ UCX_NET_DEVICE_LIST }}
-          NCCL_IB_QPS_PER_CONNECTION={{ num_qp_per_channel }}
-          NCCL_SOCKET_IFNAME={{ OOB_IF }}
-          RCCL_OVER_VF={{ rccl_over_vf }}
-
     - name: Run RCCL benchmark
       shell: |
         set -x
-        export PATH={{ OMPI_INSTALL_DIR }}/bin:{{ ROCM_PATH }}/bin:$PATH
-        export LD_LIBRARY_PATH={{ RCCL_HOME_DIR }}/build/release:{{ ANP_HOME_DIR }}/build:{{ OMPI_INSTALL_DIR }}/lib:$LD_LIBRARY_PATH
-        export NUM_PROCESS={{ num_processes }}
-        export HOST_LIST={{ host_list }}
-        export NCCL_IB_HCA={{ NCCL_IB_HCA_LIST }}
-        export UCX_NET_DEVICES={{ UCX_NET_DEVICE_LIST }}
-        export NCCL_IB_QPS_PER_CONNECTION={{ num_qp_per_channel }}
-        export NCCL_SOCKET_IFNAME={{ OOB_IF }}
-        export RCCL_OVER_VF={{ rccl_over_vf }}
+        export PATH={{ OMPI_INSTALL_DIR }}/install/bin:{{ ROCM_PATH }}/bin:$PATH
+        export LD_LIBRARY_PATH={{ OMPI_INSTALL_DIR }}/install/lib:{{ ANP_HOME_DIR }}/build:{{ RCCL_HOME_DIR }}/build/release:$LD_LIBRARY_PATH
+        export LD_PRELOAD={{ ANP_HOME_DIR }}/build/librccl-net.so:{{ RCCL_HOME_DIR }}/build/release/librccl.so.1.0
 
+        HOST_LIST={{ host_list }}
+        NCCL_IB_HCA={{ NCCL_IB_HCA_LIST }}
+        NCCL_IB_TC={{ NCCL_IB_TC }}
+        NCCL_IB_FIFO_TC={{ NCCL_IB_FIFO_TC }}
+        NCCL_IB_QPS_PER_CONNECTION={{ NCCL_IB_QPS_PER_CONNECTION }}
+        OOB_IF={{ OOB_IF }}
+
+        NUM_PROCESS={{ num_processes }}
         COLLECTIVE={{ collectives }}
         START_MSG_SIZE={{ start_msg_size }}
         END_MSG_SIZE={{ end_msg_size }}
         NUM_ITER={{ num_iter }}
         NUM_WARMUP={{ num_warmup }}
 
-        {{ OMPI_INSTALL_DIR }}/bin/mpirun --np $NUM_PROCESS --allow-run-as-root \
-          -H $HOST_LIST \
+        mpirun --np ${NUM_PROCESS} --allow-run-as-root \
+          --hostfile host.list \
           --bind-to numa \
           -x NCCL_IB_GID_INDEX=1 \
           -x NCCL_GDR_FLUSH_DISABLE=1 \
           -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
           -x NCCL_GDRCOPY_ENABLE=0 \
-          -x PATH=$PATH \
-          -x LD_LIBRARY_PATH=$LD_LIBRARY_PATH \
-          -x NCCL_IB_HCA \
+          -x PATH=${PATH} \
+          -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+          -x NCCL_IB_HCA=${NCCL_IB_HCA} \
           -mca btl ^vader,openib \
           -mca btl_tcp_if_include $OOB_IF \
-          -x NCCL_IB_QPS_PER_CONNECTION \
+          -x NCCL_IB_QPS_PER_CONNECTION=${NCCL_IB_QPS_PER_CONNECTION} \
           -x NCCL_TOPO_DUMP_FILE=/tmp/rccl_topo.txt \
           -x HSA_NO_SCRATCH_RECLAIM=1 \
-          -x NCCL_IB_TC=96 \
-          -x NCCL_IB_FIFO_TC=184 \
+          -x NCCL_IB_TC=${NCCL_IB_TC} \
+          -x NCCL_IB_FIFO_TC=${NCCL_IB_FIFO_TC} \
           -x NCCL_IGNORE_CPU_AFFINITY=1 \
           -x NCCL_DEBUG=VERSION \
           -x NET_OPTIONAL_RECV_COMPLETION=1 \
           -x NCCL_IB_USE_INLINE=1 \
-          -x NCCL_SOCKET_IFNAME=$OOB_IF \
-          -x rdmaLOCKFREE=all \
+          -x NCCL_SOCKET_IFNAME=${OOB_IF} \
+          -x IONIC_LOCKFREE=all \
           -x NCCL_PXN_DISABLE=0 \
-          -x LD_PRELOAD="{{ ANP_HOME_DIR }}/build/librccl-net.so {{ RCCL_HOME_DIR }}/build/release/librccl.so.1.0" \
-          {{ RCCL_TESTS }}/build/${COLLECTIVE}_perf -b $START_MSG_SIZE -e $END_MSG_SIZE -f 2 -g 1 -n $NUM_ITER -c 1 -w $NUM_WARMUP \
-          | tee {{ log }}
+          -x LD_PRELOAD=${LD_PRELOAD} \
+          {{ RCCL_TESTS }}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 \
+          -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x {{ remote_results_dir }}/{{ json }} \
+          | tee {{ remote_results_dir }}/{{ log }}
       args:
         executable: /bin/bash
+      register: rccl_benchmark
       tags: benchmark
 
     - name: Fetch RCCL benchmark logs to controller
       fetch:
-        src: "{{ log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
+        src: "{{ remote_results_dir }}/{{ log }}"
+        dest: "{{ local_results_dir }}/{{ log }}"
         flat: yes
       tags: fetch
+
+    - name: Fetch RCCL benchmark json results to controller
+      fetch:
+        src: "{{ remote_results_dir }}/{{ json }}"
+        dest: "{{ local_results_dir }}/{{ json }}"
+        flat: yes
+      tags: fetch
+
+    - name: Debug RCCL benchmark output
+      debug:
+        msg: "{{ rccl_benchmark.stdout_lines }}"
+      tags: benchmark
+
+    - name: Local RCCL log files
+      debug:
+        msg: "{{ item }}"
+      loop:
+        - "Local log: {{ local_results_dir }}/{{ log }}"
+        - "Local json: {{ local_results_dir }}/{{ json }}"
+      tags: benchmark

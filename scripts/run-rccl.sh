@@ -1,25 +1,24 @@
 #!/bin/bash
 set -x
 
-# Constants
-RCCL_TESTS=/opt/rccl-tests
+OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-5.0.8/install"}
+ANP_HOME_DIR=${ANP_HOME_DIR:-"/opt/amd-anp"}
+RCCL_HOME_DIR=${ROCM_HOME_DIR:-"/opt/rccl"}
+RCCL_TESTS=${RCCL_TESTS:-"/opt/rccl-tests"}
+
+HOST_LIST="10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116"
+NCCL_IB_HCA_LIST="rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1"
+NCCL_IB_TC=104
+NCCL_IB_FIFO_TC=192
+NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
+OOB_IF="eno0"
+
 COLLECTIVE=all_reduce
 START_MSG_SIZE=8
 END_MSG_SIZE=256M
 NUM_ITER=${NUM_ITER:-20}
 NUM_WARMUP=${NUM_WARMUP:-5}
 
-HOST_LIST="10.24.16.109,10.24.16.110,10.24.16.111,10.24.16.112,10.24.16.113,10.24.16.114,10.24.16.115,10.24.16.116"
-NCCL_IB_HCA_LIST="rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1"
-OOB_IF="eno0"
-NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
-NCCL_IB_TC=104
-NCCL_IB_FIFO_TC=192
-
-OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-5.0.8/install"}
-ANP_HOME_DIR=${ANP_HOME_DIR:-"/opt/amd-anp"}
-RCCL_HOME_DIR=${ROCM_HOME_DIR:-"/opt/rccl"}
-RCCL_TESTS=${RCCL_TESTS:-"/opt/rccl-tests"}
 
 parse_args() {
   NODES=2  # default 2 nodes minimum, since we fix first host
