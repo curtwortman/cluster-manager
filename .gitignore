@@ -5,3 +5,5 @@ config/
 *.gz
 *.json
 *.log
+*.png
+*.txt
