@@ -439,7 +439,7 @@ ${OMPI_INSTALL_DIR}/mpirun --allow-run-as-root -np <num_gpus> \
 
 **Parameter Quick Reference**
 
-```
+```txt
 - Variables: `<server_nic>`, `<client_nic>`, `<roce_device>`, `<port>`, `<server_IP>`, `<gpu_id>`, `<num_gpus>`, `<mgmt_if>`, `<hca_list>`, `<nic_list>`, `<rccl_tests_dir>`, `<collective>`, `<start_size>`, `<end_size>`, `<num_iter>`, `<num_warmup>`
 ```
 

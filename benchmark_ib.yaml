@@ -2,59 +2,63 @@
 # Playbook: Benchmark InfiniBand
 #
 # Description:
-#   Automates InfiniBand (IB) benchmark (ib_write_bw) for CPU2CPU RDMA testing.
-#   Includes pre-checks for:
-#     - IP connectivity between AI-NIC devices
-#     - MTU set to 9000 on ethernet interfaces
-#     - AI-NIC Host Tools (ib_write_bw) installed verification
-#     - Priority Flow Control (PFC) configuration placeholder
-#   Runs duration-based IB bandwidth test with numa-node CPU binding.
-#   Fetches benchmark log files back to the Ansible controller.
+#   Automates InfiniBand (IB) benchmark for CPU2CPU RDMA testing.
+#   Includes both bandwidth (ib_write_bw) and latency (ib_write_lat) tests.
+#   Includes pre-checks, runs benchmarks, fetches logs, and generates summary.
 #
 # Usage:
-#   ansible-playbook -i <inventory> ib_benchmark_with_prechecks.yaml \
+#   ansible-playbook -i <inventory> benchmark_ib.yaml \
 #       -e "role=server|client eth_int=<eth_int> roce_int=<roce_int> server_mgmt=<ip>"
 #
 # Tags:
 #   - prechecks  : Run pre-check validations
-#   - benchmark  : Run ib_write_bw benchmark
+#   - benchmark  : Run IB benchmarks
 #   - fetch      : Fetch logs to controller
+#   - summary    : Generate results summary
 
 - name: InfiniBand Benchmark
   hosts: ubuntu_servers
   become: yes
-  gather_facts: no
+  gather_facts: yes
 
   vars:
     playname: "benchmark-ib"
-    common_build: "/opt"
-    common_bin: "/usr/local/bin"
+    PERFTEST_INSTALL_DIR: "/opt/perftest/install/bin"
     local_results_dir: "./results/benchmark"
     remote_results_dir: "/data/results/benchmark"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
-    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    bw_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.log"
+    bw_json: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.json"
+    lat_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-lat.{{ datetime }}.log"
 
     # Benchmark parameters
     duration: 60
     q_depth: 4
     msg_size: 1M
-    port: 5001
+    port_num: 5001
     gid_index: 1
     tclass: 96
 
     # Inputs - must be passed in extra vars
-    eth_int: ""
-    roce_int: ""
-    server_mgmt: ""
+    eth_int: "eno0"
+    roce_int: "rdma0"
+    server_mgmt: "1270.0.0.1"
     role: ""
 
   pre_tasks:
+    - name: Set deterministic timestamp for filenames
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: yes
+      tags: [always]
+
     - name: Ensure local results directory exists on controller
       delegate_to: localhost
       file:
         path: "{{ local_results_dir }}"
         state: directory
         mode: "0775"
+      run_once: yes
       tags: [always]
 
     - name: Ensure remote results directory exists on host
@@ -78,10 +82,19 @@
       when: connectivity_check is failed
       tags: prechecks
 
-    - name: Check MTU is 9000 on ethernet interface
-      shell: ip link show {{ eth_int }} | grep mtu
-      register: mtu_output
+    - name: Check status and MTU for each NIC
+      shell: |
+        echo "=== Checking NIC: {{ item }} ==="
+        ip link show "{{ item }}" | grep -q 'state UP' && echo "Status: UP" || echo "Status: DOWN"
+        ip link show "{{ item }}" | grep 'mtu' | awk '{print "MTU:", $5}'
+      loop: "{{ ansible_facts.interfaces }}"
+      register: nic_status
       changed_when: false
+      tags: prechecks
+
+    - name: Display NIC status for all interfaces
+      debug:
+        msg: "{{ nic_status.results | map(attribute='stdout_lines') | list }}"
       tags: prechecks
 
     - name: Assert MTU is correct (9000) on {{ eth_int }}
@@ -89,57 +102,139 @@
         that:
           - "'mtu 9000' in mtu_output.stdout"
         fail_msg: "MTU is NOT 9000 on interface {{ eth_int }}"
+      vars:
+        mtu_output: "{{ nic_status.results | selectattr('item', 'equalto', eth_int) | first }}"
       tags: prechecks
 
-    - name: Verify ib_write_bw binary exists in AI-NIC Host Tools
+    - name: Verify ib_write_bw and ib_write_lat binaries exist
       stat:
-        path: "/ainic_bundle-version/host_sw_pkg/rdmadriver/src/drivers-linux/perftest/ib_write_bw"
-      register: ib_bw_check
+        path: "{{ PERFTEST_INSTALL_DIR }}/{{ item }}"
+      loop:
+        - ib_write_bw
+        - ib_write_lat
+      register: ib_tools_check
       tags: prechecks
 
-    - name: Fail if ib_write_bw not found
+    - name: Fail if IB tools not found
       fail:
-        msg: "ib_write_bw binary not found at expected path. Install AI-NIC Host Tools."
-      when: not ib_bw_check.stat.exists
+        msg: "{{ item.item }} binary not found at {{ PERFTEST_INSTALL_DIR }}. Install perftest tools."
+      when: not item.stat.exists
+      loop: "{{ ib_tools_check.results }}"
       tags: prechecks
 
-    - name: Check PFC configured - placeholder (customize check)
-      shell: ethtool -x {{ eth_int }} | grep -iq 'rx-flow-control on'
-      register: pfc_check
-      failed_when: pfc_check.rc != 0
-      changed_when: false
-      ignore_errors: yes
-      tags: prechecks
-
-    - name: Warn if PFC check failed
-      debug:
-        msg: "Warning: Priority Flow Control (PFC) may not be configured on {{ eth_int }}!"
-      when: pfc_check is failed
-      tags: prechecks
-
-    - name: Run IB server benchmark (duration-based)
+    - name: Run IB bandwidth server (duration-based)
       shell: >
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
-        -q {{ q_depth }} --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -b -p {{ port }}
-        | tee {{ log }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
+        -q {{ q_depth }} --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -b -p {{ port_num }}
+        | tee {{ bw_log }}
       when: role == "server"
-      async: 0
+      async: "{{ duration + 10 }}"
       poll: 0
+      register: bw_server_job
       tags: benchmark
 
-    - name: Run IB client benchmark (duration-based)
+    - name: Run IB bandwidth client with JSON output
+      shell: >
+        sleep 2;
+        numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
+        -q {{ q_depth }} -b --tclass {{ tclass }} -s {{ msg_size }} --report_gbits --out_json -p {{ port_num }} {{ server_mgmt }}
+        | tee {{ bw_log }} > {{ bw_json }}
+      when: role == "client"
+      register: bw_client_result
+      tags: benchmark
+
+    - name: Run IB latency server
       shell: >
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
-        -q {{ q_depth }} -b --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -p {{ port }} {{ server_mgmt }}
-        | tee {{ log }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -d {{ roce_int }} -F -x {{ gid_index }}
+        -s {{ msg_size }} -p {{ port_num | int + 1 }}
+        | tee {{ lat_log }}
+      when: role == "server"
+      async: 120
+      poll: 0
+      register: lat_server_job
+      tags: benchmark
+
+    - name: Run IB latency client
+      shell: >
+        sleep 2;
+        numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -d {{ roce_int }} -F -x {{ gid_index }}
+        -s {{ msg_size }} -p {{ port_num | int + 1 }} {{ server_mgmt }}
+        | tee {{ lat_log }}
+      when: role == "client"
+      register: lat_client_result
+      tags: benchmark
+
+    - name: Display bandwidth results (client only)
+      debug:
+        msg: "{{ bw_client_result.stdout_lines }}"
       when: role == "client"
       tags: benchmark
 
-    - name: Fetch benchmark log back to controller
+    - name: Display latency results (client only)
+      debug:
+        msg: "{{ lat_client_result.stdout_lines }}"
+      when: role == "client"
+      tags: benchmark
+
+    - name: Fetch bandwidth log back to controller
       fetch:
-        src: "{{ log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}.{{ datetime }}.log"
+        src: "{{ bw_log }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-bw-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
       tags: fetch
+
+    - name: Fetch bandwidth JSON back to controller
+      fetch:
+        src: "{{ bw_json }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-bw-{{ inventory_hostname }}.{{ datetime }}.json"
+        flat: yes
+      when: role == "client"
+      tags: fetch
+
+    - name: Fetch latency log back to controller
+      fetch:
+        src: "{{ lat_log }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-lat-{{ inventory_hostname }}.{{ datetime }}.log"
+        flat: yes
+      tags: fetch
+
+  post_tasks:
+    - name: Generate benchmark results summary
+      delegate_to: localhost
+      run_once: yes
+      shell: |
+        echo "=== InfiniBand Benchmark Results Summary ===" > {{ local_results_dir }}/summary.{{ datetime }}.txt
+        echo "Timestamp: {{ datetime }}" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+        echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+
+        echo "=== Bandwidth Results ===" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+        for file in {{ local_results_dir }}/{{ playname }}-bw-*.{{ datetime }}.log; do
+          if [ -f "$file" ]; then
+            echo "File: $(basename $file)" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+            grep -E "bytes|BW average" "$file" | tail -5 >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+            echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+          fi
+        done
+
+        echo "=== Latency Results ===" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+        for file in {{ local_results_dir }}/{{ playname }}-lat-*.{{ datetime }}.log; do
+          if [ -f "$file" ]; then
+            echo "File: $(basename $file)" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+            grep -E "bytes|typical|average" "$file" | tail -5 >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+            echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
+          fi
+        done
+
+        cat {{ local_results_dir }}/summary.{{ datetime }}.txt
+      register: summary_output
+      tags: summary
+
+    - name: Display summary location
+      debug:
+        msg: "Results summary saved to {{ local_results_dir }}/{{ playname }}-summary.{{ datetime }}.txt"
+      run_once: yes
+      tags: summary

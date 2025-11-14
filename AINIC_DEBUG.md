@@ -8,18 +8,18 @@ This document provides guidance for diagnosing AMD Pollara (AINIC) RDMA network 
 
 ## Troubleshooting Summary Table
 
-| Check Item | Symptom | Likely Cause | Diagnostic Command | Typical Fix |
-| :--------- | :------ | :----------- | :----------------- | :---------- |
-| NUMA/PCIe Topology | Unstable throughput, high latency | NUMA balancing misplacing memory; NIC and GPU not co-located | `cat /proc/sys/kernel/numa_balancing` | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node |
-| ACS/IOMMU | Intermittent RDMA performance or failures | PCIe traffic redirected through CPU due to ACS/IOMMU isolation | `lspci -vvv \| grep acsctl`, `dmesg \| grep IOMMU` | Disable IOMMU and ACS via BIOS or kernel boot args |
-| Firmware \& Host Software | Low link rate or missing NIC telemetry | Firmware mismatch or outdated NIC host package | `sudo nicctl show version host-software` | Upgrade to validated firmware/host software pair |
-| NIC Health \& Counters | Dropped packets, unstable link | Link congestion or buffer overflows | `nicctl show port statistics \| grep PAUSE` | Clear counters, inspect switch buffer settings |
-| ECN/CNP | Throughput drops under moderate load | ECN congestion triggers too frequently | `nicctl show rdma queue-pair --state active` | Tune ECN and switch queue thresholds |
-| Resource Conflicts | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources | `rdma res show qp; ps -as \| grep perf` | Kill tasks and clear NIC internal state |
-| MPI/RCCL Integration | Job fails or hangs on launch | Mismatched MPI library or UCX versions | `ldd $(which mpirun)` | Use consistent MPI, rebuild OpenMPI cleanly |
-| Multi-node Slurm/MPI | Slot allocation or host mismatch | Missing hosts or slot mismatch in MPI config | `mpirun --hostfile host.list` | Define explicit hostfile with correct slots |
-| Performance Validation | Low all_reduce bandwidth | GPU processes not NUMA-bound or MPI unoptimized | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50` | Bind to NUMA, rebuild rccl-tests with MPI |
-| RCCL Library Path | “rq is empty” or hang before benchmark run | Missing or mislinked RCCL shared libraries | `ldconfig -p \| grep librccl` | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh` |
+| Check Item                | Symptom                                           | Likely Cause                                                   | Diagnostic Command                                 | Typical Fix                                                    |
+| :------------------------ | :------------------------------------------------ | :------------------------------------------------------------- | :------------------------------------------------- | :------------------------------------------------------------- |
+| NUMA/PCIe Topology        | Unstable throughput, high latency                 | NUMA balancing misplacing memory; NIC and GPU not co-located   | `cat /proc/sys/kernel/numa_balancing`              | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node |
+| ACS/IOMMU                 | Intermittent RDMA performance or failures         | PCIe traffic redirected through CPU due to ACS/IOMMU isolation | `lspci -vvv \| grep acsctl`, `dmesg \| grep IOMMU` | Disable IOMMU and ACS via BIOS or kernel boot args             |
+| Firmware \& Host Software | Low link rate or missing NIC telemetry            | Firmware mismatch or outdated NIC host package                 | `sudo nicctl show version host-software`           | Upgrade to validated firmware/host software pair               |
+| NIC Health \& Counters    | Dropped packets, unstable link                    | Link congestion or buffer overflows                            | `nicctl show port statistics \| grep PAUSE`        | Clear counters, inspect switch buffer settings                 |
+| ECN/CNP                   | Throughput drops under moderate load              | ECN congestion triggers too frequently                         | `nicctl show rdma queue-pair --state active`       | Tune ECN and switch queue thresholds                           |
+| Resource Conflicts        | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources         | `rdma res show qp; ps -as \| grep perf`            | Kill tasks and clear NIC internal state                        |
+| MPI/RCCL Integration      | Job fails or hangs on launch                      | Mismatched MPI library or UCX versions                         | `ldd $(which mpirun)`                              | Use consistent MPI, rebuild OpenMPI cleanly                    |
+| Multi-node Slurm/MPI      | Slot allocation or host mismatch                  | Missing hosts or slot mismatch in MPI config                   | `mpirun --hostfile host.list`                      | Define explicit hostfile with correct slots                    |
+| Performance Validation    | Low all_reduce bandwidth                          | GPU processes not NUMA-bound or MPI unoptimized                | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50`      | Bind to NUMA, rebuild rccl-tests with MPI                      |
+| RCCL Library Path         | “rq is empty” or hang before benchmark run        | Missing or mislinked RCCL shared libraries                     | `ldconfig -p \| grep librccl`                      | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh`           |
 
 ---
 
@@ -123,6 +123,86 @@ Frequent ECN marks and noticeable performance dips.
 
 **Fix**
 Adjust ECN marking thresholds on switches, use larger buffer allocations, and ensure Pollara NIC firmware uses adaptive congestion response rather than immediate throttling.
+
+---
+
+## QoS and PFC Configuration Divergence Check
+
+**Check**
+
+```bash
+# Assumes host.list contains cluster hostnames/IPs
+HOST_LIST=$(<host.list); HOST_LIST=${HOST_LIST//$'\n'/,}; HOST_LIST=${HOST_LIST// slots=/\:}; IFS=',' read -ra hosts <<< "$HOST_LIST"
+
+for host_entry in "${hosts[@]}"; do
+  host=${host_entry%%:*}
+  ssh "$host" "sudo nicctl show qos > /tmp/nicctl_qos.$host"
+  rsync -az "$host:/tmp/nicctl_qos.$host" /tmp/
+done
+
+# Create baseline signature from server's own QoS output
+awk '/NIC/ {bdf=$NF} /DSCP/ {print bdf,$0}' /tmp/nicctl_qos."${host[0]}" | sed -e 's/^[[:space:]]*//' > /tmp/nicctl_qos.baseline
+
+# Generate signature and diff for each client file against baseline with trimmed leading spaces
+for file in /tmp/nicctl_qos.*; do
+  awk '/NIC/ {bdf=$NF} /DSCP/ {print bdf,$0}' "$file" > "${file}.sig"
+  if diff -u /tmp/nicctl_qos.baseline "${file}.sig" | sed -e 's/^[[:space:]]*//' > /dev/null; then
+    echo "No diff for $file"
+  else
+    echo "Diff found for $file"
+    diff -u /tmp/nicctl_qos.baseline "${file}.sig"
+  fi
+done
+
+# Clean up temporary files
+rm /tmp/nicctl_qos.*
+```
+
+**Issue**
+Mismatch between leaf switch QoS / PFC settings and host NIC QoS/PFC configurations causes degraded RDMA performance and potential packet loss. Newly provisioned nodes (e.g., re-image or reboot) frequently lose modifications made by nicctl, requiring re-application for cluster stability.
+
+**Fix**
+Regularly audit QoS/PFC settings using the above script. Reapply nicctl QoS/PFC configurations as needed and work with infrastructure teams to ensure configs persist after reboots or re-images. Persistence of QoS/PFC settings may require coordination with switch/host vendors.
+
+---
+
+### Ulimits: Open File Descriptors for RCCL Performance
+
+**Check**
+
+```bash
+# Check current soft and hard limits for nofile
+ulimit -Sn
+ulimit -Hn
+
+# View existing limits.conf entries relevant to memlock and nofile
+grep -E "nofile|memlock" /etc/security/limits.conf /etc/security/limits.d/*
+```
+
+**Issue**
+Default maximum open file descriptors (typically 1024) are insufficient for RDMA alltoall RCCL benchmarks which open many files/sockets concurrently. Tests may fail or degrade because processes hit the "too many open files" system limit, causing IPC and RDMA resource exhaustion.
+
+**Error**
+Failures or hangs in collective communication workloads attributed to file/socket limit exhaustion, or messages about failed resource allocation.
+
+**Fix**
+Increase both soft and hard limits for `nofile` (open files) and `memlock` (locked memory) to high values (e.g., 1,048,576) in `/etc/security/limits.conf` or custom files under `/etc/security/limits.d/`. This ensures RDMA and PCIe memory locking can succeed and RCCL alltoall runs without file descriptor exhaustion.
+
+```bash
+# Recommended permanent increase for RCCL alltoall tests
+cat <<EOF | sudo tee /etc/security/limits.d/99-rdmalimits.conf
+*               soft    memlock         unlimited
+*               hard    memlock         unlimited
+*               soft    nofile          1048576
+*               hard    nofile          1048576
+root            soft    memlock         unlimited
+root            hard    memlock         unlimited
+root            soft    nofile          1048576
+root            hard    nofile          1048576
+EOF
+
+# After applying, re-login or reboot nodes to apply the limits
+```
 
 ---
 
@@ -289,6 +369,7 @@ EOF
 
 mpirun --hostfile host.list -np 1 hostname
 ```
+
 ---
 
 ### MPI (OpenMPI / RCCL) Integration
@@ -363,6 +444,7 @@ sleep 5; retry
 If errors persist, unload and reload the RDMA kernel drivers (`modprobe -r irdma` or `modprobe -r ionic_rdma`) before initiating the test to flush hardware state.
 
 ---
+
 ### Collective Performance
 
 **Check**
@@ -436,11 +518,52 @@ mpirun --host ${HOST_LIST} -np 8 hostname; env | grep -E "PATH|LD_LIBRARY_PATH|L
 numactl --hardware
 ```
 
-Processes should be pinned near NIC-local GPUs.
-3. Cleanly rebuild RCCL and rccl-tests with the correct MPI version (e.g., OpenMPI 5.0.x compiled against ROCm’s UCX).
-4. Re-run the test after clearing NIC pipelines and verifying no residual QPs:
+Processes should be pinned near NIC-local GPUs. 3. Cleanly rebuild RCCL and rccl-tests with the correct MPI version (e.g., OpenMPI 5.0.x compiled against ROCm’s UCX). 4. Re-run the test after clearing NIC pipelines and verifying no residual QPs:
 
 ```bash
 sudo nicctl clear pipeline internal state
 rdma res show qp
 ```
+
+---
+
+## Pollara and TAWK-IPC DKMS Driver Conflict
+
+**Check**
+
+```bash
+# Check DKMS status for tawk-ipc
+dkms status | grep tawk-ipc
+
+# If tawk-ipc build fails when adding other DKMS modules, check pending dpkg tasks
+sudo dpkg --configure -a
+```
+
+**Issue**
+The Pollara NIC driver stack installed by nicctl depends on the tawk-ipc DKMS module, which has build conflicts when adding new DKMS modules such as amdgpu or vastnfs. The underlying problem is that the tawk-ipc DKMS module fails to build or install cleanly, leaving the system in a partially configured state that interferes with adding or upgrading other DKMS modules.
+
+This conflict stems from kernel module dependencies and package management ordering. Without resolving it, attempts to install or update AMD GPU or NFS-related DKMS modules fail, potentially breaking RDMA capabilities or GPU acceleration.
+
+**Error**
+DKMS build errors typically include messages about tawk-ipc failing, and dpkg stuck with partially configured packages. Subsequent kernel or driver updates revert to older states or do not update cleanly.
+
+**Fix**
+Removing tawk-ipc first, updating system packages and bootloader, then reinstalling tawk-ipc avoids DKMS conflicts and ensures stable kernel module deployment.
+
+```bash
+# Remove tawk-ipc and finish pending tasks
+sudo dkms remove tawk-ipc/1.117.1.a.63 --all
+sudo dpkg --configure -a
+
+# Reinstall grub and regenerate grub configuration
+sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
+sudo update-grub
+sudo reboot
+
+# After reboot, rebuild and install tawk-ipc module:
+sudo dkms build -m tawk-ipc -v 1.117.1.a.63
+sudo dkms install -m tawk-ipc -v 1.117.1.a.63
+sudo modprobe tawk-ipc
+```
+
+---

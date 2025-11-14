@@ -3,8 +3,8 @@
 #
 # Description:
 #   Automates RCCL benchmarking with multi-node GPU collective tests.
-#   Includes pre-checks for fabric ping, QoS (PFC + DCQCN), IB tests,
-#   and environment setup validation.
+#   Loops over collectives and node counts for comprehensive coverage.
+#   Includes pre-checks, environment setup, and result collection.
 #   Runs RCCL benchmarks via mpirun with configurable collectives and parameters.
 #   Collects logs and fetches results back to Ansible controller.
 #
@@ -27,11 +27,6 @@
     playname: "benchmark_rccl"
     local_results_dir: "./results/benchmark"
     remote_results_dir: "/data/results/benchmark"
-    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
-    log: "{{ playname }}-{{ ansible_hostname }}-{{ collectives }}-np{{ num_processes }}.{{ datetime }}.log"
-    json: "{{ playname }}-{{ ansible_hostname }}-{{ collectives }}-np{{ num_processes }}.{{ datetime }}.json"
-
-    # RCCL test environment variables; adjust paths as needed
     OMPI_INSTALL_DIR: "/opt/ompi-5.0.8"
     RCCL_TESTS: "/opt/rccl-tests"
     RCCL_HOME_DIR: "/opt/rccl"
@@ -44,8 +39,8 @@
     NCCL_IB_QPS_PER_CONNECTION: "1"
     OOB_IF: "eno0"
 
-    # RCCL benchmark params with defaults
-    collectives: "all_reduce"
+    # RCCL benchmark params
+    collectives: [ "all_reduce", "all_gather", "reduce_scatter", "alltoall", "broadcast", "reduce", "scatter", "gather", "alltoallv", "sendrecv" ]
     start_msg_size: "8"
     end_msg_size: "16G"
     num_iter: 20
@@ -62,7 +57,7 @@
       - "10.24.16.116"
 
     # Derived
-    num_processes: "{{ num_gpus_per_node * (compute_nodes | length) }}"
+    num_nodes: "{{ compute_nodes | length }}"
     host_list: "{{ compute_nodes | map('regex_replace', '$', ':' ~ num_gpus_per_node) | join(',') }}"
 
   pre_tasks:
@@ -89,8 +84,9 @@
 
     - name: Run fabric ping test (pre-check)
       shell: |
-        # Example ping over fabric; replace with actual fabric ping command
-        ping -c 3 {{ compute_nodes[0] }}
+        for node in {{ compute_nodes | join(' ') }}; do
+          ping -c 3 "$node" || exit 1
+        done
       register: fabric_ping
       failed_when: fabric_ping.rc != 0
       changed_when: false
@@ -98,35 +94,33 @@
 
     - name: Verify PFC and DCQCN configuration placeholder (customize check)
       shell: |
-        # Add commands to verify PFC + DCQCN config; dummy check here
         echo "PFC and DCQCN config assumed verified"
       changed_when: false
       tags: prechecks
 
     - name: Ensure IB CPU2CPU and GPU2GPU benchmarks have been run (placeholder)
       shell: |
-        # Placeholder: Could invoke ib_write_bw or check files/logs
         echo "IB tests pre-check OK"
       changed_when: false
       tags: prechecks
 
   tasks:
-    - name: Run RCCL benchmark
+    - name: Run RCCL benchmark for each collective and node count
       shell: |
         set -x
         export PATH={{ OMPI_INSTALL_DIR }}/install/bin:{{ ROCM_PATH }}/bin:$PATH
         export LD_LIBRARY_PATH={{ OMPI_INSTALL_DIR }}/install/lib:{{ ANP_HOME_DIR }}/build:{{ RCCL_HOME_DIR }}/build/release:$LD_LIBRARY_PATH
         export LD_PRELOAD={{ ANP_HOME_DIR }}/build/librccl-net.so:{{ RCCL_HOME_DIR }}/build/release/librccl.so.1.0
 
-        HOST_LIST={{ host_list }}
+        HOST_LIST={{ host_list[0:item.1|int] }}
         NCCL_IB_HCA={{ NCCL_IB_HCA_LIST }}
         NCCL_IB_TC={{ NCCL_IB_TC }}
         NCCL_IB_FIFO_TC={{ NCCL_IB_FIFO_TC }}
         NCCL_IB_QPS_PER_CONNECTION={{ NCCL_IB_QPS_PER_CONNECTION }}
         OOB_IF={{ OOB_IF }}
 
-        NUM_PROCESS={{ num_processes }}
-        COLLECTIVE={{ collectives }}
+        NUM_PROCESS={{ num_gpus_per_node * item.1|int }}
+        COLLECTIVE={{ item.0 }}
         START_MSG_SIZE={{ start_msg_size }}
         END_MSG_SIZE={{ end_msg_size }}
         NUM_ITER={{ num_iter }}
@@ -158,36 +152,37 @@
           -x NCCL_PXN_DISABLE=0 \
           -x LD_PRELOAD=${LD_PRELOAD} \
           {{ RCCL_TESTS }}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 \
-          -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x {{ remote_results_dir }}/{{ json }} \
-          | tee {{ remote_results_dir }}/{{ log }}
+          -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x {{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-${COLLECTIVE}-np${NUM_PROCESS}.{{ datetime }}.json \
+          | tee {{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-${COLLECTIVE}-np${NUM_PROCESS}.{{ datetime }}.log
       args:
         executable: /bin/bash
+      loop: "{{ collectives | product(range(1, (num_nodes+1)) | list }}"
+      loop_control:
+        loop_var: item
       register: rccl_benchmark
       tags: benchmark
 
     - name: Fetch RCCL benchmark logs to controller
       fetch:
-        src: "{{ remote_results_dir }}/{{ log }}"
-        dest: "{{ local_results_dir }}/{{ log }}"
+        src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.log"
         flat: yes
+      loop: "{{ collectives | product(range(1, (num_nodes+1)) | list }}"
+      loop_control:
+        loop_var: item
       tags: fetch
 
     - name: Fetch RCCL benchmark json results to controller
       fetch:
-        src: "{{ remote_results_dir }}/{{ json }}"
-        dest: "{{ local_results_dir }}/{{ json }}"
+        src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.json"
         flat: yes
+      loop: "{{ collectives | product(range(1, (num_nodes+1)) | list }}"
+      loop_control:
+        loop_var: item
       tags: fetch
 
     - name: Debug RCCL benchmark output
       debug:
-        msg: "{{ rccl_benchmark.stdout_lines }}"
-      tags: benchmark
-
-    - name: Local RCCL log files
-      debug:
-        msg: "{{ item }}"
-      loop:
-        - "Local log: {{ local_results_dir }}/{{ log }}"
-        - "Local json: {{ local_results_dir }}/{{ json }}"
+        msg: "{{ rccl_benchmark.results | map(attribute='stdout_lines') | list }}"
       tags: benchmark

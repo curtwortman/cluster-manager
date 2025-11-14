@@ -34,13 +34,6 @@
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       tags: [always]
 
-  vars:
-    playname: "net_info"
-    remote_results_dir: "/data/results/{{ playname }}"
-    local_results_dir: "./results/{{ playname }}"
-    log_file: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
-
-  tasks:
     - name: Ensure remote results directory exists
       file:
         path: "{{ remote_results_dir }}"
@@ -55,6 +48,14 @@
         state: directory
         mode: "0755"
       tags: [always]
+
+  vars:
+    playname: "net_info"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "./results/{{ playname }}"
+    log_file: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  tasks:
 
     # Clear tasks
     - name: Clear port statistics
