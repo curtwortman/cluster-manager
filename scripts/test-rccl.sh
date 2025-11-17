@@ -11,10 +11,13 @@ fi
 
 # --- Test case definitions ---
 declare -A testcase
-testcase[linear]="COLLECTIVE: all_reduce; NODES: 8; COMBINE: false"
-testcase[combo]="COLLECTIVE: all_reduce; NODES: 2; COMBINE: true"
-testcase[collectives]="COLLECTIVE: all_reduce altoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; NODES: 8; COMBINE: false"
-testcase[all]="COLLECTIVE: all_reduce all_gather reduce_scatter; NODES: 8; COMBINE: false"
+testcase[default]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: fixed"
+testcase[fixed]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: fixed"
+testcase[linear]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: linear"
+testcase[more]="NODES: 9; COLLECTIVE: all_reduce all_gather reduce_scatter; PATTERN: linear"
+testcase[collectives]="NODES: 9; COLLECTIVE: all_reduce altoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear"
+testcase[combo]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: combo"
+testcase[all]="NODES: 9; COLLECTIVE: all_reduce altoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear; ITERATIONS: 3"
 
 TESTCASES=("${!testcase[@]}")  # Dynamically generate TESTCASES list
 
@@ -57,6 +60,45 @@ generate_combinations() {
   done
 }
 
+pre_test() {
+	# Environment Details 	
+	set -x
+	# System Information 
+	hostname
+	lscpu
+	printenv
+	uname -a
+	cat /proc/sys/kernel/numa_balancing
+	hipconfig --version
+	amd-smi version
+	rocminfo
+	dkms status
+        sudo lspci -vvv
+	# Networking Information 
+	ip a
+	rdma link
+        ibstatus
+        ibv_devices
+        ibv_devinfo	
+	ibstat
+	# AINIC Information 
+	sudo nicctl show qos
+	sudo nicctl show dcqcn
+	sudo nicctl show port
+	sudo nicctl show version host-software
+	sudo nicctl show version firmware
+	# Clear statistics
+	sudo nicctl clear port statistics
+	sudo nicctl clear pipeline internal state
+	sudo nicctl clear rdma internal queue-pair
+	sudo nicctl show port statistics
+}
+post_test() {
+	sudo nicctl show port statistics
+        sudo lspci -vvv
+	sudo dmesg
+}
+
 # Run tests
 run_tests() {
   local t=$1
@@ -68,48 +110,65 @@ run_tests() {
     params[$key]=$value
   done
 
-  COLLECTIVES=${params[COLLECTIVE]:-"all_reduce"}
   NODES=${params[NODES]:-"2"}
-  COMBINE=${params[COMBINE]:-"false"}
+  COLLECTIVES=${params[COLLECTIVE]:-"all_reduce"}
+  PATTERNS=${params[PATTERN]:-"fixed"}
+  ITERATIONS=${params[ITERATIONS]:-"1"}
 
-  for COLLECTIVE in $COLLECTIVES; do
-    if [[ "$COMBINE" == "true" ]]; then
-      # Generate all combinations of NODES nodes
-      while read -r combo; do
-        echo "INFO: Running $COLLECTIVE with nodes: $combo"
-        ./run-rccl.sh "$COLLECTIVE" "$combo"
-      done < <(generate_combinations compute_nodes[@] "$NODES")
-    else
-      # Linear walk through nodes 1 to NODES
-      for NODE_COUNT in $(seq 1 $NODES); do
-        echo "INFO: Running $COLLECTIVE with $NODE_COUNT nodes"
-        ./run-rccl.sh "$COLLECTIVE" "$NODE_COUNT"
-      done
-    fi
+  for ITERATION in $ITERATIONS; do
+    # Pre-Test Setup 
+    pre_test >> $TEST_LOG
+    for PATTERN in $PATTERNS; do
+	  for COLLECTIVE in $COLLECTIVES; do
+	    if [[ "$PATTERN" == "combo" ]]; then
+	      # Generate all combinations of NODES nodes
+	      while read -r combo; do
+		echo "INFO: Running $COLLECTIVE with nodes: $combo"
+		./run-rccl.sh "$combo" "$COLLECTIVE" 
+	      done < <(generate_combinations compute_nodes[@] "$NODES")
+	    elif [[ "$PATTERN" == "linear" ]]; then
+	      # Linear walk through nodes 1 to NODES
+	      for NODE_COUNT in $(seq 1 $NODES); do
+		echo "INFO: Running $COLLECTIVE with linear walk of $NODE_COUNT nodes"
+		./run-rccl.sh "$NODE_COUNT" "$COLLECTIVE"
+	      done
+	    else
+	      # Fixed number of nodes
+	      echo "INFO: Running $COLLECTIVE with $NODES nodes"
+	      ./run-rccl.sh "$NODES" "$COLLECTIVE"
+	    fi
+	  done
+    done
+    # Collect information
+    post_test >> $TEST_LOG
   done
+
 }
+
 
 # Main execution loop to handle arguments and run tests
 {
-  TESTCASE="linear" # Default test case
-  ALL_COLLECTIVES=false
+  TESTCASE="default" # Default test case
   NODES=2
   COLLECTIVE="all_reduce"
-  COMBINE_NODES=false
+  PATTERN="fixed"
+  ITERATIONS=1
+  ALL=false
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -t|--testcase) TESTCASE="$2"; shift 2 ;;
-      -a|--all) ALL_COLLECTIVES=true; shift ;;
       -n|--nodes) NODES="$2"; shift 2 ;;
       -c|--collective) COLLECTIVE="$2"; shift 2 ;;
-      --combine) COMBINE_NODES=true; shift ;;
-      *) echo "ERROR: Unknown option '$1'. Valid options are -t|--testcase <name>, -a|--all, -n|--nodes <count>, -c|--collective <name>, --combine."; exit 1 ;;
+      -p|--pattern) PATTERN="$2"; shift 2 ;;
+      -i|--iterations) ITERATIONS="$2"; shift 2 ;;
+      -a|--all) ALL="true"; shift 1 ;;
+      *) echo "ERROR: Unknown option '$1'. Valid options are -t|--testcase <name>, -n|--nodes <count>, -c|--collective <name>, -p|--pattern <type>, -i|--iterations <num>, -a|--all"; exit 1 ;;
     esac
   done
-
-  if [[ "$ALL_COLLECTIVES" == true ]]; then
-    echo "INFO: Running all collectives."
+  
+  if [[ "$ALL" == true ]]; then
+    echo "INFO: Running all testcases."
     for t in "${TESTCASES[@]}"; do
       echo "INFO: Testcase '$t'"
       run_tests "$t"
@@ -124,8 +183,9 @@ run_tests() {
     echo "ERROR: Unknown collective '$COLLECTIVE' or '$TESTCASE'. Valid options are ${TESTCASES[*]} or 'all'."
     exit 1
   fi
+  
 
-} |& tee $TEST_LOG
+} |& tee -a $TEST_LOG
 
 echo "INFO: Test Log: $TEST_LOG"
 cp $TEST_LOG $PWD/test.log
