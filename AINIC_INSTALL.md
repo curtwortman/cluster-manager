@@ -223,8 +223,10 @@ cat /proc/sys/kernel/numa_balancing
 ### 2. Disable ACS (Bare Metal)
 
 ```bash
-lspci -vvv | grep -i acsctl
-setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
+lspci -vvv | grep -i acsctl | grep +
+for BDF in `lspci -d "*:*:*" | awk '{print $1}'`; do
+  setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
+done
 ```
 
 Refer to: https://rocm.docs.amd.com/en/docs-6.1.5/how-to/tuning-guides/mi300x/workload.html#disable-acs-for-multi-node-rccl
@@ -252,16 +254,15 @@ Reload udev rules for effect.
 
 ### 4. Configure IP Connectivity
 
-Example for **2 nodes**, 8 AI-NIC ports each.
+Example for **2 nodes**, 8 AI-NIC ports each, Host-A (ai0–ai7 to Host-B)
 
 **_Host-A_**
 
 ```bash
 sysctl net.ipv4.conf.all.rp_filter=2
-ip addr add 20.0.3.0/31 dev ai0
-...
-ip link set ai0 mtu 9000
-...
+for i in {0..7}; do
+  ip link set ai$i mtu 9000
+done
 ip route add 20.0.4.0/24 via 20.0.3.1
 ```
 
@@ -270,9 +271,9 @@ ip route add 20.0.4.0/24 via 20.0.3.1
 ```bash
 sysctl net.ipv4.conf.all.rp_filter=2
 ip addr add 20.0.4.0/31 dev ai0
-...
-ip link set ai0 mtu 9000
-...
+for i in {0..7}; do
+  ip link set ai$i mtu 9000
+done
 ip route add 20.0.3.0/24 via 20.0.4.1
 ```
 
@@ -290,26 +291,43 @@ for i in $(sudo nicctl show port | grep Port | awk '{print $3}'); do
 done
 ```
 
+#### Enable Auto-Neg
+
+```bash
+for i in $(sudo nicctl show port | grep Port | awk '{print $3}'); do
+  sudo nicctl update port --port $i --auto-neg enable
+done
+```
+
 #### Configure QoS
 
 ```bash
-cts_dscp=46; cts_prio=6
-data_dscp=24; data_prio=0
-default_prio=3
-cnp_dscp=46; cnp_prio=6
-
+cts_dscp=48
+cts_prio=6
+data_dscp=26
+data_prio=3
+default_prio=0
+cnp_dscp=48
+cnp_prio=6
 sudo nicctl update qos pfc --priority 0 --no-drop disable
 sudo nicctl update qos dscp-to-purpose --dscp $cts_dscp --purpose xccl-cts
-sudo nicctl update qos dscp-to-purpose --dscp $data_dscp --purpose data
+sudo nicctl update qos dscp-to-purpose $data_dscp --purpose data
+sudo nicctl update qos --classification-type pcp
 sudo nicctl update qos --classification-type dscp
+sudo nicctl update qos dscp-to-priority --dscp 0-63 --priority 0
+sudo nicctl update qos dscp-to-priority --dscp 0-23,25-45,47-63 --priority $default_prio
+sudo nicctl update qos dscp-to-priority --dscp $cts_dscp --priority $cts_prio
 sudo nicctl update qos dscp-to-priority --dscp $data_dscp --priority $data_prio
+sudo nicctl update qos dscp-to-priority --dscp $cnp_dscp --priority $cnp_prio
 sudo nicctl update qos pfc --priority $data_prio --no-drop enable
+sudo nicctl update qos scheduling --priority $data_prio,$default_prio,$cts_prio --dwrr 99,1,0 --rate-limit 0,0,10
 ```
 
-#### Verify PFC
+#### Verify QoS and PFC
 
 ```bash
-nicctl show port -c <cardID> --brief
+nicctl show port --brief
+nicctl show qos
 ```
 
 ---
@@ -350,110 +368,4 @@ done
 
 ```bash
 sudo nicctl show dcqcn -r rdma0 -i 1
-```
-
----
-
-## 🧭 Quick Start CLI Summary
-
-### AI-NIC Installation and Firmware Update
-
-```bash
-# Unpack and install
-tar -xzf host_sw_pkg.tar.gz
-cd host_sw_pkg
-./install.sh
-
-# Update firmware (all cards)
-nicctl update firmware -i ainic_fw_salina.tar
-
-# Reset all cards
-nicctl reset card -all
-```
-
-### ROCm and GPU Verification
-
-```bash
-# Follow official ROCm install procedure
-reboot
-rocm-smi
-```
-
-### Build RCCL and RCCL-Tests
-
-```bash
-# RCCL
-git clone https://github.com/ROCm/rccl.git
-cd rccl && git checkout drop/2025-08
-./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
-
-# RCCL-Tests
-git clone https://github.com/ROCm/rccl-tests
-cd rccl-tests && make MPI=1 MPI_HOME=$OMPI_INSTALL_DIR NCCL_HOME=$RCCL_INSTALL_DIR -j
-```
-
-### Build and Install ANP Plugin
-
-```bash
-export RCCL_HOME=<path_to_rccl>
-export MPI_LIB_PATH=<ompi_install_dir>/build/ompi/.libs/
-export MPI_INCLUDE=<ompi_install_dir>/install/include
-
-git clone https://github.com/rocm/amd-anp.git
-cd amd-anp && git checkout tags/v1.1.0-5
-make RCCL_HOME=$RCCL_HOME MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
-make RCCL_HOME=$RCCL_HOME ROCM_PATH=/path/to/rocm install
-```
-
-### Host Configuration
-
-```bash
-# Disable NUMA balancing
-sysctl kernel.numa_balancing=0
-
-# Disable ACS
-setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
-
-# Create persistent udev net rules
-cat /etc/udev/rules.d/61-persistent-net.rules
-ACTION=="add", SUBSYSTEM=="net", KERNELS=="0000:06:00.0", NAME="ai0"
-...
-```
-
-### Configure Network Connectivity
-
-```bash
-# Example Host-A (ai0–ai7 to Host-B)
-sysctl net.ipv4.conf.all.rp_filter=2
-for i in {0..7}; do ip link set ai$i mtu 9000; done
-ip route add 20.0.4.0/24 via 20.0.3.1
-```
-
-### Configure PFC and QoS
-
-```bash
-for i in $(nicctl show port | grep Port | awk '{print $3}'); do
-  nicctl update port -p $i --pause-type pfc --rx-pause enable --tx-pause enable
-done
-```
-
-### Apply DCQCN Parameters
-
-```bash
-for r in $(ibv_devices | grep rdma | awk '{print $1}'); do
-  nicctl update dcqcn -r $r -i 1 --token-bucket-size 800000 \
-  --ai-rate 160 --alpha-update-interval 1 --alpha-update-g 512 \
-  --initial-alpha-value 64 --rate-increase-byte-count 431068 \
-  --hai-rate 300 --rate-reduce-monitor-period 1 --rate-increase-threshold 1 \
-  --rate-increase-interval 1 --cnp-dscp 46
-done
-```
-
-### Verify
-
-```bash
-rocm-smi
-nicctl show port -c <cardID> --brief
-nicctl show qos -c <cardID>
-nicctl show dcqcn -r rdma0 -i 1
 ```
