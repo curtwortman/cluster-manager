@@ -27,11 +27,11 @@
 
 - name: Install Networking Components and Benchmark Libraries
   hosts: ubuntu_servers
-  become: no
+  become: yes
 
   vars:
     # User Specified Build Parameters
-    common_build: "/home/amd/ainic_sw"
+    common_build: "/opt"
     ucx_version: "1.19.0"
     mpi_version: "5.0.8"
     rccl_tag: "drop/2025-08"

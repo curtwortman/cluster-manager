@@ -30,7 +30,7 @@ DATETIME=$(date +'%Y%m%d-%H%M%S')
 TEST_LOG=$LOG_DIR/rccl-test.${DATETIME}.log
 
 # Compute nodes array
-compute_nodes=(
+COMPUTE_NODES=(
   "10.24.16.109"
   "10.24.16.110"
   "10.24.16.111"
@@ -61,42 +61,44 @@ generate_combinations() {
 }
 
 pre_test() {
-	# Environment Details 	
-	set -x
-	# System Information 
-	hostname
-	lscpu
-	printenv
-	uname -a
-	cat /proc/sys/kernel/numa_balancing
-	hipconfig --version
-	amd-smi version
-	rocminfo
-	dkms status
-        sudo lspci -vvv
-	# Networking Information 
-	ip a
-	rdma link
-        ibstatus
-        ibv_devices
-        ibv_devinfo	
-	ibstat
-	# AINIC Information 
-	sudo nicctl show qos
-	sudo nicctl show dcqcn
-	sudo nicctl show port
-	sudo nicctl show version host-software
-	sudo nicctl show version firmware
-	# Clear statistics
-	sudo nicctl clear port statistics
-	sudo nicctl clear pipeline internal state
-	sudo nicctl clear rdma internal queue-pair
-	sudo nicctl show port statistics
+  # Environment Details
+  set -x
+  # System Information
+  hostname
+  lscpu
+  printenv
+  uname -a
+  cat /proc/sys/kernel/numa_balancing
+  sudo lspci -vvv | grep -i acsctl | grep +
+  cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort -u
+  hipconfig --version
+  amd-smi version
+  rocminfo
+  dkms status
+  sudo lspci -vvv
+  # Networking Information
+  ip a
+  rdma link
+  ibstatus
+  ibv_devices
+  ibv_devinfo
+  ibstat
+  # AINIC Information
+  sudo nicctl show qos
+  sudo nicctl show dcqcn
+  sudo nicctl show port
+  sudo nicctl show version host-software
+  sudo nicctl show version firmware
+  # Clear statistics
+  sudo nicctl clear port statistics
+  sudo nicctl clear pipeline internal state
+  sudo nicctl clear rdma internal queue-pair
+  sudo nicctl show port statistics
 }
 post_test() {
-	sudo nicctl show port statistics
-        sudo lspci -vvv
-	sudo dmesg
+  sudo nicctl show port statistics
+  sudo lspci -vvv
+  sudo dmesg
 }
 
 # Run tests
@@ -116,35 +118,40 @@ run_tests() {
   ITERATIONS=${params[ITERATIONS]:-"1"}
 
   for ITERATION in $ITERATIONS; do
-    # Pre-Test Setup 
+    # Pre-Test Setup
     pre_test >> $TEST_LOG
     for PATTERN in $PATTERNS; do
-	  for COLLECTIVE in $COLLECTIVES; do
-	    if [[ "$PATTERN" == "combo" ]]; then
-	      # Generate all combinations of NODES nodes
-	      while read -r combo; do
-		echo "INFO: Running $COLLECTIVE with nodes: $combo"
-		./run-rccl.sh "$combo" "$COLLECTIVE" 
-	      done < <(generate_combinations compute_nodes[@] "$NODES")
-	    elif [[ "$PATTERN" == "linear" ]]; then
-	      # Linear walk through nodes 1 to NODES
-	      for NODE_COUNT in $(seq 1 $NODES); do
-		echo "INFO: Running $COLLECTIVE with linear walk of $NODE_COUNT nodes"
-		./run-rccl.sh "$NODE_COUNT" "$COLLECTIVE"
-	      done
-	    else
-	      # Fixed number of nodes
-	      echo "INFO: Running $COLLECTIVE with $NODES nodes"
-	      ./run-rccl.sh "$NODES" "$COLLECTIVE"
-	    fi
-	  done
+    for COLLECTIVE in $COLLECTIVES; do
+      if [[ "$PATTERN" == "combo" ]]; then
+        # Generate all combinations of NODES nodes
+        while read -r combo; do
+          echo "INFO: Running $COLLECTIVE with nodes: $combo"
+          ./run-rccl.sh -n "$combo" -c "$COLLECTIVE"
+        done < <(generate_combinations COMPUTE_NODES[@] "$NODES")
+      elif [[ "$PATTERN" == "linear" ]]; then
+        # Linear progression through nodes 1 to NODES
+        for NODE_COUNT in $(seq 1 $NODES); do
+          echo "INFO: Running $COLLECTIVE with linear progresssion of $NODE_COUNT nodes"
+          ./run-rccl.sh -n "$NODE_COUNT" -c "$COLLECTIVE"
+        done
+      elif [[ "$PATTERN" == "walk" ]]; then
+        # Walk through N  NODES
+        for NODE_COUNT in $(seq 1 $NODES); do
+          START=1
+          echo "INFO: Running $COLLECTIVE with walk of $NODES nodes"
+          ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE" -s "$START"
+        done
+      else
+        # Fixed number of nodes
+        echo "INFO: Running $COLLECTIVE with $NODES nodes"
+        ./run-rccl.sh -n "$NODES" -c"$COLLECTIVE"
+      fi
+    done
     done
     # Collect information
     post_test >> $TEST_LOG
   done
-
 }
-
 
 # Main execution loop to handle arguments and run tests
 {
@@ -166,7 +173,7 @@ run_tests() {
       *) echo "ERROR: Unknown option '$1'. Valid options are -t|--testcase <name>, -n|--nodes <count>, -c|--collective <name>, -p|--pattern <type>, -i|--iterations <num>, -a|--all"; exit 1 ;;
     esac
   done
-  
+
   if [[ "$ALL" == true ]]; then
     echo "INFO: Running all testcases."
     for t in "${TESTCASES[@]}"; do
@@ -183,10 +190,7 @@ run_tests() {
     echo "ERROR: Unknown collective '$COLLECTIVE' or '$TESTCASE'. Valid options are ${TESTCASES[*]} or 'all'."
     exit 1
   fi
-  
-
 } |& tee -a $TEST_LOG
 
 echo "INFO: Test Log: $TEST_LOG"
 cp $TEST_LOG $PWD/test.log
-

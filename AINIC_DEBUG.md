@@ -66,6 +66,37 @@ Disable ACS and IOMMU either in BIOS or by adding `amd_iommu=off` to kernel boot
 
 ---
 
+## CPU Performance Mode
+
+**Check**
+```bash
+cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort -u
+```
+
+**Issue**
+
+If the CPU governor is not set to "performance," bandwidth for workloads like allreduce with 256MB message size can degrade by about 30%. This occurs because lower-performance governors allow CPU frequency scaling that reduces peak compute and memory throughput, negatively impacting RDMA efficiency.
+
+**Error**
+
+Reduced bandwidth or degraded performance in communication-intensive workloads such as allreduce.
+
+**Fix**
+
+Set all CPUs to performance governor:
+
+```bash
+sudo cpupower frequency-set -r -g performance
+# or
+echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+# or
+echo 'governor="performance"' | sudo tee /etc/sysconfig/cpupower && sudo systemctl enable --now cpupower.service
+# or
+# Modify GRUB to include cpufreq.default_governor=performance
+```
+
+---
+
 ### NIC Firmware and Host Software
 
 **Check**

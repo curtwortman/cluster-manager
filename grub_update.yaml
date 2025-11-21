@@ -46,10 +46,10 @@
     # ==============================================================================
 
     # Base/default kernel options - always applied
-    grub_cmdline_linux_default: "pci=realloc=off iommu=pt numa_balancing=disable"
+    grub_cmdline_linux_default: "pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable cpufreq.default_governor=performance"
 
     # Optional device/PCI-related extras (enabled via grub_enable_optional)
-    grub_cmdline_linux_default_optional: "pci=bfsort amd_iommu=on"
+    grub_cmdline_linux_default_optional: "amd_iommu=on pci=bfsort cpufreq.default_governor=performance"
     # PCI bfsort is questionable based upon research
 
     # Recommended CPU power and C-state management parameters (enabled via grub_enable_recommended)
