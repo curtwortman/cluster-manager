@@ -18,8 +18,9 @@ NUM_WARMUP=${NUM_WARMUP:-5}
 NCCL_IB_TC=104
 NCCL_IB_FIFO_TC=192
 NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
-NCCL_IB_HCA_LIST="ionic_0:8,ionic_1:8,ionic_2:8,ionic_3:8,ionic_4:8,ionic_5:8,ionic_5:8,ionic_7:8,ionic_8:8"
-OOB_IF="eno0"
+GID=1
+NCCL_IB_HCA_LIST="ionic_0:$GID,ionic_1:$GID,ionic_2:$GID,ionic_3:$GID,ionic_4:$GID,ionic_5:$GID,ionic_5:$GID,ionic_7:$GID,ionic_8:$GID"
+OOB_IF="enp81s0f1np1"
 
 # Compute nodes array
 COMPUTE_NODES=(
@@ -43,9 +44,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "ERROR: Unknown option '$1'. Valid options are -n|--nodes <count>, -c|--collective <name>, -s|--start <num>"; exit 1 ;;
   esac
 done
-COLLECTIVE=${1:-"all_reduce"}
-NODES=${2:-8}
-START_NODE=${3:-0}
+# Defaults
+COLLECTIVE=${COLLECTIVE:-"all_reduce"}
+NODES=${NODES:-8}
+START_NODE=${START_NODE:-0}
 
 # Build host string with GPU count
 build_host_string_with_gpus() {
@@ -131,4 +133,7 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
  ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 \
  -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x ${JSON_LOG} \
  |& tee -a ${LOG}
+
+echo "INFO: Run Log: $LOG"
+cp ${LOG} run.log
 

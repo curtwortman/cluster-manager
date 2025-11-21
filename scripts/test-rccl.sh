@@ -144,7 +144,7 @@ run_tests() {
       else
         # Fixed number of nodes
         echo "INFO: Running $COLLECTIVE with $NODES nodes"
-        ./run-rccl.sh -n "$NODES" -c"$COLLECTIVE"
+        ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE"
       fi
     done
     done
