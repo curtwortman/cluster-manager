@@ -96,7 +96,7 @@ NUM_PROCESS=$(( num_nodes * 8 ))
 
 # Results and Logging Setup
 RESULTS_DIR=${RESULTS_DIR:-"$PWD/results"}
-LOG_DIR=${LOG_DIR:-"$RESULTS_DIR/$PROJECT"}
+LOG_DIR=${LOG_DIR:-"$RESULTS_DIR/rcclperf"}
 mkdir -p "$LOG_DIR"
 
 DATETIME=$(date +'%Y%m%d-%H%M%S')
@@ -134,6 +134,7 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
  -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x ${JSON_LOG} \
  |& tee -a ${LOG}
 
+set +x
 echo "INFO: Run Log: $LOG"
 cp ${LOG} run.log
 
