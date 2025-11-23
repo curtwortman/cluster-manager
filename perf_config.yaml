@@ -1,0 +1,160 @@
+---
+# Playbook: GPU and NIC Performance Configuration Settings
+#
+# Description:
+#   Performance tuning playbook for NIC, GPU, and system resources on Ubuntu 22.04 with Linux 6.8.0 kernel
+#
+#   This playbook applies runtime and persistent optimizations including:
+#   - Disabling NUMA balancing
+#   - Setting CPU frequency governor to performance and enabling turbo boost
+#   - Disabling NMI watchdog
+#   - Disabling PCIe ASPM (best effort)
+#   - Managing transparent hugepages and allocating 2MB hugepages (e.g., 8GB total)
+#   - Adjusting ulimits for nofile and memlock
+#   - Compaction of memory and dropping caches
+#   - Setting IRQ affinity for interrupt load balancing
+#   - Persistent changes include pam_limits ulimit config and hugetlbfs mounting
+#
+# Usage:
+#   Apply runtime tuning (immediate effect, no reboot required):
+#     ansible-playbook perf_config.yaml --tags runtime
+#
+#   Apply persistent tuning (requires logout/reboot to take effect):
+#     ansible-playbook perf_config.yaml --tags persistent
+#
+#   Apply all tuning tasks:
+#     ansible-playbook perf_config.yaml
+#
+# Tags:
+#   - runtime     : Tasks applied immediately at runtime
+#   - persistent  : Tasks that modify system config files for persistence
+
+- name: Performance tuning for NIC/GPU and system
+  hosts: ubuntu_servers
+  become: no
+  vars:
+    nr_hugepages: 4096
+    irq_affinity_cpus: "{{ range(1, ansible_processor_vcpus) | join(',') }}"
+
+  tasks:
+    - name: Disable NUMA balancing
+      shell: echo 0 | sudo tee /proc/sys/kernel/numa_balancing
+      tags:
+        - runtime
+
+    - name: Set CPU frequency governor to performance for all CPUs (runtime)
+      shell: |
+        for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+          echo performance | sudo tee $cpu/cpufreq/scaling_governor > /dev/null
+        done
+      tags:
+        - runtime
+
+    - name: Set CPU frequency governor performance for all policies (runtime)
+      shell: |
+        echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+      tags:
+        - runtime
+
+    - name: Enable CPU turbo boost (runtime)
+      shell: echo 1 | sudo tee /sys/devices/system/cpu/cpufreq/boost > /dev/null || true
+      tags:
+        - runtime
+
+    - name: Disable NMI watchdog (runtime)
+      shell: echo 0 | sudo tee /proc/sys/kernel/nmi_watchdog
+      tags:
+        - runtime
+
+    - name: Disable PCIe ASPM (best effort) (runtime)
+      shell: |
+        for domain in /sys/bus/pci/devices/*; do
+          sudo setpci -s "$(basename $domain)" CAP_EXP+10.l=0x0 > /dev/null || true
+        done
+      tags:
+        - runtime
+
+    - name: Set IRQ affinity CPUs except CPU0 (runtime)
+      shell: |
+        CPUS="{{ irq_affinity_cpus }}"
+        for irq in $(ls /proc/irq); do
+          echo "$CPUS" | sudo tee /proc/irq/$irq/smp_affinity_list > /dev/null || true
+        done
+      tags:
+        - runtime
+
+    - name: Set ulimits to unlimited nofile and 1GB memlock
+      shell: |
+        SOFT_NOFILE=unlimited
+        HARD_NOFILE=unlimited
+        SOFT_MEMLOCK=1048576  # 1GB
+        HARD_MEMLOCK=1048576  # 1GB
+        ulimit -Sn $SOFT_NOFILE
+        #ulimit -Hn $HARD_NOFILE
+        ulimit -Sl $SOFT_MEMLOCK
+        ulimit -Hl $HARD_MEMLOCK
+      tags:
+        - runtime
+
+    - name: Create persistent ulimits config for RCCL alltoall tests
+      copy:
+        dest: /etc/security/limits.d/99-rdmalimits.conf
+        content: |
+          *               soft    memlock          unlimited
+          *               hard    memlock          unlimited
+          *               soft    nofile           1048576
+          *               hard    nofile           1048576
+          root            soft    memlock          unlimited
+          root            hard    memlock          unlimited
+          root            soft    nofile           1048576
+          root            hard    nofile           1048576
+        mode: '0644'
+      become: yes
+      tags:
+        - persistent
+
+    - name: Transparent Hugepages disable then enable sequence (runtime)
+      shell: |
+        echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled; sleep 1
+        echo never | sudo tee /sys/kernel/mm/transparent_hugepage/defrag; sleep 1
+        echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled; sleep 1
+        echo always | sudo tee /sys/kernel/mm/transparent_hugepage/defrag; sleep 1
+      tags:
+        - runtime
+
+    - name: Show current hugepage size
+      shell: grep Hugepagesize /proc/meminfo
+      register: hugepage_size
+      changed_when: false
+      tags:
+        - runtime
+
+    - name: Allocate 2MB hugepages
+      shell: echo "{{ nr_hugepages }}" | sudo tee /proc/sys/vm/nr_hugepages
+      tags:
+        - runtime
+
+    - name: Confirm hugepage allocation
+      shell: grep HugePages /proc/meminfo
+      register: hugepages_info
+      changed_when: false
+      tags:
+        - runtime
+
+    - name: Mount hugetlbfs for application use (persistent)
+      mount:
+        path: /mnt/huge
+        src: nodev
+        fstype: hugetlbfs
+        opts: defaults
+        state: mounted
+      become: yes
+      tags:
+        - persistent
+
+    - name: Compact memory and drop caches (runtime)
+      shell: |
+        echo 1 | sudo tee /proc/sys/vm/compact_memory; sleep 1
+        echo 3 | sudo tee /proc/sys/vm/drop_caches; sleep 1
+      tags:
+        - runtime
