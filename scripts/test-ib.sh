@@ -1,4 +1,22 @@
 #!/bin/bash
+#
+# Description:
+#   Orchestrates multiple InfiniBand tests based on predefined test cases.
+#   Supports running default, all, or specific test cases with configurable nodes and devices.
+#
+# Usage:
+#   ./test-ib.sh [options]
+#
+# Options:
+#   -t, --testcase <name>   Test case to run (default: default)
+#   -n, --nodes <count>     Number of nodes to use (default: based on testcase)
+#   -d, --devices <count>   Number of devices to use (default: based on testcase)
+#   -a, --all               Run all test cases
+#   -h, --help              Show this help message
+#
+# Example:
+#   ./test-ib.sh --testcase all
+#
 
 PROJECT="ibperf"
 
@@ -74,18 +92,17 @@ run_tests() {
     for dev in "${DEVICE_LIST[@]}"; do
       for QP in "${QPS[@]}"; do
         echo "INFO: Running IB test on server $server_ip, client $client_ip, device $dev, qp $QP"
-        ./run-ib.sh "$dev" "$server_ip" "$client_ip" "$QP"
+        ./run-ib.sh --device "$dev" --server "$server_ip" --client "$client_ip" --qp "$QP"
         echo "=================================================================="
       done
     done
   done
 }
 
-{
+main () {
   # Array length printout (at script start)
   echo "INFO: Available compute nodes: ${#COMPUTE_NODES[@]} (${COMPUTE_NODES[*]} )"
   echo "INFO: Available IB devices: ${#DEVICES[@]} (${DEVICES[*]})"
-  echo
 
   TESTCASE="default"
   while [[ $# -gt 0 ]]; do
@@ -94,7 +111,14 @@ run_tests() {
       -n|--nodes) NODES="$2"; shift 2 ;;
       -d|--devices) NUM_DEVICES="$2"; shift 2 ;;
       -a|--all) TESTCASE="all"; shift ;;
-      *) echo "ERROR: Unknown option '$1'."; exit 1 ;;
+      -h|--help)
+        grep "^# " "$0" | cut -c 3-
+        exit 0
+        ;;
+      *)
+        echo "ERROR: Unknown option '$1'. Use --help for usage."
+        exit 1
+        ;;
     esac
   done
 
@@ -104,8 +128,10 @@ run_tests() {
     echo "ERROR: Unknown test case '$TESTCASE'. Valid options: ${TESTCASES[*]}"
     exit 1
   fi
-} |& tee "$TEST_LOG"
+}
 
-echo "INFO: Test log saved to $TEST_LOG"
+main |& tee "$TEST_LOG"
+
+echo "INFO: Test log: $TEST_LOG"
 cp "$TEST_LOG" "$PWD/test-ib.log"
 

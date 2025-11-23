@@ -1,10 +1,31 @@
 #!/bin/bash
-# RCCL diagnostics collector with proper summary header and WARN detection
-# Usage: ./rccl_diag.sh
-# Ensure RCCL_PATH is set or defaults to /opt/rocm/lib
+#
+# Description:
+#   RCCL diagnostics collector that validates system configuration for RDMA and GPU workloads.
+#   Generates a comprehensive report with summary table and detailed diagnostic output.
+#
+# Usage:
+#   ./rccl_diag.sh [options]
+#
+# Options:
+#   -h, --help    Show this help message
+#
+# Example:
+#   ./rccl_diag.sh
+#   sudo ./rccl_diag.sh  # Run with root for additional PCI checks
+#
 
 set -euo pipefail
 
+# Parse command line arguments
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) grep "^# " "$0" | cut -c 3-; exit 0 ;;
+    *) echo "ERROR: Unknown option '$1'. Use --help for usage."; exit 1 ;;
+  esac
+done
+
+PROJECT="rccl_diag"
 DATETIME=$(date +"%Y%m%d_%H%M%S")
 HOST=$(hostname)
 LOG="config.${HOST}.${DATETIME}.txt"
@@ -101,6 +122,8 @@ fi
   run_collect "File Descriptor Information" "(ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited) && echo 'Limits set correctly' || echo 'Limits not set'"
   run_collect "SMT Disabled" "[ -f /sys/devices/system/cpu/smt/control ] && SMT=\$(cat /sys/devices/system/cpu/smt/control) && [[ \"\$SMT\" == \"0\" || \"\$SMT\" == \"off\" ]] && echo 'SMT Disabled' || echo \"SMT Enabled or unable to detect\" || echo 'SMT sysfs control file missing'"
   run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect\" || echo 'cpufreq scaling_governor file missing'"
+  run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && THP=\$(cat /sys/kernel/mm/transparent_hugepage/enabled) && [[ \"\$THP\" =~ \"never\" ]] && echo 'Disabled (recommended)' || echo \"Enabled: \$THP (may impact RDMA)\" || echo 'Unable to detect'"
+  run_collect "IRQ Affinity (RDMA)" "rdma_devs=\$(ls /sys/class/infiniband 2>/dev/null | head -n1); if [ -n \"\$rdma_devs\" ]; then irq_files=\$(find /proc/irq -name \"*\$rdma_devs*\" 2>/dev/null | head -n3); if [ -n \"\$irq_files\" ]; then echo 'IRQ affinity configured (details in section)'; else echo 'Unable to locate IRQ files'; fi; else echo 'No RDMA devices found'; fi"
 }
 
 generate_report() {
@@ -118,7 +141,7 @@ generate_report() {
   cat "$DETAILFILE" >> "$LOG"
 }
 
-main() {
+main () {
   echo "$BORDER"
   printf "%-30s| %-13s | %s\n" "Component" "Status" "Value"
   echo "$BORDER"

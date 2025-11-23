@@ -5,6 +5,10 @@
 #   Automates setup and execution of Primus benchmark workloads on AMD Instinct MI355X GPUs.
 #   Includes Docker image pull, repository clone, environment setup, multi-node variable alignment,
 #   benchmark execution of tests with user-specified FP8 mode defaulting to True, and log retrieval.
+#   Prerequisites:
+#     - ROCm 7.0.0+ and Docker with ROCm support installed on nodes
+#     - Network environment variables set as needed
+#     - Repository URL: https://github.com/AMD-AGI/Primus
 #
 # Usage:
 #   ansible-playbook -i <inventory> benchmark_primus.yaml [--tags clone|setup|run|fetch]
@@ -15,11 +19,6 @@
 #   - setup  : Pull docker image and prepare environment
 #   - run    : Execute benchmark scripts for all applicable tests
 #   - fetch  : Retrieve logs to local controller
-#
-# Prerequisites:
-#   - ROCm 7.0.0+ and Docker with ROCm support installed on nodes
-#   - Network environment variables set as needed
-#   - Repository URL: https://github.com/AMD-AGI/Primus
 
 - name: Run Primus Benchmark Suite
   hosts: ubuntu_servers

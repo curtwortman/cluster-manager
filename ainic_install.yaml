@@ -2,12 +2,13 @@
 # Playbook: Shell Adhoc Playbook
 #
 # Description:
-#   Run simple adhoc shell commands
+#   Run simple adhoc shell commands.
 #
 # Usage:
-#   ansible-playbook shell.yaml --limit server1,server2
+#   ansible-playbook ainic_install.yaml --limit server1,server2
 #
 # Tags:
+#   None
 
 - name: Shell Adhoc Execution
   hosts: ubuntu_servers

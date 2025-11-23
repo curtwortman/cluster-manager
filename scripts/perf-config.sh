@@ -55,12 +55,13 @@ sudo mount -t hugetlbfs nodev /mnt/huge
 echo "2MB hugepages allocated for AMD EPYC Turin."
 
 # Recommended File Descriptor limits
-SOFT_NOFILE=unlimited
-HARD_NOFILE=unlimited
+# Recommended File Descriptor limits
+SOFT_NOFILE=1048576
+HARD_NOFILE=1048576
 
 # Recommended memlock limits (in KB). Unlimited is -1
-SOFT_MEMLOCK=1048576  # 1GB
-HARD_MEMLOCK=1048576  # 1GB
+SOFT_MEMLOCK=unlimited
+HARD_MEMLOCK=unlimited
 
 echo "Setting ulimits for NIC/GPU performance tuning..."
 
@@ -82,9 +83,14 @@ echo 3 | sudo tee /proc/sys/vm/drop_caches; sleep 1
 
 # IRQ affinity tuning (all CPUs except cpu0)
 CPUS=$(seq 1 $(($(nproc) - 1)) | tr '\n' ',' | sed 's/,$//')
-echo "Setting IRQ affinity CPUs: $CPUS"
-for irq in $(ls /proc/irq); do
-  echo "$CPUS" | sudo tee /proc/irq/$irq/smp_affinity_list > /dev/null 2>&1 || true
+echo "Setting IRQ affinity..."
+for irq in /proc/irq/*; do
+    irq_num=$(basename "$irq")
+    if [[ "$irq_num" =~ ^[0-9]+$ ]]; then
+        if [ -w "$irq/smp_affinity_list" ]; then
+            echo "$CPUS" > "$irq/smp_affinity_list" || true
+        fi
+    fi
 done
 
 echo "Performance tuning applied (runtime, no reboot). Some settings still require reboot/grub."

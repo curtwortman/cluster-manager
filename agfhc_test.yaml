@@ -1,5 +1,6 @@
 ---
-# Playbook: install-run-agfhc.yaml
+# Playbook: Install and Run AGFHC
+#
 # Description:
 #   Automates installation and execution of AMD AGFHC (GPU Functional Health Check).
 #   Workflow:
@@ -7,6 +8,10 @@
 #     2. Optionally runs one or more recipes/tests provided in a variable loop
 #     3. Collects logs created under /root/agfhc/logs (by AGFHC itself)
 #     4. Fetches logs to the controller ./results directory
+#
+#   Notes:
+#     - AGFHC tarball must be present in /data/agfhc on remote host
+#     - Installation path is fixed to /opt/amd/agfhc
 #
 # Usage:
 #   ansible-playbook -i <inventory_file> agfhc_test.yaml
@@ -16,10 +21,6 @@
 #   - run     : Run AGFHC with one or more recipes/tests
 #   - stress  : Run AGFHC with one or more recipes/tests
 #   - fetch   : Fetch AGFHC logs back to controller
-#
-# Notes:
-#   - AGFHC tarball must be present in /data/agfhc on remote host
-#   - Installation path is fixed to /opt/amd/agfhc
 
 - name: Install and Run AGFHC
   hosts: ubuntu_servers

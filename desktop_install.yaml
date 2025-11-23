@@ -4,32 +4,31 @@
 # Description:
 #   Installs and configures Ubuntu desktop environment with optional GNOME and XFCE4,
 #   XRDP remote desktop, Google Chrome browser, and session files.
+#   Variables:
+#     desktop_enabled (bool): Enable desktop environment installation (default: true)
+#     install_gnome (bool): Install GNOME desktop environment (default: true)
+#     install_xfce (bool): Install XFCE4 desktop environment (default: false)
+#     desktop_utilities (list): Additional utilities to install
+#     xrdp_config (dict): XRDP configuration (port, allowed users)
+#     install_chrome (bool): Enable Google Chrome install (default: true)
 #
-# Variables:
-#   desktop_enabled (bool): Enable desktop environment installation (default: true)
-#   install_gnome (bool): Install GNOME desktop environment (default: true)
-#   install_xfce (bool): Install XFCE4 desktop environment (default: false)
-#   desktop_utilities (list): Additional utilities to install
-#   xrdp_config (dict): XRDP configuration (port, allowed users)
-#   install_chrome (bool): Enable Google Chrome install (default: true)
-#
-# Usage examples:
+# Usage:
 #   - Full setup with GNOME and XFCE4:
-#       ansible-playbook ubuntu_desktop.yaml --tags all
+#       ansible-playbook desktop_install.yaml --tags all
 #   - Configure XRDP remote desktop:
-#       ansible-playbook ubuntu_desktop.yaml --tags xrdp
+#       ansible-playbook desktop_install.yaml --tags xrdp
 #   - Install GNOME only:
-#       ansible-playbook ubuntu_desktop.yaml --tags gnome
+#       ansible-playbook desktop_install.yaml --tags gnome
 #   - Install XFCE4 only:
-#       ansible-playbook ubuntu_desktop.yaml --tags xfce
+#       ansible-playbook desktop_install.yaml --tags xfce
 #   - Install utilities only:
-#       ansible-playbook ubuntu_desktop.yaml --tags desktop_utilities
+#       ansible-playbook desktop_install.yaml --tags desktop_utilities
 #   - Install Google Chrome:
-#       ansible-playbook ubuntu_desktop.yaml --tags chrome
+#       ansible-playbook desktop_install.yaml --tags chrome
 #   - Setup desktop session files:
-#       ansible-playbook ubuntu_desktop.yaml --tags desktop_config
+#       ansible-playbook desktop_install.yaml --tags desktop_config
 #   - Show summary:
-#       ansible-playbook ubuntu_desktop.yaml --tags summary
+#       ansible-playbook desktop_install.yaml --tags summary
 #
 # Tags:
 #   - all: Run full setup (default)

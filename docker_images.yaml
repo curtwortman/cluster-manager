@@ -1,29 +1,33 @@
+---
 # Playbook: Docker images list with optional pull and remove
 #
 # Description:
-# This playbook optionally pulls a specified Docker image, optionally removes a specified Docker image,
-# then lists local Docker images and collects the logs back to the local controller with date-stamped filenames.
+#   This playbook optionally pulls a specified Docker image, optionally removes a specified Docker image,
+#   then lists local Docker images and collects the logs back to the local controller with date-stamped filenames.
+#   Variables:
+#     local_results_dir: Local directory for logs.
+#     remote_results_dir: Remote directory for logs.
+#     datetime: Timestamp string for naming logs.
+#     image: Optional string specifying Docker image to pull.
+#     remove_image: Optional string specifying Docker image to remove.
+#   Requirements:
+#     - Docker installed on remote hosts
+#     - SSH access with privileges
+#     - community.docker collection installed for docker_image module
 #
 # Usage:
-# Run the playbook with optional extra vars:
-#   image=<docker_image>          # to pull that image before listing
-#   remove_image=<docker_image>   # to remove that image before listing
-# Use tags for selective execution:
-#   --tags pull      : Run docker image pull on remote hosts.
-#   --tags remove    : Remove a specified docker image if given.
-#   --tags images    : List docker images and fetch logs.
+#   Run the playbook with optional extra vars:
+#     image=<docker_image>          # to pull that image before listing
+#     remove_image=<docker_image>   # to remove that image before listing
+#   Use tags for selective execution:
+#     --tags pull      : Run docker image pull on remote hosts.
+#     --tags remove    : Remove a specified docker image if given.
+#     --tags images    : List docker images and fetch logs.
 #
-# Variables:
-#   local_results_dir: Local directory for logs.
-#   remote_results_dir: Remote directory for logs.
-#   datetime: Timestamp string for naming logs.
-#   image: Optional string specifying Docker image to pull.
-#   remove_image: Optional string specifying Docker image to remove.
-#
-# Requirements:
-#   - Docker installed on remote hosts
-#   - SSH access with privileges
-#   - community.docker collection installed for docker_image module
+# Tags:
+#   - pull      : Run docker image pull on remote hosts.
+#   - remove    : Remove a specified docker image if given.
+#   - images    : List docker images and fetch logs.
 
 - name: Docker images list with optional pull and remove
   hosts: ubuntu_servers

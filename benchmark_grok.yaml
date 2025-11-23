@@ -3,9 +3,13 @@
 #
 # Description:
 #   Automates setup and execution of the Grok-1 Benchmark Suite, including log retrieval.
+#   Notes:
+#     - Ensure ROCm, Docker, and Python dependencies are installed on remote hosts.
+#     - Repository URL: https://github.com/cwortman-amd/grok-benchmark
+#     - Results will be stored in ./results on the controller.
 #
 # Usage:
-#   ansible-playbook -i <inventory_file> grok-benchmark.yaml [--tags clone|setup|test|analyze|fetch]
+#   ansible-playbook -i <inventory_file> benchmark_grok.yaml [--tags clone|setup|test|analyze|fetch]
 #
 # Tags:
 #   - clone   : Clone or update the GitHub repository
@@ -15,11 +19,6 @@
 #   - test    : Run the test.sh regression suite
 #   - analyze : Post-process logs and generate summary csv
 #   - fetch   : Copy benchmark logs from remote node(s) to controller
-#
-# Notes:
-#   - Ensure ROCm, Docker, and Python dependencies are installed on remote hosts.
-#   - Repository URL: https://github.com/cwortman-amd/grok-benchmark
-#   - Results will be stored in ./results on the controller.
 
 - name: Run Grok-1 Benchmark Suite
   hosts: ubuntu_servers

@@ -165,7 +165,7 @@ run_tests() {
 }
 
 # Main execution loop to handle arguments and run tests
-{
+main() {
   TESTCASE="default" # Default test case
   NODES=2
   COLLECTIVE="all_reduce"
@@ -201,7 +201,9 @@ run_tests() {
     echo "ERROR: Unknown collective '$COLLECTIVE' or '$TESTCASE'. Valid options are ${TESTCASES[*]} or 'all'."
     exit 1
   fi
-} |& tee -a $TEST_LOG
+}
+
+main |& tee -a $TEST_LOG
 
 echo "INFO: Test Log: $TEST_LOG"
 cp $TEST_LOG $PWD/test.log

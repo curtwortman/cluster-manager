@@ -4,22 +4,28 @@
 
 This document provides guidance for diagnosing AMD Pollara (AINIC) RDMA network performance issues. It includes a high-level summary table for fast field triage followed by detailed sections that explain each check, issue, and fix in depth.
 
----
-
 ## Troubleshooting Summary Table
 
-| Check Item                | Symptom                                           | Likely Cause                                                   | Diagnostic Command                                 | Typical Fix                                                    |
-| :------------------------ | :------------------------------------------------ | :------------------------------------------------------------- | :------------------------------------------------- | :------------------------------------------------------------- |
-| NUMA/PCIe Topology        | Unstable throughput, high latency                 | NUMA balancing misplacing memory; NIC and GPU not co-located   | `cat /proc/sys/kernel/numa_balancing`              | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node |
-| ACS/IOMMU                 | Intermittent RDMA performance or failures         | PCIe traffic redirected through CPU due to ACS/IOMMU isolation | `lspci -vvv \| grep acsctl`, `dmesg \| grep IOMMU` | Disable IOMMU and ACS via BIOS or kernel boot args             |
-| Firmware \& Host Software | Low link rate or missing NIC telemetry            | Firmware mismatch or outdated NIC host package                 | `sudo nicctl show version host-software`           | Upgrade to validated firmware/host software pair               |
-| NIC Health \& Counters    | Dropped packets, unstable link                    | Link congestion or buffer overflows                            | `nicctl show port statistics \| grep PAUSE`        | Clear counters, inspect switch buffer settings                 |
-| ECN/CNP                   | Throughput drops under moderate load              | ECN congestion triggers too frequently                         | `nicctl show rdma queue-pair --state active`       | Tune ECN and switch queue thresholds                           |
-| Resource Conflicts        | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources         | `rdma res show qp; ps -as \| grep perf`            | Kill tasks and clear NIC internal state                        |
-| MPI/RCCL Integration      | Job fails or hangs on launch                      | Mismatched MPI library or UCX versions                         | `ldd $(which mpirun)`                              | Use consistent MPI, rebuild OpenMPI cleanly                    |
-| Multi-node Slurm/MPI      | Slot allocation or host mismatch                  | Missing hosts or slot mismatch in MPI config                   | `mpirun --hostfile host.list`                      | Define explicit hostfile with correct slots                    |
-| Performance Validation    | Low all_reduce bandwidth                          | GPU processes not NUMA-bound or MPI unoptimized                | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50`      | Bind to NUMA, rebuild rccl-tests with MPI                      |
-| RCCL Library Path         | “rq is empty” or hang before benchmark run        | Missing or mislinked RCCL shared libraries                     | `ldconfig -p \| grep librccl`                      | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh`           |
+| Check Item                | Symptom                                           | Likely Cause                                                   | Diagnostic Command                                 | Typical Fix                                                            |
+| :------------------------ | :------------------------------------------------ | :------------------------------------------------------------- | :------------------------------------------------- | :--------------------------------------------------------------------- |
+| NUMA/PCIe Topology        | Unstable throughput, high latency                 | NUMA balancing misplacing memory; NIC and GPU not co-located   | `cat /proc/sys/kernel/numa_balancing`              | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node         |
+| ACS/IOMMU                 | Intermittent RDMA performance or failures         | PCIe traffic redirected through CPU due to ACS/IOMMU isolation | `lspci -vvv \| grep acsctl`, `dmesg \| grep IOMMU` | Disable IOMMU and ACS via BIOS or kernel boot args                     |
+| CPU Performance Mode      | Degraded bandwidth (~30% loss)                    | CPU governor set to powersave/ondemand                         | `cpupower frequency-info \| grep performance`      | Set governor to `performance` via `cpupower`                           |
+| Ulimits (File Descriptors)| Job hangs or fails with resource exhaustion       | Default `nofile` limit (1024) too low for RCCL                 | `ulimit -Sn; ulimit -Hn`                           | Increase `nofile` to 1M+, `memlock` to `unlimited`                     |
+| Transparent Hugepages     | Unpredictable RDMA performance                    | THP causes memory fragmentation and page faults                | `cat /sys/kernel/mm/transparent_hugepage/enabled`  | Disable THP for consistent RDMA memory access                          |
+| IRQ Affinity              | Unbalanced CPU load, degraded throughput          | RDMA interrupts not distributed across CPUs                    | `cat /proc/interrupts \| grep rdma`                | Configure IRQ affinity via `perf-config.sh`                            |
+| Firmware \& Host Software | Low link rate or missing NIC telemetry            | Firmware mismatch or outdated NIC host package                 | `sudo nicctl show version host-software`           | Upgrade to validated firmware/host software pair                       |
+| NIC Health \& Counters    | Dropped packets, unstable link                    | Link congestion or buffer overflows                            | `nicctl show port statistics \| grep PAUSE`        | Clear counters, inspect switch buffer settings                         |
+| ECN/CNP                   | Throughput drops under moderate load              | ECN congestion triggers too frequently                         | `nicctl show rdma queue-pair --state active`       | Tune ECN and switch queue thresholds                                   |
+| QoS/PFC Config            | Packet loss, degraded RDMA performance            | Switch/Host QoS mismatch or config lost on reboot              | `nicctl show qos`                                  | Audit and reapply QoS/PFC settings via `nicctl` (compare across nodes) |
+| Resource Conflicts        | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources         | `rdma res show qp; ps -as \| grep perf`            | Kill tasks and clear NIC internal state                                |
+| MPI/RCCL Integration      | Job fails or hangs on launch                      | Mismatched MPI library or UCX versions                         | `ldd $(which mpirun)`                              | Use consistent MPI, rebuild OpenMPI cleanly                            |
+| Multi-node Slurm/MPI      | Slot allocation or host mismatch                  | Missing hosts or slot mismatch in MPI config                   | `mpirun --hostfile host.list`                      | Define explicit hostfile with correct slots                            |
+| Performance Validation    | Low all_reduce bandwidth                          | GPU processes not NUMA-bound or MPI unoptimized                | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50`      | Bind to NUMA, rebuild rccl-tests with MPI                              |
+| RCCL Library Path         | "rq is empty" or hang before benchmark run        | Missing or mislinked RCCL shared libraries                     | `ldconfig -p \| grep librccl`                      | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh`                   |
+| RDMA Connectivity         | Connection refused, resolution failed             | GID mismatch, subnet manager down, or firewall                 | `rping -c -a ${SERVER_IP} -v`                      | Verify IP/GID mapping, check firewalls, restart SM                     |
+| Single-Card RDMA          | Loopback test failure (cqe error)                 | Stale QP state or driver hang                                  | `ib_write_bw -d rdma0` (loopback)                  | Clear NIC state, reload driver if needed (loopback test)               |
+| TAWK-IPC Conflict         | DKMS build failures, package install errors       | TAWK-IPC module build conflict with other DKMS modules         | `dkms status \| grep tawk-ipc`                     | Remove and cleanly reinstall TAWK-IPC module                           |
 
 ---
 
@@ -70,6 +76,8 @@ Disable ACS and IOMMU either in BIOS or by adding `amd_iommu=off` to kernel boot
 
 **Check**
 ```bash
+cpupower frequency-info | grep "performance"
+# or
 cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort -u
 ```
 
@@ -93,6 +101,48 @@ echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governo
 echo 'governor="performance"' | sudo tee /etc/sysconfig/cpupower && sudo systemctl enable --now cpupower.service
 # or
 # Modify GRUB to include cpufreq.default_governor=performance
+```
+
+---
+
+### Ulimits: Open File Descriptors and Locked Memory for RCCL Performance
+
+**Check**
+
+```bash
+# Check current soft and hard limits for nofile and memlock
+ulimit -Sn  # Soft limit for open files
+ulimit -Hn  # Hard limit for open files
+ulimit -Sl  # Soft limit for locked memory
+ulimit -Hl  # Hard limit for locked memory
+
+# View existing limits.conf entries relevant to memlock and nofile
+grep -E "nofile|memlock" /etc/security/limits.conf /etc/security/limits.d/*
+```
+
+**Issue**
+Default maximum open file descriptors (typically 1024) and locked memory limits are insufficient for RDMA alltoall RCCL benchmarks which open many files/sockets concurrently and pin large amounts of GPU memory. Tests may fail or degrade because processes hit the "too many open files" system limit or cannot lock sufficient memory for RDMA operations, causing IPC and RDMA resource exhaustion.
+
+**Error**
+Failures or hangs in collective communication workloads attributed to file/socket limit exhaustion or memory locking failures, with messages about failed resource allocation.
+
+**Fix**
+Increase both soft and hard limits for `nofile` (open files) to high values (e.g., 1,048,576) and `memlock` (locked memory) to `unlimited` in `/etc/security/limits.conf` or custom files under `/etc/security/limits.d/`. This ensures RDMA and PCIe memory locking can succeed and RCCL alltoall runs without file descriptor exhaustion.
+
+```bash
+# Recommended permanent increase for RCCL alltoall tests
+cat <<EOF | sudo tee /etc/security/limits.d/99-rdmalimits.conf
+*               soft    memlock         unlimited
+*               hard    memlock         unlimited
+*               soft    nofile          1048576
+*               hard    nofile          1048576
+root            soft    memlock         unlimited
+root            hard    memlock         unlimited
+root            soft    nofile          1048576
+root            hard    nofile          1048576
+EOF
+
+# After applying, re-login or reboot nodes to apply the limits
 ```
 
 ---
@@ -157,13 +207,13 @@ Adjust ECN marking thresholds on switches, use larger buffer allocations, and en
 
 ---
 
-## QoS and PFC Configuration Divergence Check
+### QoS and PFC Configuration Divergence Check
 
 **Check**
 
 ```bash
 # Assumes host.list contains cluster hostnames/IPs
-HOST_LIST=$(<host.list); HOST_LIST=${HOST_LIST//$'\n'/,}; HOST_LIST=${HOST_LIST// slots=/\:}; IFS=',' read -ra hosts <<< "$HOST_LIST"
+HOST_LIST=$(cat host.list); HOST_LIST=${HOST_LIST//$'\n'/,}; HOST_LIST=${HOST_LIST// slots=/\:}; IFS=',' read -ra hosts <<< "$HOST_LIST"
 
 for host_entry in "${hosts[@]}"; do
   host=${host_entry%%:*}
@@ -197,43 +247,86 @@ Regularly audit QoS/PFC settings using the above script. Reapply nicctl QoS/PFC 
 
 ---
 
-### Ulimits: Open File Descriptors for RCCL Performance
+### Transparent Hugepages
 
 **Check**
 
 ```bash
-# Check current soft and hard limits for nofile
-ulimit -Sn
-ulimit -Hn
-
-# View existing limits.conf entries relevant to memlock and nofile
-grep -E "nofile|memlock" /etc/security/limits.conf /etc/security/limits.d/*
+cat /sys/kernel/mm/transparent_hugepage/enabled
+# Or use rccl_diag.sh
+./scripts/rccl_diag.sh | grep "Transparent Hugepages"
 ```
 
 **Issue**
-Default maximum open file descriptors (typically 1024) are insufficient for RDMA alltoall RCCL benchmarks which open many files/sockets concurrently. Tests may fail or degrade because processes hit the "too many open files" system limit, causing IPC and RDMA resource exhaustion.
+Transparent Hugepages (THP) can cause unpredictable performance for RDMA workloads. While THP aims to improve performance by using larger memory pages, it can introduce memory fragmentation, page faults during critical operations, and unpredictable latency spikes. For RDMA and GPU workloads that require deterministic memory access patterns, THP should typically be disabled.
 
 **Error**
-Failures or hangs in collective communication workloads attributed to file/socket limit exhaustion, or messages about failed resource allocation.
+Inconsistent RDMA performance, occasional high-latency spikes, or memory allocation delays.
 
 **Fix**
-Increase both soft and hard limits for `nofile` (open files) and `memlock` (locked memory) to high values (e.g., 1,048,576) in `/etc/security/limits.conf` or custom files under `/etc/security/limits.d/`. This ensures RDMA and PCIe memory locking can succeed and RCCL alltoall runs without file descriptor exhaustion.
+Disable THP for consistent RDMA performance:
 
 ```bash
-# Recommended permanent increase for RCCL alltoall tests
-cat <<EOF | sudo tee /etc/security/limits.d/99-rdmalimits.conf
-*               soft    memlock         unlimited
-*               hard    memlock         unlimited
-*               soft    nofile          1048576
-*               hard    nofile          1048576
-root            soft    memlock         unlimited
-root            hard    memlock         unlimited
-root            soft    nofile          1048576
-root            hard    nofile          1048576
-EOF
+# Temporary disable (until reboot)
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/defrag
 
-# After applying, re-login or reboot nodes to apply the limits
+# Permanent disable via GRUB
+sudo sed -i 's/GRUB_CMDLINE_LINUX="/GRUB_CMDLINE_LINUX="transparent_hugepage=never /' /etc/default/grub
+sudo update-grub
+sudo reboot
 ```
+
+---
+
+### IRQ Affinity for RDMA Devices
+
+**Check**
+
+```bash
+# View interrupt assignments for RDMA devices
+cat /proc/interrupts | grep -i rdma
+cat /proc/interrupts | grep -i ionic
+
+# Check IRQ affinity for specific interrupt
+for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
+  echo "IRQ $irq: $(cat /proc/irq/$irq/smp_affinity_list 2>/dev/null || echo 'unavailable')"
+done
+
+# Or use rccl_diag.sh
+./scripts/rccl_diag.sh | grep "IRQ Affinity"
+```
+
+**Issue**
+By default, IRQs (interrupts) for RDMA devices may be handled by a single CPU core or poorly distributed across cores. This creates CPU bottlenecks where one core becomes overloaded with interrupt processing while others remain idle. For high-bandwidth RDMA workloads, improper IRQ distribution leads to:
+- Unbalanced CPU utilization
+- Reduced aggregate throughput
+- Increased interrupt latency
+- CPU saturation on specific cores
+
+**Error**
+Degraded RDMA performance, high CPU usage on specific cores (visible in `top` or `htop`), or reduced aggregate bandwidth in multi-QP workloads.
+
+**Fix**
+Distribute RDMA interrupts across CPU cores, ideally on the same NUMA node as the NIC.
+
+```bash
+# Manually set IRQ affinity
+# Example: Set IRQ 45 to CPU cores 0-7 on NUMA node 0
+echo 0-7 | sudo tee /proc/irq/45/smp_affinity_list
+
+# Set for all RDMA device IRQs
+for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
+  echo 0-7 | sudo tee /proc/irq/$irq/smp_affinity_list
+done
+```
+
+**Best Practices:**
+- Bind IRQs to cores on the same NUMA node as the RDMA device
+- Spread IRQs across multiple cores to avoid bottlenecks
+- Avoid cores used for critical application threads
+- Use `numactl --hardware` to identify NUMA topology
+- Consider using `irqbalance` service for automatic distribution (though manual tuning often yields better results)
 
 ---
 
@@ -316,10 +409,10 @@ Then confirm with `ldd` that librccl and related shared objects link correctly.
 **Check**
 
 ```bash
-# Server (Node A): sudo rping -c -a <server_ip> -v
+# Server (Node A): sudo rping -s -a ${SERVER_IP} -v
 sudo rping -s -a 10.24.16.109 -v
 
-# Client (Node B): sudo rping -c -a <server_ip> -v
+# Client (Node B): sudo rping -c -a ${SERVER_IP} -v
 sudo rping -c -a 10.24.16.109 -v
 ```
 
@@ -582,8 +675,12 @@ DKMS build errors typically include messages about tawk-ipc failing, and dpkg st
 Removing tawk-ipc first, updating system packages and bootloader, then reinstalling tawk-ipc avoids DKMS conflicts and ensures stable kernel module deployment.
 
 ```bash
-# Remove tawk-ipc and finish pending tasks
-sudo dkms remove tawk-ipc/1.117.1.a.63 --all
+# Check version and set variable
+dkms status | grep tawk-ipc
+export TAWK_VERSION="1.117.1.a.63" # Replace with actual version from above command
+
+# Remove tawk-ipc
+sudo dkms remove tawk-ipc/${TAWK_VERSION} --all
 sudo dpkg --configure -a
 
 # Reinstall grub and regenerate grub configuration
@@ -592,8 +689,10 @@ sudo update-grub
 sudo reboot
 
 # After reboot, rebuild and install tawk-ipc module:
-sudo dkms build -m tawk-ipc -v 1.117.1.a.63
-sudo dkms install -m tawk-ipc -v 1.117.1.a.63
+# Ensure TAWK_VERSION is set again after reboot
+export TAWK_VERSION="1.117.1.a.63"
+sudo dkms build -m tawk-ipc -v ${TAWK_VERSION}
+sudo dkms install -m tawk-ipc -v ${TAWK_VERSION}
 sudo modprobe tawk-ipc
 ```
 

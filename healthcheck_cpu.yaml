@@ -14,17 +14,15 @@
 #   ansible-playbook healthcheck_cpu.yaml --tags sysbench_mem
 #   ansible-playbook healthcheck_cpu.yaml --tags stream
 #   ansible-playbook healthcheck_cpu.yaml --tags stress
-#
-# Example:
 #   ansible-playbook healthcheck_cpu.yaml -e "max_duration=600" --tags stress
 #
 # Tags:
-#   install        Install required packages
-#   system_info    Gather detailed system and environment info
-#   sysbench_cpu   Run CPU sysbench benchmark
-#   sysbench_mem   Run sysbench memory benchmark for various block sizes and ops
-#   stream         Compile and run STREAM memory bandwidth benchmark
-#   stress         Run CPU stress test
+#   - install        : Install required packages
+#   - system_info    : Gather detailed system and environment info
+#   - sysbench_cpu   : Run CPU sysbench benchmark
+#   - sysbench_mem   : Run sysbench memory benchmark for various block sizes and ops
+#   - stream         : Compile and run STREAM memory bandwidth benchmark
+#   - stress         : Run CPU stress test
 #
 
 - name: CPU Health Check Setup and Run

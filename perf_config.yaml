@@ -56,6 +56,11 @@
       tags:
         - runtime
 
+    - name: Set performance governor using cpupower for all policies (runtime)
+      shell: sudo cpupower frequency-set -r -g performance
+      tags:
+        - runtime
+
     - name: Enable CPU turbo boost (runtime)
       shell: echo 1 | sudo tee /sys/devices/system/cpu/cpufreq/boost > /dev/null || true
       tags:
@@ -77,18 +82,24 @@
     - name: Set IRQ affinity CPUs except CPU0 (runtime)
       shell: |
         CPUS="{{ irq_affinity_cpus }}"
-        for irq in $(ls /proc/irq); do
-          echo "$CPUS" | sudo tee /proc/irq/$irq/smp_affinity_list > /dev/null || true
+        echo "Setting IRQ affinity..."
+        for irq in /proc/irq/*; do
+            irq_num=$(basename "$irq")
+            if [[ "$irq_num" =~ ^[0-9]+$ ]]; then
+                if [ -w "$irq/smp_affinity_list" ]; then
+                    echo "$CPUS" > "$irq/smp_affinity_list" || true
+                fi
+            fi
         done
       tags:
         - runtime
 
     - name: Set ulimits to unlimited nofile and 1GB memlock
       shell: |
-        SOFT_NOFILE=unlimited
-        HARD_NOFILE=unlimited
-        SOFT_MEMLOCK=1048576  # 1GB
-        HARD_MEMLOCK=1048576  # 1GB
+        SOFT_MEMLOCK=unlimited
+        HARD_MEMLOCK=unlimited
+        SOFT_NOFILE=1048576  # 1GB
+        HARD_NOFILE=1048576  # 1GB
         ulimit -Sn $SOFT_NOFILE
         #ulimit -Hn $HARD_NOFILE
         ulimit -Sl $SOFT_MEMLOCK

@@ -6,22 +6,19 @@
 #   on Ubuntu systems. It incorporates selective inclusion of GRUB parameter
 #   sets (default, optional, recommended, and debug) and ensures safe,
 #   reversible updates.
+#   Features:
+#     - Backup of original GRUB file to /etc/default/grub.orig (on first run)
+#     - Supports merge or complete overwrite (with prompt)
+#     - Displays current vs proposed GRUB configuration before applying
+#     - Allows selectively enabling parameter groups
+#     - Provides a revert mode (--tags grub_orig) to restore from grub.orig
+#     - Interactive and automated usage supported
 #
-# Features:
-#   - Backup of original GRUB file to /etc/default/grub.orig (on first run)
-#   - Supports merge or complete overwrite (with prompt)
-#   - Displays current vs proposed GRUB configuration before applying
-#   - Allows selectively enabling parameter groups
-#   - Provides a revert mode (--tags grub_orig) to restore from grub.orig
-#   - Interactive and automated usage supported
-#
-# Usage Examples:
+# Usage:
 #   - Default safe merge mode (only base defaults):
 #       ansible-playbook grub_update.yaml
-#
 #   - Enable optional and recommended parameters:
 #       ansible-playbook grub_update.yaml -e "grub_enable_optional=true grub_enable_recommended=true"
-#
 #   - Revert to original configuration:
 #       ansible-playbook grub_update.yaml --tags grub_orig
 #

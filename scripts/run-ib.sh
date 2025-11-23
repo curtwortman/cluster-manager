@@ -1,38 +1,68 @@
 #!/bin/bash
-# run-ib.sh with uppercase global parameters
+#
+# Description:
+#   Runs InfiniBand bandwidth and latency tests between two nodes using standard perftest tools.
+#   Supports specifying server, client, device, and queue pair count.
+#
+# Usage:
+#   ./run-ib.sh [options]
+#
+# Options:
+#   -d, --device <dev>    IB device to use (default: rdma0)
+#   -s, --server <ip>     Server IP address (default: 10.24.16.109)
+#   -c, --client <ip>     Client IP address (default: 10.24.16.110)
+#   -q, --qp <num>        Number of Queue Pairs (default: 4)
+#   -h, --help            Show this help message
+#
+# Example:
+#   ./run-ib.sh --device rdma0 --server 10.24.16.109 --client 10.24.16.110 --qp 4
+#
 
-# Global parameters (uppercase)
-DEV=${1:-"rdma0"}
-SERVER_IP=${2:-"10.24.16.109"}
-CLIENT_IP=${3:-"10.24.16.110"}
-QP=${4:-"4"}
+# Default parameters
+DEV="rdma0"
+SERVER_IP="10.24.16.109"
+CLIENT_IP="10.24.16.110"
+QP="4"
 
 PERFTEST_DIR=/opt/rdma-perftest/install/bin
 
+# Parse command line arguments
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -d|--device) DEV="$2"; shift 2 ;;
+    -s|--server) SERVER_IP="$2"; shift 2 ;;
+    -c|--client) CLIENT_IP="$2"; shift 2 ;;
+    -q|--qp) QP="$2"; shift 2 ;;
+    -h|--help) grep "^# " "$0" | cut -c 3-; exit 0 ;;
+    *) echo "ERROR: Unknown option '$1'. Use --help for usage."; exit 1 ;;
+  esac
+done
+
 run_bandwidth_test() {
-  # Local variables (lowercase)
+  # Local variables
   local port=5001
   local ib_port=1
-  local gpu_id=0
+  local GID=0
   local tclass=96
   local rate=1M
   local duration=60
   local timeout=120
 
   local results_dir=${RESULTS_DIR:-"$PWD/results"}
-  local log_dir=${LOG_DIR:-"$results_dir/$PROJECT"}
-  mkdir -p "$log_dir"
-
+  local log_dir=${LOG_DIR:-"$results_dir/ibperf"}
   local server_json="ib_write_bw-server-${SERVER_IP}-${DEV}-qp${QP}.json"
   local client_json="ib_write_bw-client-${CLIENT_IP}-${DEV}-qp${QP}.json"
+  mkdir -p "$log_dir"
 
-  echo "Starting bandwidth server on $SERVER_IP device $DEV port $port"
+  set -x
+
+  echo "INFO: Starting bandwidth server on $SERVER_IP device $DEV port $port"
   ssh "$SERVER_IP" "$PERFTEST_DIR/ib_write_bw -d $DEV -i $ib_port -D $duration -F -x 1 -q $QP -b --tclass $tclass -s $rate --report_gbits -p $port --out_json --out_json_file=/tmp/$server_json" &
   local server_pid=$!
 
   sleep 3
 
-  echo "Running bandwidth client on $CLIENT_IP connecting to $SERVER_IP device $DEV port $port"
+  echo "INFO: Running bandwidth client on $CLIENT_IP connecting to $SERVER_IP device $DEV port $port"
   mpirun -np 1 -host "$CLIENT_IP" --timeout $timeout \
     $PERFTEST_DIR/ib_write_bw -d $DEV -i $ib_port -D $duration -F -x 1 -q $QP -b --tclass $tclass -s $rate --report_gbits -p $port --out_json --out_json_file=/tmp/$client_json "$SERVER_IP"
 
@@ -41,29 +71,30 @@ run_bandwidth_test() {
   rsync -avz "${SERVER_IP}:/tmp/${server_json}" "$log_dir/"
   rsync -avz "${CLIENT_IP}:/tmp/${client_json}" "$log_dir/"
 
-  echo "Bandwidth test completed for device $DEV between $SERVER_IP and $CLIENT_IP"
+  echo "INFO: Bandwidth test completed for device $DEV between $SERVER_IP and $CLIENT_IP"
 }
 
 run_latency_test() {
   local ib_port=1
-  local gpu_id=0
-  local timeout=120
+  local GID=0
   local iterations=5000
+  local timeout=120
 
   local results_dir=${RESULTS_DIR:-"$PWD/results"}
-  local log_dir=${LOG_DIR:-"$results_dir/$PROJECT"}
-  mkdir -p "$log_dir"
-
+  local log_dir=${LOG_DIR:-"$results_dir/ibperf"}
   local server_json="ib_write_lat-server-${SERVER_IP}-${DEV}.json"
   local client_json="ib_write_lat-client-${CLIENT_IP}-${DEV}.json"
+  mkdir -p "$log_dir"
 
-  echo "Starting latency server on $SERVER_IP device $DEV"
+  set -x
+
+  echo "INFO: Starting latency server on $SERVER_IP device $DEV"
   ssh "$SERVER_IP" "$PERFTEST_DIR/ib_write_lat -d $DEV -i $ib_port -n $iterations --out_json --out_json_file=/tmp/$server_json" &
   local server_pid=$!
 
   sleep 3
 
-  echo "Running latency client on $CLIENT_IP connecting to $SERVER_IP device $DEV"
+  echo "INFO: Running latency client on $CLIENT_IP connecting to $SERVER_IP device $DEV"
   mpirun -np 1 -host "$CLIENT_IP" --timeout "$timeout" \
     $PERFTEST_DIR/ib_write_lat -d $DEV -i $ib_port -n $iterations --out_json --out_json_file=/tmp/$client_json "$SERVER_IP"
 
@@ -72,7 +103,7 @@ run_latency_test() {
   rsync -avz "${SERVER_IP}:/tmp/${server_json}" "$log_dir/"
   rsync -avz "${CLIENT_IP}:/tmp/${client_json}" "$log_dir/"
 
-  echo "Latency test completed for device $DEV between $SERVER_IP and $CLIENT_IP"
+  echo "INFO: Latency test completed for device $DEV between $SERVER_IP and $CLIENT_IP"
 }
 
 main() {

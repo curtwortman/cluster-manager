@@ -10,10 +10,10 @@ fi
 PER_NET_PEER_ARG_OPT_STR="" EXT_STR=""
 
 # Get the size of the list
-num_nodes=${#compute_nodes[@]}
-echo "Num nodes: $num_nodes"
+NODES=${#COMPUTE_NODES[@]}
+echo "Num nodes: $NODES"
 
-if [[ "$num_nodes" -eq "2" ]]; then
+if [[ "$NODES" -eq "2" ]]; then
     if [[ "$COLLECTIVE" == "alltoall" ]] || [[ "$COLLECTIVE" == "alltoallv" ]]; then
         PER_NET_PEER_ARG_OPT_STR="-x RCCL_DISABLE_RAIL_TREES=1"
     fi

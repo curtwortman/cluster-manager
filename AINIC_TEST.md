@@ -18,7 +18,7 @@ IB tests are available at:
 
 `/ainic_bundle-version/host_sw_pkg/rdmadriver/src/drivers-linux/perftest/`
 
-**_IB CLI Options_**
+### IB CLI Options
 
 - `ib_write_bw`: RDMA write ops.
 - `-d`: RoCE device name.
@@ -35,7 +35,7 @@ IB tests are available at:
 
 Other relevant commands:
 
-- `numactl --cpunodebind=netdev:<eth_int>`: CPU cores from NUMA node.
+- `numactl --cpunodebind=netdev:${ETH_INTERFACE}`: CPU cores from NUMA node.
 - `numactl --localalloc`: Memory from NUMA node.
 
 ## Show GID Device Info Example
@@ -122,21 +122,28 @@ rdma7   1       1       0000:0000:0000:0000:0000:ffff:0a65:02ab 10.101.2.171    
 n_gids_found=16
 ```
 
-## IB CLI – Duration Based
+## Running ib_write_bw Test
 
-**Start the server:**
-
-```bash
-numactl --cpunodebind=netdev:tw-eth0 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001
-```
-
-**Start IB client (server mgmt IP is 10.24.16.109):**
+**Minimal example for CPU-to-CPU bandwidth test:**
 
 ```bash
+# On server node
 numactl --cpunodebind=netdev:tw-eth0 --localalloc \
-    ib_write_bw -d rdma0 -i 1 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109
+  ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b \
+  --tclass 96 -s 1M --report_gbits -p 5001
+
+# On client node (connect to server IP 10.24.16.109)
+numactl --cpunodebind=netdev:tw-eth0 --localalloc \
+  ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b \
+  --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109
 ```
+
+**Key parameters:**
+- `-d rdma0`: RoCE device
+- `-D 60`: Duration in seconds
+- `-q 4`: Number of queue pairs
+- `-s 1M`: Message size
+- `--tclass 96`: Traffic class for QoS
 
 ## IB CLI – Sweep Size
 
@@ -258,46 +265,46 @@ numactl --cpunodebind=netdev:tw-eth0 --localalloc \
 - Configure PFC/DCQCN and QoS across NICs and switches.
 - Run both CPU2CPU and GPU2GPU IB tests.
 
-**Sample RCCL script:**
+**Running all_reduce benchmark:**
+
+This script runs RCCL benchmarks (all_reduce, all_gather, etc.) on a specified set of nodes with configurable parameters.
 
 ```bash
-#!/bin/bash
-# Copyright(C) Advanced Micro Devices, Inc. All rights reserved.
-# COLLECTIVE=${1:-all_reduce}
-# START_MSG_SIZE=${2:-16}
-# END_MSG_SIZE=${3:-16G}
-# NUM_ITER=${4:-20}
-# NUM_WARMUP=${5:-5}
-NUM_GPUS_PER_NODE=8
+OMPI_INSTALL_DIR=/opt/ompi-5.0.8/install
+ROCM_PATH=/opt/rocm
+RCCL_HOME_DIR=/opt/rccl
+ANP_HOME_DIR=/opt/anp
+NCCL_IB_HCA_LIST=rdma_0:1,rdma_1:1,rdma_2:1,rdma_3:1,rdma_4:1,rdma_5:1,rdma_6:1,rdma_7:1
+OOB_IF=eno0
+NODES=2
+NUM_PROCESS=$((8*NODES))
 NUM_CHANNEL=64
-NUM_QP_PER_CHANNEL=${6:-1}
+NUM_QP_PER_CHANNEL=1
 RCCL_OVER_VF=0
-# ... Other variables ...
+COLLECTIVE=all_reduce
+START_SIZE=8
+END_SIZE=16G
+NUM_ITER=20
+NUM_WARMUP=5
 export PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH}
-export LD_LIBRARY_PATH=...
-export NUM_PROCESS=$((NUM_GPUS_PER_NODE*${#compute_nodes[@]}))
-export HOST_LIST=${host_str}
-# ... MPI run statement follows ...
-set -x
-${OMPI_INSTALL_DIR}/bin/mpirun --np ${NUM_PROCESS} --allow-run-as-root \
-    -H ${HOST_LIST} \
-    --bind-to numa \
-    -x NCCL_IB_GID_INDEX=1 \
-    -x NCCL_GDR_FLUSH_DISABLE=1 \
-    -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
-    -x NCCL_GDRCOPY_ENABLE=0 \
-    -x PATH=${PATH} \
-    -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
-    -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
-    --mca btl ^vader,openib \
-    -mca btl_tcp_if_include ${OOB_IF} \
-    -x NCCL_IB_QPS_PER_CONNECTION=${NUM_QP_PER_CHANNEL} \
-    -x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
-    # ... other flags ...
-    ${PER_NET_PEER_ARG_OPT_STR} \
-    ${EXT_STR} \
-    -x LD_PRELOAD=${ANP_HOME_DIR}/build/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0 \
-    ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
+export LD_LIBRARY_PATH=${OMPI_INSTALL_DIR}/lib:${ROCM_PATH}/lib:${LD_LIBRARY_PATH}
+export LD_PRELOAD=${ANP_HOME_DIR}/build/release/librccl-net.so:${RCCL_HOME_DIR}/build/release/librccl.so.1.0
+mpirun --np ${NUM_PROCESS} --allow-run-as-root \
+  -H ${HOST_LIST} \
+  --bind-to numa \
+  -x NCCL_IB_GID_INDEX=1 \
+  -x NCCL_GDR_FLUSH_DISABLE=1 \
+  -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
+  -x NCCL_GDRCOPY_ENABLE=0 \
+  -x PATH=${PATH} \
+  -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+  -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
+  --mca btl ^vader,openib \
+  --mca btl_tcp_if_include ${OOB_IF} \
+  -x NCCL_IB_QPS_PER_CONNECTION=${NUM_QP_PER_CHANNEL} \
+  -x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
+  -x LD_PRELOAD=${LD_PRELOAD} \
+  ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_SIZE} -e ${END_SIZE} -f 2 -g 1 -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP}
 ```
 
 ### Running RCCL Benchmark Using DMABUF
@@ -353,8 +360,8 @@ To enable DMABUF support for RCCL benchmarks, use the environment variable flag 
 ### 1. Validate AI-NIC/Network Connectivity
 
 ```bash
-ping <remote_AINIC_IP>
-ethtool <nic_name>
+ping ${REMOTE_AINIC_IP}
+ethtool ${NIC_NAME}
 ```
 
 ### 2. Check NUMA Affinity and RDMA Devices
@@ -373,15 +380,15 @@ show_gid                                # Get RoCE device info
 **Server:**
 
 ```bash
-numactl --cpunodebind=netdev:<server_nic> --localalloc \
-  ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
+numactl --cpunodebind=netdev:${SERVER_NIC} --localalloc \
+  ib_write_bw -d ${ROCE_DEVICE} -i ${PORT} -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001
 ```
 
 **Client:**
 
 ```bash
-numactl --cpunodebind=netdev:<client_nic> --localalloc \
-  ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 <server_IP>
+numactl --cpunodebind=netdev:${CLIENT_NIC} --localalloc \
+  ib_write_bw -d ${ROCE_DEVICE} -i ${PORT} -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 ${SERVER_IP}
 ```
 
 ### 4. GPU-to-GPU Bandwidth Test (ROCm PeerMem/DMABuf)
@@ -396,16 +403,16 @@ lsmod | grep ib_peer_mem
 
 ```bash
 PERFTEST_INSTALL_DIR=/opt/rdma-perftest/install/bin
-numactl --cpunodebind=netdev:<server_nic> --localalloc \
-  $PERFTEST_INSTALL_DIR/ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=<gpu_id>
+numactl --cpunodebind=netdev:${SERVER_NIC} --localalloc \
+  $PERFTEST_INSTALL_DIR/ib_write_bw -d ${ROCE_DEVICE} -i ${PORT} -D 60 -F -x 1 -q 4 --tclass 96 -s 1M --report_gbits -b -p 5001 --use_rocm=${GID}
 ```
 
 **Client:**
 
 ```bash
 PERFTEST_INSTALL_DIR=/opt/rdma-perftest/install/bin
-numactl --cpunodebind=netdev:<client_nic> --localalloc \
-  $PERFTEST_INSTALL_DIR/ib_write_bw -d <roce_device> -i <port> -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=<gpu_id> <server_IP>
+numactl --cpunodebind=netdev:${CLIENT_NIC} --localalloc \
+  $PERFTEST_INSTALL_DIR/ib_write_bw -d ${ROCE_DEVICE} -i ${PORT} -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=${GID} ${SERVER_IP}
 ```
 
 **Check kernel DMABuf support:**
@@ -425,14 +432,14 @@ grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/con
 **Minimal `mpirun` template:**
 
 ```bash
-${OMPI_INSTALL_DIR}/mpirun --allow-run-as-root -np <num_gpus> \
-  --mca pml ucx --mca btl ^openib --mca btl_tcp_if_include=<mgmt_if> \
+mpirun --allow-run-as-root -np ${NUM_GPUS} \
+  --mca pml ucx --mca btl ^openib --mca btl_tcp_if_include=${MGMT_IF} \
   -x NCCL_DMABUF_ENABLE=1 \
-  -x PATH=${OMPI_INSTALL_DIR}/bin:${ROCM_PATH}/bin:${PATH} \
+  -x PATH=${PATH} \
   -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
-  -x NCCL_IB_HCA=<hca_list> \
-  -x UCX_NET_DEVICES=<nic_list> \
-  <rccl_tests_dir>/<collective>_perf -b <start_size> -e <end_size> -n <num_iter> -w <num_warmup>
+  -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
+  -x UCX_NET_DEVICES=${NIC_LIST} \
+  ${RCCL_TESTS_DIR}/${COLLECTIVE}_perf -b ${START_SIZE} -e ${END_SIZE}
 ```
 
 ---
@@ -440,7 +447,7 @@ ${OMPI_INSTALL_DIR}/mpirun --allow-run-as-root -np <num_gpus> \
 **Parameter Quick Reference**
 
 ```txt
-- Variables: `<server_nic>`, `<client_nic>`, `<roce_device>`, `<port>`, `<server_IP>`, `<gpu_id>`, `<num_gpus>`, `<mgmt_if>`, `<hca_list>`, `<nic_list>`, `<rccl_tests_dir>`, `<collective>`, `<start_size>`, `<end_size>`, `<num_iter>`, `<num_warmup>`
+- Variables: `${SERVER_NIC}`, `${CLIENT_NIC}`, `${ROCE_DEVICE}`, `${PORT}`, `${SERVER_IP}`, `${GID}`, `${NUM_GPUS}`, `${MGMT_IF}`, `${HCA_LIST}`, `${NIC_LIST}`, `${RCCL_TESTS_DIR}`, `${COLLECTIVE}`, `${START_SIZE}`, `${END_SIZE}`, `${NUM_ITER}`, `${NUM_WARMUP}`
 ```
 
 - Typical Collectives: `all_reduce`, `all_gather`, `reduce_scatter`, `broadcast`, `alltoall`, `alltoallv`

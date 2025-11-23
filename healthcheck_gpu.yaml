@@ -4,25 +4,24 @@
 # Description:
 #    Automates installation, build, and health testing of AMD ROCm-compatible GPUs.
 #
-# Usage Examples:
-# - Run all system and GPU tests, capturing output from each stage:
-#     ansible-playbook healthcheck_gpu.yaml
-# - Install ROCm, dev tools, openmpi, and all pre-reqs:
-#     ansible-playbook healthcheck_gpu.yaml --tags install
-# - Build and clone all test dependencies:
-#     ansible-playbook healthcheck_gpu.yaml --tags build
-# - Run a specific test, e.g. only BabelStream:
-#     ansible-playbook healthcheck_gpu.yaml --tags run_babelstream
-# - Dump logs and generate consolidated summary:
-#     ansible-playbook healthcheck_gpu.yaml --tags system_info
+# Usage:
+#   - Run all system and GPU tests, capturing output from each stage:
+#       ansible-playbook healthcheck_gpu.yaml
+#   - Install ROCm, dev tools, openmpi, and all pre-reqs:
+#       ansible-playbook healthcheck_gpu.yaml --tags install
+#   - Build and clone all test dependencies:
+#       ansible-playbook healthcheck_gpu.yaml --tags build
+#   - Run a specific test, e.g. only BabelStream:
+#       ansible-playbook healthcheck_gpu.yaml --tags run_babelstream
+#   - Dump logs and generate consolidated summary:
+#       ansible-playbook healthcheck_gpu.yaml --tags system_info
 #
-# Tag Reference:
-#
-#   install        Install ROCm stack, dev tools, MPI, and all prerequisites
-#   build          Clone, build, and assemble all test and validation binaries
-#   system_info    Gather detailed system and environment info
-#   <test>         Run a single test (e.g. babelstream, rvs, all_reduce, ...)
-#   system_info   Aggregate test output, summarize key metrics, and collect logs into one file
+# Tags:
+#   - install        : Install ROCm stack, dev tools, MPI, and all prerequisites
+#   - build          : Clone, build, and assemble all test and validation binaries
+#   - system_info    : Gather detailed system and environment info
+#   - <test>         : Run a single test (e.g. babelstream, rvs, all_reduce, ...)
+#   - system_info    : Aggregate test output, summarize key metrics, and collect logs into one file
 #
 # Requirements:
 #   - Target node must have an AMD ROCm-compatible GPU
