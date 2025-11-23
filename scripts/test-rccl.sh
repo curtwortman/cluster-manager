@@ -117,36 +117,47 @@ run_tests() {
   PATTERNS=${params[PATTERN]:-"fixed"}
   ITERATIONS=${params[ITERATIONS]:-"1"}
 
+  echo "=================================================================="
+  echo "Testcase: $t"
+  echo "=================================================================="
+  echo "Date: $DATETIME"
+  echo "Nodes: $NODES"
+  echo "Collectives: ${COLLECTIVES[*]}"
+  echo "Compute Nodes: ${NODES[*]}"
+  echo "Combine: ${COMBINE[*]}"
+  echo "=================================================================="
+
   for ITERATION in $ITERATIONS; do
     # Pre-Test Setup
     pre_test >> $TEST_LOG
     for PATTERN in $PATTERNS; do
-    for COLLECTIVE in $COLLECTIVES; do
-      if [[ "$PATTERN" == "combo" ]]; then
-        # Generate all combinations of NODES nodes
-        while read -r combo; do
-          echo "INFO: Running $COLLECTIVE with nodes: $combo"
-          ./run-rccl.sh -n "$combo" -c "$COLLECTIVE"
-        done < <(generate_combinations COMPUTE_NODES[@] "$NODES")
-      elif [[ "$PATTERN" == "linear" ]]; then
-        # Linear progression through nodes 1 to NODES
-        for NODE_COUNT in $(seq 1 $NODES); do
-          echo "INFO: Running $COLLECTIVE with linear progresssion of $NODE_COUNT nodes"
-          ./run-rccl.sh -n "$NODE_COUNT" -c "$COLLECTIVE"
-        done
-      elif [[ "$PATTERN" == "walk" ]]; then
-        # Walk through N  NODES
-        for NODE_COUNT in $(seq 1 $NODES); do
-          START=1
-          echo "INFO: Running $COLLECTIVE with walk of $NODES nodes"
-          ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE" -s "$START"
-        done
-      else
-        # Fixed number of nodes
-        echo "INFO: Running $COLLECTIVE with $NODES nodes"
-        ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE"
-      fi
-    done
+      for COLLECTIVE in $COLLECTIVES; do
+        if [[ "$PATTERN" == "combo" ]]; then
+          # Generate all combinations of NODES nodes
+          while read -r combo; do
+            echo "INFO: Running $COLLECTIVE with nodes: $combo"
+            ./run-rccl.sh -n "$combo" -c "$COLLECTIVE"
+          done < <(generate_combinations COMPUTE_NODES[@] "$NODES")
+        elif [[ "$PATTERN" == "linear" ]]; then
+          # Linear progression through nodes 1 to NODES
+          for NODE_COUNT in $(seq 1 $NODES); do
+            echo "INFO: Running $COLLECTIVE with linear progresssion of $NODE_COUNT nodes"
+            ./run-rccl.sh -n "$NODE_COUNT" -c "$COLLECTIVE"
+          done
+        elif [[ "$PATTERN" == "walk" ]]; then
+          # Walk through N  NODES
+          for NODE_COUNT in $(seq 1 $NODES); do
+            START=1
+            echo "INFO: Running $COLLECTIVE with walk of $NODES nodes"
+            ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE" -s "$START"
+          done
+        else
+          # Fixed number of nodes
+          echo "INFO: Running $COLLECTIVE with $NODES nodes"
+          ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE"
+        fi
+        echo "=================================================================="
+      done
     done
     # Collect information
     post_test >> $TEST_LOG

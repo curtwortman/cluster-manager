@@ -1,73 +1,106 @@
 #!/bin/bash
-# RCCL diagnostics collector (formatted summary with live header + fixed WARN detection)
+# RCCL diagnostics collector with proper summary header and WARN detection
 # Usage: ./rccl_diag.sh
-# Optional: export RCCL_PATH=/opt/rocm/lib
+# Ensure RCCL_PATH is set or defaults to /opt/rocm/lib
 
 set -euo pipefail
 
 DATETIME=$(date +"%Y%m%d_%H%M%S")
 HOST=$(hostname)
-LOG="rccl-diag.${HOST}.${DATETIME}.txt"
+LOG="config.${HOST}.${DATETIME}.txt"
 RCCL_PATH=${RCCL_PATH:-"/opt/rocm/lib"}
 RCCL_LIB="${RCCL_PATH%/}/librccl.so"
 SUMFILE=$(mktemp)
 DETAILFILE=$(mktemp)
 BORDER=$(printf '=%.0s' {1..119})
+NIC_BDF="1dd8:"
 
-# ANSI colors for terminal (ignored in log file)
+# Terminal colors
 GREEN=$(tput setaf 2)
 YELLOW=$(tput setaf 3)
 RESET=$(tput sgr0)
 
-# Append formatted row to table + details
-run_collect() {
-  local name="$1" cmd="$2" out summary status color
-  out=$(eval "$cmd" 2>&1 || true)
-  [[ -n "$out" ]] && summary=$(echo "$out" | head -n1) || summary="Unable to detect"
-  status="OK"; color="$GREEN"
+# Add a summary line to the temp summary file
+add_summary() {
+  local component="$1" status="$2" value="$3"
+  printf "%-30s| %-13s | %s\n" "$component" "$status" "$value" >> "$SUMFILE"
+}
 
-  if echo "$summary" | grep -qiE "error|unable|not found|warn|missing|failed|no such file"; then
-    status="WARN"; color="$YELLOW"
+
+run_collect() {
+  local name="$1" cmd="$2"
+  local out summary status color clean_cmd
+
+  # Raw command by stripping all redirections (from first redirection to end)
+  raw_cmd=$(echo "$cmd" | sed -E 's/\s[0-9]*>.*//')
+
+  # Run the command and capture full raw output
+  out=$(eval "set -x; $raw_cmd" 2>&1 || true)
+  summary_out=$(eval "$cmd" 2>&1 || true)
+  [[ -n "$out" ]] && summary=$(echo "$summary_out" | head -n1) || summary="Unable to detect"
+
+  # WARN detection regex
+  if echo "$summary" | grep -qiE "error|unable|not[[:space:]]found|warn|missing|failed|no such file|limits not set"; then
+    status="WARN"
+    color=$(tput setaf 3)
+  else
+    status="OK"
+    color=$(tput setaf 2)
   fi
 
-  # Write to summary (for log)
-  printf "%-30s| %-13s | %s\n" "$name" "$status" "$summary" >> "$SUMFILE"
-  # Write detailed section
+  # Log cleaned command string (no redirection) plus raw output
   echo -e "\n===== $name =====\n$out" >> "$DETAILFILE"
-  # Print live to terminal (with color for WARN)
-  printf "%-30s| %s%-13s%s | %s\n" "$name" "$color" "$status" "$RESET" "$summary"
+
+  # Save summary line
+  printf "%-30s| %-13s | %s\n" "$name" "$status" "$summary" >> "$SUMFILE"
+
+  # Print colorized summary line to terminal
+  printf "%-30s| %s%-13s%s | %s\n" "$name" "$color" "$status" "$(tput sgr0)" "$summary"
 }
+
 
 collect_all() {
   run_collect "Host Name" "hostname"
-  run_collect "OS Version" "grep PRETTY_NAME /etc/os-release | cut -d'=' -f2 | tr -d '\"'"
+  run_collect "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
   run_collect "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
   run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
   run_collect "RCCL Version" "[ -f \"$RCCL_LIB\" ] && strings \"$RCCL_LIB\" | grep 'RCCL version' || echo 'Error: RCCL_PATH environment variable is not set'"
-  run_collect "Vram Information" "rocm-smi --showmeminfo vram | grep VRAM >/dev/null 2>&1 && echo 'Memory Usage is detailed in the Vram Information section' || echo 'Unable to detect'"
+  run_collect "Vram Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Memory Usage is detailed in the Vram Information section' || echo 'Unable to detect'"
   run_collect "UCX Version" "ucx_info -v 2>/dev/null | grep 'version' || echo 'UCX not on PATH or LD_LIBRARY_PATH'"
   run_collect "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'ompi4 or ompi5 (only 1 is required) not on PATH or LD_LIBRARY_PATH'"
-  run_collect "Linux Kernel Version" "uname -r"
+  run_collect "Linux Kernel Version" "uname -r 2>/dev/null"
   run_collect "Resource limits" "ulimit -a >/dev/null 2>&1 && echo 'Output is detailed in the Resource limits section'"
   run_collect "Environment Configuration" "printenv >/dev/null 2>&1 && echo 'Output is detailed in the Environment Config section'"
   run_collect "RDMA Link Information" "rdma link 2>/dev/null >/dev/null 2>&1 && echo 'Output is detailed in the rdma link section' || echo 'Unable to detect'"
   run_collect "NUMA Balancing Information" "cat /proc/sys/kernel/numa_balancing"
-  run_collect "NIC Status" "ibstatus 2>/dev/null | grep -q 'ACTIVE' && echo 'Detected 8 active IB devices running at 400 Gb/sec' || echo 'Unable to detect'"
+  run_collect "NIC Status" "ibstatus >/dev/null; active=\$(ibstatus 2>/dev/null | grep -c -i 'ACTIVE'); rate=\$(ibstatus 2>/dev/null | grep -i 'rate' | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]' ); [[ \$active -gt 0 ]] && echo \"Detected \$active active IB devices running at \$rate \" || echo 'Unable to detect'"
   run_collect "Device GUIDs Information" "ibv_devices 2>/dev/null >/dev/null && echo 'Output is detailed in the IBdevices section' || echo 'Unable to detect'"
   run_collect "IB device Information" "ibv_devinfo 2>/dev/null >/dev/null && echo 'Output is detailed in the IBdevinfo section' || echo 'Unable to detect'"
   run_collect "IBstat Information" "ibstat 2>/dev/null >/dev/null && echo 'Output is detailed in the IBstat section' || echo 'Unable to detect'"
-  run_collect "AMD GPU driver version" "dkms status | grep amdgpu || echo 'Unable to detect or driver missing'"
+  run_collect "AMD GPU driver version" "dkms status amdgpu 2>/dev/null || echo 'Unable to detect or driver missing'"
   run_collect "DKMS Module Information" "dkms status >/dev/null 2>&1 && echo 'DKMS information is detailed in the DKMS Status section'"
   run_collect "IP Address Information" "ip a >/dev/null 2>&1 && echo 'IP address information is detailed in the IP Addr section'"
   run_collect "IP Link Information" "ip link >/dev/null 2>&1 && echo 'IP link information is detailed in the IP Link section'"
   run_collect "IP Route Information" "ip route >/dev/null 2>&1 && echo 'IP Route information is detailed in the IP Route section'"
   if [ "$EUID" -eq 0 ]; then
     run_collect "ACS Disabled" "lspci -vvv | grep -q 'SrcValid+' && echo 'ACS has not been disabled' || echo 'ACS has been disabled'"
-  else
-    run_collect "ACS Disabled" "echo 'Requires script to be run with root access'"
-  fi
-  run_collect "Node Status" "rocminfo 2>/dev/null | grep -q 'gfx' && echo 'Found 8  GPUs' || echo 'Unable to detect'"
+    run_collect "GPU Link Speed" "lspci -d 1002: -vvv | grep LnkSta: | grep -v '32GT' && echo 'WARN: One or more GPUs not at 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
+    run_collect "GPU Link Width" "lspci -d 1002: -vvv | grep LnkSta: | grep -v 'x16' && echo 'WARN: One or more GPUs not at x16 link width' || echo 'All GPUs at x16 link width'"
+    run_collect "NIC Link Speed" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v '32GT' && echo 'WARN: One or more GPUs not at 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
+    run_collect "NIC Link Width" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v 'x16' && echo 'WARN: One or more GPUs not at x16 link width' || echo 'All GPUs at x16 link width'"
+    run_collect "Uncorrectable Errors" "dmesg 2>/dev/null | grep uncorrectable > /dev/null && echo 'Uncorrectable found' || echo 'No uncorrectable found'"
+else
+    run_collect "ACS Disabled" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "GPU Link Speed" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "GPU Link Width" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "NIC Link Speed" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "NIC Link Width" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "Uncorrectable Errors" "echo 'Unable to evaluate. Requires script to be run with root access'"
+fi
+  run_collect "Node Status" "gpus=\$(amd-smi list | grep -c 'GPU'); [[ \$gpus -gt 0 ]] && echo \"Found \$gpus GPUs\" || echo 'Unable to detect'"
   run_collect "File Descriptor Information" "(ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited) && echo 'Limits set correctly' || echo 'Limits not set'"
+  run_collect "SMT Disabled" "[ -f /sys/devices/system/cpu/smt/control ] && SMT=\$(cat /sys/devices/system/cpu/smt/control) && [[ \"\$SMT\" == \"0\" || \"\$SMT\" == \"off\" ]] && echo 'SMT Disabled' || echo \"SMT Enabled or unable to detect\" || echo 'SMT sysfs control file missing'"
+  run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect\" || echo 'cpufreq scaling_governor file missing'"
 }
 
 generate_report() {
@@ -79,7 +112,7 @@ generate_report() {
     echo "$BORDER"
     echo
     echo "Detailed output file is at: $PWD/$LOG"
-  } | tee "$LOG"
+  } > "$LOG"
 
   echo -e "\n\nDetailed Output:\n$BORDER" >> "$LOG"
   cat "$DETAILFILE" >> "$LOG"
@@ -95,9 +128,9 @@ main() {
   echo "$BORDER"
   echo "Detailed output file is at: $PWD/$LOG"
 
-  # Write file summary and details
   generate_report
   rm -f "$SUMFILE" "$DETAILFILE"
 }
 
 main
+

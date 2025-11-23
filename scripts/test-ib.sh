@@ -1,0 +1,111 @@
+#!/bin/bash
+
+PROJECT="ibperf"
+
+# --- Test case definitions ---
+declare -A testcase
+testcase[default]="NODES: 2; DEVICES: 1; QPS: 4"
+testcase[all]="NODES: all; DEVICES: 8; QPS: 1 2 4 8 16"
+
+TESTCASES=("${!testcase[@]}")
+
+# Compute nodes array
+COMPUTE_NODES=(
+  "10.24.16.109"
+  "10.24.16.110"
+  "10.24.16.111"
+  "10.24.16.112"
+  "10.24.16.113"
+  "10.24.16.114"
+  "10.24.16.115"
+  "10.24.16.116"
+)
+
+# Results and Logging Setup
+RESULTS_DIR="${RESULTS_DIR:-"$PWD/results"}"
+LOG_DIR="${LOG_DIR:-"${RESULTS_DIR}/${PROJECT}"}"
+mkdir -p "$LOG_DIR"
+
+DATETIME=$(date +'%Y%m%d-%H%M%S')
+TEST_LOG="${LOG_DIR}/ib-test.${DATETIME}.log"
+
+# Derived
+NUM_DEVICES=1
+DEVICE_LIST=()
+DEVICES=($(ibv_devinfo -l | cut -d':' -f2- | sort | tr -d ' '))
+
+run_tests() {
+  local t=$1
+  IFS=';' read -ra pairs <<< "${testcase[$t]}"
+  declare -A params
+  for pair in "${pairs[@]}"; do
+    IFS=':' read -r key value <<< "$pair"
+    key="${key# }"; value="${value# }"
+    params[$key]=$value
+  done
+
+  NODES=${params[NODES]:-"1"}
+  NUM_DEVICES=${params[DEVICES]:-"1"}
+  local QPS=(${params[QPS]:-"1 2 4 8 16"})
+
+  DEVICE_LIST=("${DEVICES[@]:0:$NUM_DEVICES}")
+
+  local node_list=()
+  if [[ "$NODES" == "all" ]]; then
+    node_list=("${COMPUTE_NODES[@]}")
+  else
+    for ((i=0; i<NODES; i++)); do
+      node_list+=("${COMPUTE_NODES[i]}")
+    done
+  fi
+
+  echo "=================================================================="
+  echo "Testcase: $t"
+  echo "=================================================================="
+  echo "Date: $DATETIME"
+  echo "Nodes: $NODES"
+  echo "Devices: $NUM_DEVICES (${DEVICE_LIST[*]})"
+  echo "QPS: ${QPS[*]}"
+  echo "Node IPs: ${node_list[*]}"
+  echo "=================================================================="
+
+  for server_ip in "${node_list[@]}"; do
+    client_ip="${server_ip}" # Can change this logic if needed for your actual client
+    for dev in "${DEVICE_LIST[@]}"; do
+      for QP in "${QPS[@]}"; do
+        echo "INFO: Running IB test on server $server_ip, client $client_ip, device $dev, qp $QP"
+        ./run-ib.sh "$dev" "$server_ip" "$client_ip" "$QP"
+        echo "=================================================================="
+      done
+    done
+  done
+}
+
+{
+  # Array length printout (at script start)
+  echo "INFO: Available compute nodes: ${#COMPUTE_NODES[@]} (${COMPUTE_NODES[*]} )"
+  echo "INFO: Available IB devices: ${#DEVICES[@]} (${DEVICES[*]})"
+  echo
+
+  TESTCASE="default"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -t|--testcase) TESTCASE="$2"; shift 2 ;;
+      -n|--nodes) NODES="$2"; shift 2 ;;
+      -d|--devices) NUM_DEVICES="$2"; shift 2 ;;
+      -a|--all) TESTCASE="all"; shift ;;
+      *) echo "ERROR: Unknown option '$1'."; exit 1 ;;
+    esac
+  done
+
+  if [[ " ${TESTCASES[*]} " =~ " $TESTCASE " ]]; then
+    run_tests "$TESTCASE"
+  else
+    echo "ERROR: Unknown test case '$TESTCASE'. Valid options: ${TESTCASES[*]}"
+    exit 1
+  fi
+} |& tee "$TEST_LOG"
+
+echo "INFO: Test log saved to $TEST_LOG"
+cp "$TEST_LOG" "$PWD/test-ib.log"
+
