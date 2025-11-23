@@ -17,6 +17,7 @@
 #   ./run-rccl.sh --nodes 4 --collective all_reduce
 #
 
+[[-f .env ]] & source .env
 
 # Default paths
 OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-5.0.8/install"}
@@ -151,7 +152,7 @@ main() {
    ${PER_NET_PEER_ARG_OPT_STR} \
    ${EXT_STR} \
    -x LD_PRELOAD="${LD_PRELOAD}" \
-   ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 \
+   ${RCCL_TESTS}/build/${COLLECTIVE}_perf -b ${START_SIZE} -e ${END_SIZE} -f 2 -g 1 \
    -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x ${JSON_LOG}
 }
 
