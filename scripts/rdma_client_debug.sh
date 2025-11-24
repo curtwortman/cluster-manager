@@ -19,12 +19,12 @@ done
 echo "--- IP address info:"
 ip -br addr show
 
-echo "--- Checking for relevant udev rules ==="
+echo "--- Checking for relevant udev rules:"
 udev_rules_dirs=("/etc/udev/rules.d/" "/lib/udev/rules.d/" "/run/udev/rules.d/")
 found_rule=0
 
 for dir in "${udev_rules_dirs[@]}"; do
-    echo "--- Checking $dir for RDMA/infiniband rules..."
+    echo "--- Checking $dir for RDMA/infiniband rules:"
     grep -i -H -E 'rdma|infiniband|mlx|net' "$dir"/*.rules 2>/dev/null && found_rule=1
 done
 
@@ -36,7 +36,7 @@ fi
 
 # Kernel dev rules (udev)
 echo "--- Kernel udev rules for RDMA devices:"
-udevadm info --query=all --name=$(ls /sys/class/infiniband | head -n1)
+udevadm info --query=all --path=/sys/class/infiniband/$(ls /sys/class/infiniband | head -n1)
 
 echo "--- Testing normal network connectivity:"
 # Substitute with your RDMA NIC server IP address
