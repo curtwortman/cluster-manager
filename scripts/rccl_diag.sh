@@ -98,7 +98,7 @@ collect_all() {
   run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect\" || echo 'cpufreq scaling_governor file missing'"
   run_collect "File Descriptor Information" "(ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited) && echo 'Limits set correctly' || echo 'Limits not set'"
   run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && THP=\$(cat /sys/kernel/mm/transparent_hugepage/enabled) && [[ \"\$THP\" =~ \"never\" ]] && echo 'Disabled (recommended)' || echo \"Enabled: \$THP (may impact RDMA)\" || echo 'Unable to detect'"
-  run_collect "IRQ Affinity (RDMA)" "rdma_devs=\$(ls /sys/class/infiniband 2>/dev/null | head -n1); if [ -n \"\$rdma_devs\" ]; then irq_files=\$(find /proc/irq -name \"*\$rdma_devs*\" 2>/dev/null | head -n3); if [ -n \"\$irq_files\" ]; then echo 'IRQ affinity configured (details in section)'; else echo 'Unable to locate IRQ files'; fi; else echo 'No RDMA devices found'; fi"
+  run_collect "IRQ Affinity (RDMA)" "rdma_devs=\$(ls /sys/class/infiniband | head -n1); if [ -n \"\$rdma_devs\" ]; then irq_files=\$(find /proc/irq -name \"*\$rdma_devs*\" | head -n3); if [ -n \"\$irq_files\" ]; then echo 'IRQ affinity configured (details in section)'; else echo 'Unable to locate IRQ files'; fi; else echo 'No RDMA devices found'; fi"
   if [ "$EUID" -eq 0 ]; then
     run_collect "ACS Disabled" "lspci -vvv | grep -q 'SrcValid+' && echo 'ACS has not been disabled' || echo 'ACS has been disabled'"
     run_collect "GPU Link Speed" "lspci -d 1002: -vvv | grep LnkSta: | grep -v '32GT' && echo 'WARN: One or more GPUs not at 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
@@ -124,8 +124,8 @@ collect_all() {
   run_collect "RDMA Device Information" "ibv_devinfo 2>/dev/null >/dev/null && echo 'Output is detailed in the IBdevinfo section' || echo 'Unable to detect'"
   run_collect "RDMA Stat Information" "ibstat 2>/dev/null >/dev/null && echo 'Output is detailed in the IBstat section' || echo 'Unable to detect'"
   run_collect "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l | awk '{if(\$1>0) print \$1 \" RDMA interfaces found\"; else print \"No RDMA interfaces found\"}'"
-  run_collect "RDMA udev Rules" "found=0; for dir in /etc/udev/rules.d/ /lib/udev/rules.d/ /run/udev/rules.d/; do [ -d \"\$dir\" ] && grep -l -i -E 'rdma|infiniband|mlx|ionic' \"\$dir\"/*.rules 2>/dev/null && found=1 || true; done; [ \$found -eq 1 ] && echo 'RDMA udev rules found (details in section)' || echo 'No RDMA udev rules found'"
-  run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband 2>/dev/null | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev >/dev/null 2>&1 && echo 'RDMA udev device info available (details in section)' || echo 'Unable to query udev info' || echo 'No RDMA devices found'"
+  run_collect "RDMA udev Rules" "found=0; for dir in /etc/udev/rules.d/ /lib/udev/rules.d/ /run/udev/rules.d/; do [ -d \"\$dir\" ] && grep -l -i -E 'rdma|infiniband|mlx|ionic' \"\$dir\"/*.rules && found=1 || true; done; [ \$found -eq 1 ] && echo 'RDMA udev rules found (details in section)' || echo 'No RDMA udev rules found'"
+  run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev >/dev/null && echo 'RDMA udev device info available (details in section)' || echo 'Unable to query udev info' || echo 'No RDMA devices found'"
 }
 
 generate_report() {
