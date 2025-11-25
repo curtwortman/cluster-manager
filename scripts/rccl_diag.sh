@@ -41,9 +41,9 @@ BORDER=$(printf '=%.0s' {1..119})
 # Broadcom: 14e4
 # Mellanox/NVIDIA: 15b3
 NIC_VENDORS="1dd8 14e4 15b3"
-GPU_BDF="1002:"
-NIC_BDF="1dd8:"
-NIC_DRIVER="ionic"
+GPU_BDF="1002:" # AMD GPU
+NIC_BDF="1dd8:1002" # AMD Pollara 1x400G QSFP112
+NIC_DRIVER="ionic" # AMD Pollara driver
 
 # Terminal colors
 GREEN=$(tput setaf 2)
@@ -109,7 +109,7 @@ collect_all() {
   run_collect "MPI Version" "mpi_ver=\$(mpirun --version | head -1); [ -n \"\$mpi_ver\" ] && echo \"\$mpi_ver\" || echo 'MPI not found on PATH or LD_LIBRARY_PATH'"
 
   # CPU Power Management and Performance
-  run_collect "SMT Status" "[ -f /sys/devices/system/cpu/smt/control ] && { smt=\$(cat /sys/devices/system/cpu/smt/control); echo \"SMT: \$smt (recommended: off for HPC)\"; } || echo 'SMT control not available'"
+  run_collect "SMT Status" "[ -f /sys/devices/system/cpu/smt/control ] && { smt=\$(cat /sys/devices/system/cpu/smt/control); [ \"\$smt\" = \"on\" ] && echo \"WARN: SMT enabled (recommended: disable for HPC)\" || echo \"SMT: \$smt\"; } || echo 'SMT control not available'"
   run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && { gov=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor); [ \"\$gov\" = \"performance\" ] && echo \"Governor: performance\" || echo \"Governor: \$gov (recommended: performance)\"; } || echo 'cpufreq scaling_governor file missing'"
   run_collect "CPU Max Frequency" "[ -f /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq ] && { max_freq=\$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq); echo \"CPU max freq: \$((max_freq/1000)) MHz\"; } || echo 'Unable to detect'"
   run_collect "CPU Idle Driver" "[ -f /sys/devices/system/cpu/cpuidle/current_driver ] && { idle_driver=\$(cat /sys/devices/system/cpu/cpuidle/current_driver); echo \"CPU idle driver: \$idle_driver\"; } || echo 'CPU idle driver info not available'"
@@ -140,8 +140,8 @@ collect_all() {
     run_collect "GPU Link Width" "gpu_width=\$(lspci -d \$GPU_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$gpu_width\" ] && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
     run_collect "NIC Link Speed" "nic_speed=\$(lspci -d \$NIC_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$nic_speed\" ] && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
     run_collect "NIC Link Width" "nic_width=\$(lspci -d \$NIC_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$nic_width\" ] && echo 'WARN: One or more NICs not at recommended x16 link width' || echo 'All NICs at x16 link width'"
-    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF | grep 'MaxPayload' | grep -v 'DevCap' | awk '{print \$2}' | head -1); [ -n \"\$mps\" ] && echo \"MPS: \$mps bytes\" || echo 'Unable to detect MPS'"
-    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF | grep 'MaxReadReq' | grep -v 'DevCap' | awk '{print \$5}' | head -1); [ -n \"\$mrrs\" ] && echo \"MRRS: \$mrrs bytes\" || echo 'Unable to detect MRRS'"
+    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF | grep 'MaxPayload' | grep -v 'DevCap' | awk '{print \$2}' | sort -u); [ -n \"\$mps\" ] && echo \"MPS: \$mps bytes\" || echo 'Unable to detect MPS'"
+    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF | grep 'MaxReadReq' | grep -v 'DevCap' | awk '{print \$5}' | sort -u); [ -n \"\$mrrs\" ] && echo \"MRRS: \$mrrs bytes\" || echo 'Unable to detect MRRS'"
     run_collect "NIC Relaxed Ordering" "ro=\$(lspci -d \$NIC_BDF | grep 'RlxdOrd+'); [ -n \"\$ro\" ] && echo 'Relaxed Ordering enabled (optimal for RDMA)' || echo 'WARN: Relaxed Ordering not enabled (reduces DMA performance)'"
   else
     run_collect "ACS Status" "echo 'Root access required for ACS check'"
@@ -165,9 +165,9 @@ collect_all() {
 
   # NIC Driver Information
   run_collect "Mellanox Driver" "lsmod | grep -q mlx5_core && { ver=\$(modinfo mlx5_core | grep '^version:' | awk '{print \$2}'); echo \"mlx5_core v\$ver loaded\"; } || lsmod | grep -q mlx4_core && { ver=\$(modinfo mlx4_core | grep '^version:' | awk '{print \$2}'); echo \"mlx4_core v\$ver loaded\"; } || echo 'Mellanox driver not loaded'"
-  run_collect "Broadcom Driver" "lsmod | grep -q bnxt_en && { ver=\$(modinfo bnxt_en | grep '^version:' | awk '{print \$2}'); echo \"bnxt_en v\$ver loaded\"; } || echo 'Broadcom driver not loaded'"
-  run_collect "AMD Pensando Driver" "lsmod | grep -q ionic && { ver=\$(modinfo ionic | grep '^version:' | awk '{print \$2}'); echo \"ionic v\$ver loaded\"; } || echo 'AMD Pensando driver not loaded'"
-  run_collect "TAWK-IPC Module" "lsmod | grep -q tawk_ipc && { ver=\$(dkms status | grep tawk-ipc | awk -F', ' '{print \$2}' | head -1); echo \"tawk-ipc \$ver loaded\"; } || echo 'WARN: TAWK-IPC module not loaded (required for Pensando NICs)'"
+  run_collect "Broadcom Driver" "lsmod | grep -q bnxt_re && { ver=\$(modinfo bnxt_re | grep '^version:' | awk '{print \$2}'); echo \"bnxt_re v\$ver loaded\"; } || echo 'Broadcom driver not loaded'"
+  run_collect "AMD Pensando Driver" "lsmod | grep -q ionic_rdma && { ver=\$(modinfo ionic_rdma | grep '^version:' | awk '{print \$2}'); echo \"ionic_rdma v\$ver loaded\"; } || echo 'AMD Pensando driver not loaded'"
+  run_collect "TAWK-IPC Module" "lsmod | grep -q tawk_ipc && { ver=\$(dkms status | grep tawk-ipc | awk -F', ' '{print \$2}' | sort -u); echo \"tawk-ipc \$ver loaded\"; } || echo 'WARN: TAWK-IPC module not loaded (required for Pensando NICs)'"
 
   # NIC Firmware and Configuration (nicctl)
   run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | tr '\\n' ' --'); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
@@ -182,7 +182,7 @@ collect_all() {
   # RDMA and InfiniBand
   run_collect "RDMA Maximum Link Rate" "rate400=\$(ibstat | grep 'Rate: 400'); [ -n \"\$rate400\" ] && echo 'Maximum speed of 400Gbps detected' || echo 'WARN: 400Gbps not detected'"
   run_collect "RDMA Interfaces" "ls /sys/class/infiniband/ | wc -l | awk '{if(\$1>0) print \$1 \" RDMA interfaces found\"; else print \"No RDMA interfaces found\"}'"
-  run_collect "RDMA Link Status" "active=\$(ibstat | grep -c -i 'ACTIVE'); rate=\$(ibstat | grep -i 'rate' | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]'); [ \$active -gt 0 ] && echo \"Detected \$active ACTIVE IB devices running at \$rate\" || echo 'Unable to detect'"
+  run_collect "RDMA Link Status" "active=\$(ibstat | grep -c -i 'ACTIVE'); rate=\$(ibstat | grep -i 'rate' | cut -d: -f2 | sort -u | tr -d '[:space:]'); [ \$active -gt 0 ] && echo \"Detected \$active ACTIVE IB devices running at \$rate\" || echo 'Unable to detect'"
   run_collect "RDMA Link Detail" "rdma_link=\$(rdma link); [ -n \"\$rdma_link\" ] && echo 'Detailed RDMA link info in rdma link section' || echo 'rdma not available'"
   run_collect "RDMA Device Info" "ibv_info=\$(ibv_devinfo); [ -n \"\$ibv_info\" ] && echo 'Detailed RDMA device info in IBdevinfo section' || echo 'ibv_devinfo not available'"
   run_collect "RDMA Device GUIDs" "ibv_devs=\$(ibv_devices); [ -n \"\$ibv_devs\" ] && echo 'RDMA device GUIDs in IBdevices section' || echo 'ibv_devices not available'"
@@ -215,6 +215,10 @@ generate_detailed_sections() {
   # CPU Info
   echo -e "\n===== CPU Information (lscpu) =====" >> "$DETAILFILE"
   lscpu 2>&1 >> "$DETAILFILE" || echo "lscpu not available" >> "$DETAILFILE"
+
+  # PCI Info
+  echo -e "\n===== PCI Information (lspci -vvv -nn) =====" >> "$DETAILFILE"
+  lspci -vvv -nn 2>&1 >> "$DETAILFILE" || echo "lspci not available" >> "$DETAILFILE"
 
   # C-States Detail
   echo -e "\n===== CPU C-States Detail =====" >> "$DETAILFILE"
