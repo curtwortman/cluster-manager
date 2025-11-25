@@ -110,7 +110,8 @@ collect_all() {
   # CPU Power Management and Performance
   run_collect "SMT Status" "[ -f /sys/devices/system/cpu/smt/control ] && smt=\$(cat /sys/devices/system/cpu/smt/control) && echo \"SMT: \$smt (recommended: off for HPC)\" || echo 'SMT control not available'"
   run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect (recommended: performance)\" || echo 'cpufreq scaling_governor file missing'"
-  run_collect "CPU Idle Driver" "driver=\$(cat /sys/devices/system/cpu/cpuinfo_max_freq | head -1); idle_driver=\$(cat /sys/devices/system/cpu/cpuidle/current_driver || echo 'none'); echo \"CPU idle driver: \$idle_driver\""
+  run_collect "CPU Max Frequency" "max_freq=\$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq || echo 'none'); echo \"CPU info max freq: \$(max_freq/1000) MHz\""
+  run_collect "CPU Idle Driver" "idle_driver=\$(cat /sys/devices/system/cpu/cpuidle/current_driver || echo 'none'); echo \"CPU idle driver: \$idle_driver\""
   run_collect "CPU C-States" "[ -d /sys/devices/system/cpu/cpu0/cpuidle ] && { states=\$(ls /sys/devices/system/cpu/cpu0/cpuidle/ | grep -c state); disabled=\$(cat /sys/devices/system/cpu/cpu0/cpuidle/state*/disable | grep -c 1); echo \"\$states C-states found, \$disabled disabled (disable deep C-states for low latency)\"; } || echo 'C-states info not available'"
   run_collect "CPU Boost" "[ -f /sys/devices/system/cpu/cpufreq/boost ] && { boost=\$(cat /sys/devices/system/cpu/cpufreq/boost); [[ \"\$boost\" == \"1\" ]] && echo 'CPU Boost enabled' || echo 'CPU Boost disabled'; } || echo 'AMD boost control not detected'"
 
@@ -159,6 +160,8 @@ collect_all() {
   run_collect "IP Route Information" "ip route >/dev/null 2>&1 && echo 'IP route information detailed in IP Route section'"
   run_collect "Network Interface Status" "up_count=\$(ip -br addr show | grep UP | wc -l); total_count=\$(ip -br addr show | grep -v lo | wc -l); echo \"\$up_count/\$total_count non-loopback interfaces UP\""
   run_collect "NIC Vendors Detected" "nics=''; for vid in \$NIC_VENDORS; do count=\$(lspci -d \${vid}: | wc -l); [ \$count -gt 0 ] && nics=\"\${nics}\${vid}(\$count) \"; done; [ -n \"\$nics\" ] 2>/dev/null && echo \"Supported NICs detected: \$nics\" || echo 'Supported NICs not detected (AMD/Broadcom/Mellanox)'"
+  run_collect "NIC Auto-negotiation" "for intf in \$(ip -o link show | awk -F': ' '{print \$2}'); do ethtool \$intf | grep -q 'Auto-negotiation: on' && echo \"WARN: \$intf supports auto-neg\"; done"
+  run_collect "NIC Maximum Rate" "ibstat | grep -q 'Rate: 400' && echo \"Maximum speed of 400Gbps detected\" || echo \"WARN: 400Gbps not detected\""
 
   # RDMA and InfiniBand
   run_collect "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l | awk '{if(\$1>0) print \$1 \" RDMA interfaces found\"; else print \"No RDMA interfaces found\"}'"
@@ -170,12 +173,11 @@ collect_all() {
   run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev && echo 'udev info available (details in section)' || echo 'Unable to query udev' || echo 'No RDMA devices'"
 
   # Networking Parameters
-  run_collect "Max Transmission Unit" "mtu=\$(ip link show | grep mtu | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]'); [ -n \"\$mtu\" ] 2>/dev/null && echo \"mtu:\$mtu\" || echo 'Unable to detect'"
+  run_collect "RDMA MTU" "mtu=\$(ibv_devinfo | grep -E 'active_mtu' | sort -u |awk '{print \$2}'); [ -n \"\$mtu\" ] 2>/dev/null && echo \"mtu:\$mtu\" || echo 'Unable to detect'"
+  run_collect "IP MTU" "mtu=\$(ip -o link show | grep 'state UP' | grep -oP 'mtu \K[0-9]+' | sort -u); [ -n \"\$mtu\" ] 2>/dev/null && echo \"mtu:\$mtu\" || echo 'Unable to detect'"
   run_collect "Max Read Buffer Size" "rmem_max=\$(sysctl net.core.rmem_max | cut -d= -f2); [ -n \"\$rmem_max\" ] 2>/dev/null && echo \"rmem_max:\$rmem_max\" || echo 'Unable to detect'"
   run_collect "Max Write Buffer Size" "wmem_max=\$(sysctl net.core.wmem_max | cut -d= -f2); [ -n \"\$wmem_max\" ] 2>/dev/null && echo \"wmem_max:\$wmem_max\" || echo 'Unable to detect'"
   run_collect "Max Queue Backlog" "backlog=\$(sysctl net.core.netdev_max_backlog | cut -d= -f2); [ -n \"\$backlog\" ] 2>/dev/null && echo \"netdev_max_backlog:\$backlog\" || echo 'Unable to detect'"
-  run_collect "TCP Read Buffer Sizes" "rmem=\$(sysctl net.ipv4.tcp_rmem | cut -d= -f2); [ -n \"\$rmem\" ] 2>/dev/null && echo \"tcp_rmem:\$rmem\" || echo 'Unable to detect'"
-  run_collect "TCP Write Buffer Sizes" "wmem=\$(sysctl net.ipv4.tcp_wmem | cut -d= -f2); [ -n \"\$wmem\" ] 2>/dev/null && echo \"tcp_wmem:\$wmem\" || echo 'Unable to detect'"
 
 }
 
@@ -211,7 +213,7 @@ generate_detailed_sections() {
 
   # Network Sysctls
   echo -e "\n===== Network Kernel Parameters (sysctl) =====" >> "$DETAILFILE"
-  sysctl net.core net.ipv4.tcp 2>&1 >> "$DETAILFILE" || echo "sysctl not available" >> "$DETAILFILE"
+  sysctl net.core 2>&1 >> "$DETAILFILE" || echo "sysctl not available" >> "$DETAILFILE"
 
   # NIC to NUMA Mapping
   echo -e "\n===== NIC to NUMA Node Mapping =====" >> "$DETAILFILE"
@@ -323,9 +325,6 @@ generate_detailed_sections() {
     lspci -d 1002: -vvv 2>&1 >> "$DETAILFILE"
   fi
 
-  # RDMA CM Details
-  echo -e "\n===== RDMA CM Connections (rdma cm show) =====" >> "$DETAILFILE"
-  rdma cm show 2>&1 >> "$DETAILFILE" || echo "rdma cm not available" >> "$DETAILFILE"
 }
 
 generate_report() {
