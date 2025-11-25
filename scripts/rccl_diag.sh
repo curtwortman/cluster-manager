@@ -96,7 +96,7 @@ collect_all() {
 
   # ROCm and GPU Information
   run_collect "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
-  run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
+  run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"j/diab
   run_collect "RCCL Version" "[ -f \"$RCCL_LIB\" ] && strings \"$RCCL_LIB\" | grep 'RCCL version' || echo 'Unable to detect (RCCL_PATH may not be set)'"
   run_collect "RCCL Library Path" "ldconfig -p 2>/dev/null | grep -q librccl && { rccl_path=\$(ldconfig -p | grep librccl | head -1 | awk '{print \$NF}'); echo \"librccl found at \$rccl_path\"; } || echo 'WARN: librccl not in ldconfig cache (set LD_LIBRARY_PATH)'"
   run_collect "Vram Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Memory Usage is detailed in the Vram Information section' || echo 'Unable to detect'"
@@ -113,12 +113,12 @@ collect_all() {
   run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && { gov=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor); [ \"\$gov\" = \"performance\" ] && echo \"Governor: performance\" || echo \"Governor: \$gov (recommended: performance)\"; } || echo 'cpufreq scaling_governor file missing'"
   run_collect "CPU Max Frequency" "[ -f /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq ] && { max_freq=\$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq); echo \"CPU max freq: \$((max_freq/1000)) MHz\"; } || echo 'Unable to detect'"
   run_collect "CPU Idle Driver" "[ -f /sys/devices/system/cpu/cpuidle/current_driver ] && { idle_driver=\$(cat /sys/devices/system/cpu/cpuidle/current_driver); echo \"CPU idle driver: \$idle_driver\"; } || echo 'CPU idle driver info not available'"
-  run_collect "CPU C-States" "[ -d /sys/devices/system/cpu/cpu0/cpuidle ] && { states=\$(ls /sys/devices/system/cpu/cpu0/cpuidle/ | grep -c state); disabled=\$(cat /sys/devices/system/cpu/cpu0/cpuidle/state*/disable | grep -c 1); echo \"\$states C-states found, \$disabled disabled (disable deep C-states for low latency)\"; } || echo 'C-states info not available'"
+  run_collect "CPU C-States" "[ -d /sys/devices/system/cpu/cpu0/cpuidle ] && { states=\$(ls /sys/devices/system/cpu/cpu0/cpuidle/ | grep -c state); disabled=\$(cat /sys/devices/system/cpu/cpu0/cpuidle/state*/disable | grep -c 1); echo \"\$states C-states found, \$disabled disabled (recommended: disable deep C-states for low latency)\"; } || echo 'C-states info not available'"
   run_collect "CPU Boost" "[ -f /sys/devices/system/cpu/cpufreq/boost ] && { boost=\$(cat /sys/devices/system/cpu/cpufreq/boost); [ \"\$boost\" = \"1\" ] && echo 'CPU Boost enabled' || echo 'CPU Boost disabled'; } || echo 'AMD boost control not detected'"
 
   # Memory and System Settings
-  run_collect "NUMA Balancing" "bal=\$(cat /proc/sys/kernel/numa_balancing); [ \"\$bal\" = \"0\" ] && echo 'NUMA balancing disabled (recommended)' || echo \"NUMA balancing enabled: \$bal (may impact performance)\""
-  run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && { thp=\$(cat /sys/kernel/mm/transparent_hugepage/enabled | grep -o '\\[.*\\]' | tr -d '[]'); [ \"\$thp\" = \"never\" ] && echo 'THP disabled (recommended for RDMA)' || echo \"THP: \$thp (recommended: never for RDMA)\"; } || echo 'Unable to detect'"
+  run_collect "NUMA Balancing" "bal=\$(cat /proc/sys/kernel/numa_balancing); [ \"\$bal\" = \"0\" ] && echo 'NUMA balancing disabled for optimal performance' || echo \"NUMA balancing enabled: \$bal (may impact performance)\""
+  run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && { thp=\$(cat /sys/kernel/mm/transparent_hugepage/enabled | grep -o '\\[.*\\]' | tr -d '[]'); [ \"\$thp\" = \"never\" ] && echo 'WARN: THP disabled (recommended for RDMA)' || echo \"THP: \$thp (recommended: never for RDMA)\"; } || echo 'Unable to detect'"
   run_collect "File Descriptor Limits" "ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited && echo 'Limits set correctly (nofile: 1048576, memlock: unlimited)' || echo 'Limits not set optimally (check ulimit -n and ulimit -l)'"
   run_collect "Resource Limits Detail" "ulimit -a >/dev/null 2>&1 && echo 'Full output in Resource Limits section'"
 
@@ -135,7 +135,7 @@ collect_all() {
   if [ "$EUID" -eq 0 ]; then
     run_collect "ACS Disabled" "acs_check=\$(lspci -vvv | grep 'SrcValid+'); [ -n \"\$acs_check\" ] && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
     run_collect "PCIe ASPM" "aspm_check=\$(lspci -vvv | grep 'ASPM Disabled'); [ -n \"\$aspm_check\" ] && echo 'ASPM Disabled' || echo 'WARN: ASPM Enabled (recommended: disable ASPM for low latency)'"
-    run_collect "PCIe Uncorrectable Errors" "err_count=\$(dmesg | grep -i uncorrectable | wc -l); [ \$err_count -gt 0 ] && echo \"WARN: \$err_count uncorrectable errors in dmesg\" || echo 'No uncorrectable PCIe errors'"
+    run_collect "PCIe Uncorrectable Errors" "err_count=\$(dmesg | grep -i uncorrectable | wc -l); [ \$err_count -gt 0 ] && echo \"WARN: \$err_count uncorrectable errors in dmesg\" || echo 'No uncorrectable PCIe transactions'"
     run_collect "GPU Link Speed" "gpu_speed=\$(lspci -d \$GPU_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$gpu_speed\" ] && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
     run_collect "GPU Link Width" "gpu_width=\$(lspci -d \$GPU_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$gpu_width\" ] && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
     run_collect "NIC Link Speed" "nic_speed=\$(lspci -d \$NIC_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$nic_speed\" ] && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
@@ -170,7 +170,7 @@ collect_all() {
   run_collect "TAWK-IPC Module" "lsmod | grep -q tawk_ipc && { ver=\$(dkms status | grep tawk-ipc | awk -F', ' '{print \$2}' | head -1); echo \"tawk-ipc \$ver loaded\"; } || echo 'WARN: TAWK-IPC module not loaded (required for Pensando NICs)'"
 
   # NIC Firmware and Configuration (nicctl)
-  run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | grep -E 'Firmware|Host' | head -2 | tr '\\n' '; '); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
+  run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | tr '\\n' ' --'); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
   run_collect "NIC Port Status" "ports=\$(nicctl show port | grep -c 'NIC'); [ -n \"\$ports\" ] && echo \"\$ports NIC ports (details in NIC Port section)\" || echo 'Unable to check'"
   run_collect "NIC PAUSE Frames" "pause_count=\$(nicctl show port statistics | grep -i pause | grep -v '0x0' | wc -l); [ \$pause_count -gt 0 ] && echo \"WARN: \$pause_count ports with PAUSE frames (check flow control)\" || echo 'No excessive PAUSE frames detected'"
   run_collect "QoS Configuration" "qos=\$(nicctl show qos | grep -q 'QoS config available'); [ \$qos -gt 0 ] && echo 'QoS config available (details in QoS section)' || echo 'QoS info not available'"
@@ -194,8 +194,8 @@ collect_all() {
   run_collect "Benchmark Processes" "perf_count=\$(ps aux | grep -E 'ib_write|rccl_perf|all_reduce' | grep -v grep | wc -l); [ \$perf_count -gt 0 ] && echo \"WARN: \$perf_count orphaned benchmark processes found\" || echo 'No orphaned benchmark processes'"
 
   # Networking Parameters
-  run_collect "RDMA MTU" "mtu=\$(ibv_devinfo | grep -E 'active_mtu' | sort -u | awk '{print \$2}' | head -1); [ -n \"\$mtu\" ] && echo \"mtu: \$mtu\" || echo 'Unable to detect'"
   run_collect "IP MTU" "mtu=\$(ip -o link show | grep 'state UP' | grep -oP 'mtu \\K[0-9]+' | sort -u); [ -n \"\$mtu\" ] && echo \"mtu: \$mtu\" || echo 'Unable to detect'"
+  run_collect "RDMA MTU" "mtu=\$(ibv_devinfo | grep -E 'active_mtu' | sort -u | awk '{print \$2}' | head -1); [ -n \"\$mtu\" ] && echo \"mtu: \$mtu\" || echo 'Unable to detect'"
   run_collect "TCP Read Buffer Sizes" "rmem=\$(sysctl net.ipv4.tcp_rmem | cut -d= -f2 | tr -d ' '); [ -n \"\$rmem\" ] && echo \"tcp_rmem: \$rmem bytes\" || echo 'Unable to detect'"
   run_collect "TCP Write Buffer Sizes" "wmem=\$(sysctl net.ipv4.tcp_wmem | cut -d= -f2 | tr -d ' '); [ -n \"\$wmem\" ] && echo \"tcp_wmem: \$wmem bytes\" || echo 'Unable to detect'"
   run_collect "Max Read Buffer Size" "rmem_max=\$(sysctl net.core.rmem_max | cut -d= -f2); [ -n \"\$rmem_max\" ] && echo \"rmem_max: \$rmem_max\" || echo 'Unable to detect'"
