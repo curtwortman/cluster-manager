@@ -3,6 +3,7 @@
 # Description:
 #   RCCL diagnostics collector that validates system configuration for RDMA and GPU workloads.
 #   Generates a comprehensive report with summary table and detailed diagnostic output.
+#   Supports AMD (Pensando), Broadcom, and Mellanox/NVIDIA NICs.
 #
 # Usage:
 #   ./rccl_diag.sh [options]
@@ -12,7 +13,7 @@
 #
 # Example:
 #   ./rccl_diag.sh
-#   sudo ./rccl_diag.sh  # Run with root for additional PCI checks
+#   sudo ./rccl_diag.sh  # Run with root for additional PCI/driver checks
 #
 
 set -euo pipefail
@@ -34,7 +35,15 @@ RCCL_LIB="${RCCL_PATH%/}/librccl.so"
 SUMFILE=$(mktemp)
 DETAILFILE=$(mktemp)
 BORDER=$(printf '=%.0s' {1..119})
+
+# Multi-vendor NIC PCI IDs
+# AMD Pensando: 1dd8
+# Broadcom: 14e4
+# Mellanox/NVIDIA: 15b3
+NIC_VENDORS="1dd8 14e4 15b3"
+GPU_BDF="1002:"
 NIC_BDF="1dd8:"
+
 
 # Terminal colors
 GREEN=$(tput setaf 2)
@@ -60,7 +69,7 @@ run_collect() {
   [[ -n "$out" ]] && summary=$(echo "$summary_out" | head -n1) || summary="Unable to detect"
 
   # WARN detection regex
-  if echo "$summary" | grep -qiE "error|unable|not[[:space:]]found|warn|missing|failed|no such file|limits not set"; then
+  if echo "$summary" | grep -qiE "error|unable|not|warn|missing|failed|recommended|no such|may impact|mismatch"; then
     status="WARN"
     color=$(tput setaf 3)
   else
@@ -79,55 +88,250 @@ run_collect() {
 }
 
 collect_all() {
+  # System Information
   run_collect "Host Name" "hostname"
   run_collect "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
+  run_collect "Linux Kernel Version" "uname -r 2>/dev/null"
+  run_collect "Environment Variables" "printenv >/dev/null 2>&1 && echo 'Environment variables in Environment Config section'"
+
+  # ROCm and GPU Information
   run_collect "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
   run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
-  run_collect "RCCL Version" "[ -f \"$RCCL_LIB\" ] && strings \"$RCCL_LIB\" | grep 'RCCL version' || echo 'Error: RCCL_PATH environment variable is not set'"
+  run_collect "RCCL Version" "[ -f \"$RCCL_LIB\" ] && strings \"$RCCL_LIB\" | grep 'RCCL version' || echo 'Unable to detect (RCCL_PATH may not be set)'"
   run_collect "Vram Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Memory Usage is detailed in the Vram Information section' || echo 'Unable to detect'"
-  run_collect "UCX Version" "ucx_info -v 2>/dev/null | grep 'version' || echo 'UCX not on PATH or LD_LIBRARY_PATH'"
-  run_collect "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'ompi4 or ompi5 (only 1 is required) not on PATH or LD_LIBRARY_PATH'"
-  run_collect "Linux Kernel Version" "uname -r 2>/dev/null"
-  run_collect "Resource limits" "ulimit -a >/dev/null 2>&1 && echo 'Output is detailed in the Resource limits section'"
-  run_collect "Environment Configuration" "printenv >/dev/null 2>&1 && echo 'Output is detailed in the Environment Config section'"
-  run_collect "AMD GPU Driver Version" "dkms status amdgpu 2>/dev/null || echo 'Unable to detect or driver missing'"
   run_collect "DKMS Module Information" "dkms status >/dev/null 2>&1 && echo 'DKMS information is detailed in the DKMS Status section'"
-  run_collect "Node Status" "gpus=\$(amd-smi list | grep -c 'GPU'); [[ \$gpus -gt 0 ]] && echo \"Found \$gpus GPUs\" || echo 'Unable to detect'"
-  run_collect "NUMA Balancing Information" "cat /proc/sys/kernel/numa_balancing"
-  run_collect "SMT Disabled" "[ -f /sys/devices/system/cpu/smt/control ] && SMT=\$(cat /sys/devices/system/cpu/smt/control) && [[ \"\$SMT\" == \"0\" || \"\$SMT\" == \"off\" ]] && echo 'SMT Disabled' || echo \"SMT Enabled or unable to detect\" || echo 'SMT sysfs control file missing'"
-  run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect\" || echo 'cpufreq scaling_governor file missing'"
-  run_collect "File Descriptor Information" "(ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited) && echo 'Limits set correctly' || echo 'Limits not set'"
-  run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && THP=\$(cat /sys/kernel/mm/transparent_hugepage/enabled) && [[ \"\$THP\" =~ \"never\" ]] && echo 'Disabled (recommended)' || echo \"Enabled: \$THP (may impact RDMA)\" || echo 'Unable to detect'"
-  run_collect "IRQ Affinity (RDMA)" "rdma_devs=\$(ls /sys/class/infiniband | head -n1); if [ -n \"\$rdma_devs\" ]; then irq_files=\$(find /proc/irq -name \"*\$rdma_devs*\" | head -n3); if [ -n \"\$irq_files\" ]; then echo 'IRQ affinity configured (details in section)'; else echo 'Unable to locate IRQ files'; fi; else echo 'No RDMA devices found'; fi"
+  run_collect "AMD GPU Driver Version" "dkms status amdgpu 2>/dev/null || echo 'Unable to detect or driver missing'"
+  run_collect "AMD GPU Status" "amd-smi list >/dev/null ; gpus=$(amd-smi list 2>/dev/null | grep -c 'GPU') && echo \"Found \$gpus GPUs\" || echo 'Unable to detect'"
+
+  # UCX and MPI
+  run_collect "UCX Version" "ucx_info -v 2>/dev/null | grep 'version' || echo 'UCX not found on PATH or LD_LIBRARY_PATH'"
+  run_collect "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not found on PATH or LD_LIBRARY_PATH'"
+
+  # CPU Power Management and Performance
+  run_collect "SMT Status" "[ -f /sys/devices/system/cpu/smt/control ] && smt=\$(cat /sys/devices/system/cpu/smt/control) && echo \"SMT: \$smt (recommended: off for HPC)\" || echo 'SMT control not available'"
+  run_collect "CPU Frequency Governor" "[ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] && GOV=\$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) && [[ \"\$GOV\" == \"performance\" ]] && echo \"Governor is set to performance\" || echo \"Governor configured as \$GOV or unable to detect (recommended: performance)\" || echo 'cpufreq scaling_governor file missing'"
+  run_collect "CPU Idle Driver" "driver=\$(cat /sys/devices/system/cpu/cpuinfo_max_freq | head -1); idle_driver=\$(cat /sys/devices/system/cpu/cpuidle/current_driver || echo 'none'); echo \"CPU idle driver: \$idle_driver\""
+  run_collect "CPU C-States" "[ -d /sys/devices/system/cpu/cpu0/cpuidle ] && { states=\$(ls /sys/devices/system/cpu/cpu0/cpuidle/ | grep -c state); disabled=\$(cat /sys/devices/system/cpu/cpu0/cpuidle/state*/disable | grep -c 1); echo \"\$states C-states found, \$disabled disabled (disable deep C-states for low latency)\"; } || echo 'C-states info not available'"
+  run_collect "CPU Boost" "[ -f /sys/devices/system/cpu/cpufreq/boost ] && { boost=\$(cat /sys/devices/system/cpu/cpufreq/boost); [[ \"\$boost\" == \"1\" ]] && echo 'CPU Boost enabled' || echo 'CPU Boost disabled'; } || echo 'AMD boost control not detected'"
+
+  # Memory and System Settings
+  run_collect "NUMA Balancing" "bal=\$(cat /proc/sys/kernel/numa_balancing); [[ \"\$bal\" == \"0\" ]] && echo 'NUMA balancing disabled (recommended)' || echo \"NUMA balancing enabled: \$bal (may impact performance)\""
+  run_collect "Transparent Hugepages" "[ -f /sys/kernel/mm/transparent_hugepage/enabled ] && thp=\$(cat /sys/kernel/mm/transparent_hugepage/enabled | grep -o '\\[.*\\]' | tr -d '[]') && [[ \"\$thp\" == \"never\" ]] && echo 'THP disabled (recommended for RDMA)' || echo \"THP: \$thp (recommended: never for RDMA)\" || echo 'Unable to detect'"
+  run_collect "File Descriptor Limits" "(ulimit -n | grep -q 1048576 && ulimit -l | grep -q unlimited) && echo 'Limits set correctly (nofile: 1048576, memlock: unlimited)' || echo 'Limits not set optimally (check ulimit -n and ulimit -l)'"
+  run_collect "Resource Limits Detail" "ulimit -a >/dev/null 2>&1 && echo 'Full output in Resource Limits section'"
+
+  # NUMA Topology
+  run_collect "NUMA Topology" "command -v numactl >/dev/null 2>&1 && { nodes=\$(numactl --hardware | grep 'available:' | awk '{print \$2}'); echo \"\$nodes NUMA nodes detected (detailed output in NUMA section)\"; } || echo 'numactl not installed'"
+  run_collect "NUMA Memory Distribution" "command -v numactl >/dev/null 2>&1 && { numactl --hardware | grep 'node.*size' | head -n1 | awk '{print \"Per-node memory info in NUMA section\"}' || echo 'Unable to get memory distribution'; } || echo 'numactl not installed'"
+
+  # IRQ and Affinity
+  run_collect "IRQ Balance Service" "systemctl is-active --quiet irqbalance 2>/dev/null && echo 'irqbalance is ACTIVE (may conflict with manual IRQ tuning)' || echo 'irqbalance is inactive (recommended for manual tuning)'"
+  run_collect "NIC IRQ Affinity" "[ -d /sys/class/infiniband ] && { ib_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$ib_dev\" ] && { irq_count=\$(grep -l \$ib_dev /proc/irq/*/mlx* | wc -l || echo 0); echo \"Found \$irq_count IRQs for \$ib_dev (detailed mapping in IRQ Affinity section)\"; } || echo 'IB devices not found'; } || echo 'No InfiniBand devices'"
+
+  # PCIe Configuration (requires root)
   if [ "$EUID" -eq 0 ]; then
-    run_collect "ACS Disabled" "lspci -vvv | grep -q 'SrcValid+' && echo 'ACS has not been disabled' || echo 'ACS has been disabled'"
-    run_collect "GPU Link Speed" "lspci -d 1002: -vvv | grep LnkSta: | grep -v '32GT' && echo 'WARN: One or more GPUs not at 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
-    run_collect "GPU Link Width" "lspci -d 1002: -vvv | grep LnkSta: | grep -v 'x16' && echo 'WARN: One or more GPUs not at x16 link width' || echo 'All GPUs at x16 link width'"
-    run_collect "NIC Link Speed" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v '32GT' && echo 'WARN: One or more GPUs not at 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
-    run_collect "NIC Link Width" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v 'x16' && echo 'WARN: One or more GPUs not at x16 link width' || echo 'All GPUs at x16 link width'"
-    run_collect "Uncorrectable Errors" "dmesg 2>/dev/null | grep uncorrectable > /dev/null && echo 'Uncorrectable found' || echo 'No uncorrectable found'"
+    run_collect "ACS Disabled" "lspci -vvv | grep -q 'SrcValid+' >/dev/null && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
+    run_collect "PCIe ASPM" "lspci -vvv | grep 'ASPM.*Disabled' >/dev/null &&  echo 'ASPM disabled' || echo 'ASPM enabled (recommended: disable ASPM for low latency)'"
+    run_collect "PCIe Uncorrectable Errors" "uncorrectable=\$(dmesg 2>/dev/null | grep uncorrectable); echo \"\${uncorrectable:-No uncorrectable found}\""
+    run_collect "GPU Link Speed" "lspci -d \$GPU_BDF -vvv | grep LnkSta: | grep -v '32GT' >/dev/null && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
+    run_collect "GPU Link Width" "lspci -d \$GPU_BDF -vvv | grep LnkSta: | grep -v 'x16' >/dev/null && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
+    run_collect "NIC Link Speed" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v '32GT' >/dev/null && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
+    run_collect "NIC Link Width" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v 'x16' >/dev/null && echo 'WARN: One or more NICs not at recommended x16 link width' || echo 'All NICs at x16 link width'"
+    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxPayload' | awk '{print \$2}'); echo \"MPS settings: \${mps:-see details}\" || echo \"MPS not set optimally (check lspci -vvv)\""
+    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxReadReq' | awk '{print \$2}'); echo \"MRRS settings: \${mrrs:-see details}\" || echo \"MRRS not set optimally (check lspci -vvv)\""
+    run_collect "NIC Relaxed Ordering" "relaxed=\$(lspci -d \$NIC_BDF -vvv | grep 'RelaxedOrd+' | awk '{print \$2}'); echo \"Relaxed Ordering enabled\" || echo \"Relaxed Ordering not enabled optimally (check lspci -vvv)\""
   else
-    run_collect "ACS Disabled" "echo 'Unable to evaluate. Requires script to be run with root access'"
-    run_collect "GPU Link Speed" "echo 'Unable to evaluate. Requires script to be run with root access'"
-    run_collect "GPU Link Width" "echo 'Unable to evaluate. Requires script to be run with root access'"
-    run_collect "NIC Link Speed" "echo 'Unable to evaluate. Requires script to be run with root access'"
-    run_collect "NIC Link Width" "echo 'Unable to evaluate. Requires script to be run with root access'"
-    run_collect "Uncorrectable Errors" "echo 'Unable to evaluate. Requires script to be run with root access'"
+    run_collect "ACS Status" "echo 'Root access required for ACS check'"
+    run_collect "PCIe ASPM" "echo 'Root access required for ASPM check'"
+    run_collect "PCIe Uncorrectable Errors" "echo 'Root access required for dmesg access'"
+    run_collect "GPU Link Speed" "echo 'Root access required for PCIe checks'"
+    run_collect "GPU Link Width" "echo 'Root access required for PCIe checks'"
+    run_collect "NIC Link Speed" "echo 'Root access required for PCIe checks'"
+    run_collect "NIC Link Width" "echo 'Root access required for PCIe checks'"
+    run_collect "NIC Max Payload Size" "echo 'Root access required for PCIe checks'"
+    run_collect "NIC Max Read Request" "echo 'Root access required for PCIe checks'"
+    run_collect "NIC Relaxed Ordering" "echo 'Root access required for PCIe checks'"
   fi
-  run_collect "IP Address Information" "ip a >/dev/null 2>&1 && echo 'IP address information is detailed in the IP Addr section'"
-  run_collect "IP Link Information" "ip link >/dev/null 2>&1 && echo 'IP link information is detailed in the IP Link section'"
-  run_collect "IP Route Information" "ip route >/dev/null 2>&1 && echo 'IP Route information is detailed in the IP Route section'"
-  run_collect "IP Status" "ip -br addr show 2>/dev/null | grep -q UP && echo 'Network interfaces configured and UP' || echo 'Unable to detect network configuration'"
+
+  # Network Interface Status
+  run_collect "IP Address Information" "ip a >/dev/null 2>&1 && echo 'IP address information detailed in IP Addr section'"
+  run_collect "IP Link Information" "ip link >/dev/null 2>&1 && echo 'IP link information detailed in IP Link section'"
+  run_collect "IP Route Information" "ip route >/dev/null 2>&1 && echo 'IP route information detailed in IP Route section'"
+  run_collect "Network Interface Status" "up_count=\$(ip -br addr show | grep UP | wc -l); total_count=\$(ip -br addr show | grep -v lo | wc -l); echo \"\$up_count/\$total_count non-loopback interfaces UP\""
+  run_collect "NIC Vendors Detected" "nics=''; for vid in \$NIC_VENDORS; do count=\$(lspci -d \${vid}: | wc -l); [ \$count -gt 0 ] && nics=\"\${nics}\${vid}(\$count) \"; done; [ -n \"\$nics\" ] 2>/dev/null && echo \"Supported NICs detected: \$nics\" || echo 'Supported NICs not detected (AMD/Broadcom/Mellanox)'"
+
+  # RDMA and InfiniBand
   run_collect "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l | awk '{if(\$1>0) print \$1 \" RDMA interfaces found\"; else print \"No RDMA interfaces found\"}'"
-  run_collect "RDMA Status" "ibstat >/dev/null; active=\$(ibstatus 2>/dev/null | grep -c -i 'ACTIVE'); rate=\$(ibstatus 2>/dev/null | grep -i 'rate' | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]' ); [[ \$active -gt 0 ]] && echo \"Detected \$active ACTIVE IB devices running at \$rate \" || echo 'Unable to detect'"
-  run_collect "RDMA Link Information" "rdma link 2>/dev/null >/dev/null 2>&1 && echo 'Output is detailed in the rdma link section' || echo 'Unable to detect'"
-  run_collect "RDMA GUIDs Information" "ibv_devices 2>/dev/null >/dev/null && echo 'Output is detailed in the IBdevices section' || echo 'Unable to detect'"
-  run_collect "RDMA Device Information" "ibv_devinfo 2>/dev/null >/dev/null && echo 'Output is detailed in the IBdevinfo section' || echo 'Unable to detect'"
-  run_collect "RDMA udev Rules" "found=0; for dir in /etc/udev/rules.d/ /lib/udev/rules.d/ /run/udev/rules.d/; do [ -d \"\$dir\" ] && grep -l -i -E 'rdma|infiniband|mlx|ionic' \"\$dir\"/*.rules && found=1 || true; done; [ \$found -eq 1 ] && echo 'RDMA udev rules found (details in section)' || echo 'No RDMA udev rules found'"
-  run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev >/dev/null && echo 'RDMA udev device info available (details in section)' || echo 'Unable to query udev info' || echo 'No RDMA devices found'"
+  run_collect "RDMA Link Status" "ibstat >dev/null 2>&1; active=\$(ibstat 2>/dev/null | grep -c -i 'ACTIVE'); rate=\$(ibstat 2>/dev/null | grep -i 'rate' | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]' ); [[ \$active -gt 0 ]] && echo \"Detected \$active ACTIVE IB devices running at \$rate \" || echo 'Unable to detect'"
+  run_collect "RDMA Link Detail" "rdma link >/dev/null 2>&1 && echo 'Detailed RDMA link info in rdma link section' || echo 'rdma not available'"
+  run_collect "RDMA Device GUIDs" "ibv_devices >/dev/null 2>&1 && echo 'RDMA device GUIDs in IBdevices section' || echo 'ibv_devices not available'"
+  run_collect "RDMA Device Info" "ibv_devinfo >/dev/null 2>&1 && echo 'Detailed RDMA device info in IBdevinfo section' || echo 'ibv_devinfo not available'"
+  run_collect "RDMA udev Rules" "found=0; for dir in /etc/udev/rules.d/ /lib/udev/rules.d/ /run/udev/rules.d/; do [ -d \"\$dir\" ] && grep -l -i -E 'rdma|infiniband|mlx|ionic|bnxt' \"\$dir\"/*.rules 2>/dev/null && found=1 || true; done; [ \$found -eq 1 ] && echo 'RDMA udev rules found (details in section)' || echo 'No RDMA udev rules found'"
+  run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev && echo 'udev info available (details in section)' || echo 'Unable to query udev' || echo 'No RDMA devices'"
+
+  # Networking Parameters
+  run_collect "TCP Read Buffer Sizes" "rmem=\$(sysctl net.ipv4.tcp_rmem | cut -d= -f2); [ -n \"\$rmem\" ] 2>/dev/null && echo \"tcp_rmem:\$rmem\" || echo 'Unable to detect'"
+  run_collect "TCP Write Buffer Sizes" "wmem=\$(sysctl net.ipv4.tcp_wmem | cut -d= -f2); [ -n \"\$wmem\" ] 2>/dev/null && echo \"tcp_wmem:\$wmem\" || echo 'Unable to detect'"
+  run_collect "Max Read Buffer Size" "rmem_max=\$(sysctl net.core.rmem_max | cut -d= -f2); [ -n \"\$rmem_max\" ] 2>/dev/null && echo \"rmem_max:\$rmem_max\" || echo 'Unable to detect'"
+  run_collect "Max Write Buffer Size" "wmem_max=\$(sysctl net.core.wmem_max | cut -d= -f2); [ -n \"\$wmem_max\" ] 2>/dev/null && echo \"wmem_max:\$wmem_max\" || echo 'Unable to detect'"
+  run_collect "Max Queue Backlog" "backlog=\$(sysctl net.core.netdev_max_backlog | cut -d= -f2); [ -n \"\$backlog\" ] 2>/dev/null && echo \"netdev_max_backlog:\$backlog\" || echo 'Unable to detect'"
+  run_collect "Network Sysctls Detail" "sysctl net.core net.ipv4.tcp 2>/dev/null && echo 'Full network sysctls in Network Sysctls section' || echo 'Unable to detect'"
+
+}
+
+# Generate detailed sections for specific checks
+generate_detailed_sections() {
+  echo -e "\n\n===== DETAILED DIAGNOSTIC SECTIONS =====" >> "$DETAILFILE"
+
+  # NUMA Topology Details
+  echo -e "\n===== NUMA Topology (numactl --hardware) =====" >> "$DETAILFILE"
+  numactl --hardware 2>&1 >> "$DETAILFILE" || echo "numactl not available" >> "$DETAILFILE"
+
+  # CPU Info
+  echo -e "\n===== CPU Information (lscpu) =====" >> "$DETAILFILE"
+  lscpu 2>&1 >> "$DETAILFILE" || echo "lscpu not available" >> "$DETAILFILE"
+
+  # C-States Detail
+  echo -e "\n===== CPU C-States Detail =====" >> "$DETAILFILE"
+  if [ -d /sys/devices/system/cpu/cpu0/cpuidle ]; then
+    for cpu in /sys/devices/system/cpu/cpu*/cpuidle; do
+      echo "CPU: $(basename $(dirname $cpu))" >> "$DETAILFILE"
+      for state in $cpu/state*; do
+        if [ -d "$state" ]; then
+          name=$(cat $state/name 2>/dev/null || echo "unknown")
+          disable=$(cat $state/disable 2>/dev/null || echo "unknown")
+          latency=$(cat $state/latency 2>/dev/null || echo "unknown")
+          echo "  $(basename $state): $name (disabled=$disable, latency=$latency us)" >> "$DETAILFILE"
+        fi
+      done
+    done 2>&1 >> "$DETAILFILE"
+  else
+    echo "C-states information not available" >> "$DETAILFILE"
+  fi
+
+  # Network Sysctls
+  echo -e "\n===== Network Kernel Parameters (sysctl) =====" >> "$DETAILFILE"
+  sysctl net.core net.ipv4.tcp 2>&1 >> "$DETAILFILE" || echo "sysctl not available" >> "$DETAILFILE"
+
+  # NIC to NUMA Mapping
+  echo -e "\n===== NIC to NUMA Node Mapping =====" >> "$DETAILFILE"
+  for vid in $NIC_VENDORS; do
+    lspci -d ${vid}: 2>/dev/null | while read line; do
+      bdf=$(echo "$line" | awk '{print $1}')
+      desc=$(echo "$line" | cut -d: -f2-)
+      numa=$(cat /sys/bus/pci/devices/0000:${bdf}/numa_node 2>/dev/null || echo "unknown")
+      echo "PCI $bdf (NUMA $numa): $desc" >> "$DETAILFILE"
+    done
+  done
+
+  # GPU to NUMA Mapping
+  echo -e "\n===== GPU to NUMA Node Mapping =====" >> "$DETAILFILE"
+  lspci -d $GPU_BDF 2>/dev/null | while read line; do
+    bdf=$(echo "$line" | awk '{print $1}')
+    desc=$(echo "$line" | cut -d: -f2-)
+    numa=$(cat /sys/bus/pci/devices/0000:${bdf}/numa_node 2>/dev/null || echo "unknown")
+    echo "PCI $bdf (NUMA $numa): $desc" >> "$DETAILFILE"
+  done
+
+  # IRQ Affinity Detail
+  echo -e "\n===== IRQ Affinity and NUMA Mapping =====" >> "$DETAILFILE"
+  if [ -d /sys/class/infiniband ]; then
+    for ib_dev in /sys/class/infiniband/*; do
+      dev_name=$(basename $ib_dev)
+      echo "Device: $dev_name" >> "$DETAILFILE"
+      for irq_dir in /proc/irq/*/; do
+        irq_num=$(basename $irq_dir)
+        if [ -f "$irq_dir/smp_affinity_list" ]; then
+          for action_file in $irq_dir/*; do
+            if [ -f "$action_file" ] && grep -q "$dev_name" "$action_file" 2>/dev/null; then
+              affinity=$(cat $irq_dir/smp_affinity_list 2>/dev/null || echo "unknown")
+              affinity_mask=$(cat $irq_dir/smp_affinity 2>/dev/null || echo "unknown")
+              # Determine NUMA node from CPU affinity
+              first_cpu=$(echo $affinity | cut -d, -f1 | cut -d- -f1)
+              numa_node="unknown"
+              if [ -f "/sys/devices/system/cpu/cpu${first_cpu}/node"* ] 2>/dev/null; then
+                for node_file in /sys/devices/system/cpu/cpu${first_cpu}/node*; do
+                  [ -f "$node_file" ] && numa_node=$(basename $(dirname $(readlink -f $node_file 2>/dev/null)) 2>/dev/null | sed 's/node//' || echo "unknown")
+                  break
+                done
+              fi
+              echo "  IRQ $irq_num: CPUs=$affinity (mask=$affinity_mask) NUMA~$numa_node" >> "$DETAILFILE"
+            fi
+          done
+        fi
+      done
+    done
+  else
+    echo "No InfiniBand devices found" >> "$DETAILFILE"
+  fi
+
+  # Mellanox Driver Parameters (mlx4_core or mlx5_core)
+  for mlx_driver in mlx5_core mlx4_core; do
+    lsmod | grep -q "$mlx_driver" && {
+      echo -e "\n===== Mellanox $mlx_driver Driver Parameters =====" >> "$DETAILFILE"
+      command -v systool >/dev/null 2>&1 && {
+        systool -m "$mlx_driver" -av 2>&1 >> "$DETAILFILE"
+      } || {
+        echo "systool not available; showing from /sys/module:" >> "$DETAILFILE"
+        [ -d "/sys/module/$mlx_driver/parameters" ] && {
+          for param in /sys/module/$mlx_driver/parameters/*; do
+            pname=$(basename $param)
+            pval=$(cat $param 2>/dev/null || echo "unknown")
+            echo "$pname = $pval" >> "$DETAILFILE"
+          done
+        }
+      }
+    }
+  done
+
+  # Broadcom Driver Parameters
+  if lsmod | grep -q bnxt_en; then
+    echo -e "\n===== Broadcom bnxt_en Driver Parameters =====" >> "$DETAILFILE"
+    if [ -d /sys/module/bnxt_en/parameters ]; then
+      for param in /sys/module/bnxt_en/parameters/*; do
+        pname=$(basename $param)
+        pval=$(cat $param 2>/dev/null || echo "unknown")
+        echo "$pname = $pval" >> "$DETAILFILE"
+      done
+    else
+      echo "No parameters found in /sys/module/bnxt_en/parameters" >> "$DETAILFILE"
+    fi
+  fi
+
+  # AMD Pensando Driver Parameters
+  if lsmod | grep -q ionic; then
+    echo -e "\n===== AMD Pensando ionic Driver Parameters =====" >> "$DETAILFILE"
+    if [ -d /sys/module/ionic/parameters ]; then
+      for param in /sys/module/ionic/parameters/*; do
+        pname=$(basename $param)
+        pval=$(cat $param 2>/dev/null || echo "unknown")
+        echo "$pname = $pval" >> "$DETAILFILE"
+      done
+    else
+      echo "No parameters found in /sys/module/ionic/parameters" >> "$DETAILFILE"
+    fi
+  fi
+
+  # PCIe Detailed Info (root only)
+  if [ "$EUID" -eq 0 ]; then
+    echo -e "\n===== PCIe Device Details (lspci -vvv for NICs) =====" >> "$DETAILFILE"
+    for vid in $NIC_VENDORS; do
+      lspci -d ${vid}: -vvv 2>&1 >> "$DETAILFILE"
+    done
+
+    echo -e "\n===== PCIe Device Details (lspci -vvv for GPUs) =====" >> "$DETAILFILE"
+    lspci -d 1002: -vvv 2>&1 >> "$DETAILFILE"
+  fi
+
+  # RDMA CM Details
+  echo -e "\n===== RDMA CM Connections (rdma cm show) =====" >> "$DETAILFILE"
+  rdma cm show 2>&1 >> "$DETAILFILE" || echo "rdma cm not available" >> "$DETAILFILE"
 }
 
 generate_report() {
+  # Add detailed sections before generating final report
+  generate_detailed_sections
+
   {
     echo "$BORDER"
     printf "%-30s| %-13s | %s\n" "Component" "Status" "Value"
@@ -157,4 +361,3 @@ main () {
 }
 
 main
-
