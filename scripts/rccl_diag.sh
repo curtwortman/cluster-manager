@@ -43,7 +43,7 @@ BORDER=$(printf '=%.0s' {1..119})
 NIC_VENDORS="1dd8 14e4 15b3"
 GPU_BDF="1002:"
 NIC_BDF="1dd8:"
-
+NIC_DRIVER="ionic"
 
 # Terminal colors
 GREEN=$(tput setaf 2)
@@ -126,20 +126,20 @@ collect_all() {
 
   # IRQ and Affinity
   run_collect "IRQ Balance Service" "systemctl is-active --quiet irqbalance 2>/dev/null && echo 'irqbalance is ACTIVE (may conflict with manual IRQ tuning)' || echo 'irqbalance is inactive (recommended for manual tuning)'"
-  run_collect "NIC IRQ Affinity" "[ -d /sys/class/infiniband ] && { ib_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$ib_dev\" ] && { irq_count=\$(grep -l \$ib_dev /proc/irq/*/mlx* | wc -l || echo 0); echo \"Found \$irq_count IRQs for \$ib_dev (detailed mapping in IRQ Affinity section)\"; } || echo 'IB devices not found'; } || echo 'No InfiniBand devices'"
+  run_collect "NIC IRQ Affinity" "[ -d /sys/class/infiniband ] && { ib_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$ib_dev\" ] && { irq_count=\$(grep -l \$ib_dev /proc/irq/*/\$NIC_DRIVER* | wc -l || echo 0); echo \"Found \$irq_count IRQs for \$ib_dev (detailed mapping in IRQ Affinity section)\"; } || echo 'IB devices not found'; } || echo 'No InfiniBand devices'"
 
   # PCIe Configuration (requires root)
   if [ "$EUID" -eq 0 ]; then
     run_collect "ACS Disabled" "lspci -vvv | grep -q 'SrcValid+' >/dev/null && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
-    run_collect "PCIe ASPM" "lspci -vvv | grep 'ASPM.*Disabled' >/dev/null &&  echo 'ASPM disabled' || echo 'ASPM enabled (recommended: disable ASPM for low latency)'"
+    run_collect "PCIe ASPM" "lspci -vvv | grep 'ASPM Disabled' >/dev/null && echo 'ASPM Disabled' || echo 'WARN:ASPM Enabled (recommended: disable ASPM for low latency)'"
     run_collect "PCIe Uncorrectable Errors" "uncorrectable=\$(dmesg 2>/dev/null | grep uncorrectable); echo \"\${uncorrectable:-No uncorrectable found}\""
     run_collect "GPU Link Speed" "lspci -d \$GPU_BDF -vvv | grep LnkSta: | grep -v '32GT' >/dev/null && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
     run_collect "GPU Link Width" "lspci -d \$GPU_BDF -vvv | grep LnkSta: | grep -v 'x16' >/dev/null && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
     run_collect "NIC Link Speed" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v '32GT' >/dev/null && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
     run_collect "NIC Link Width" "lspci -d \$NIC_BDF -vvv | grep LnkSta: | grep -v 'x16' >/dev/null && echo 'WARN: One or more NICs not at recommended x16 link width' || echo 'All NICs at x16 link width'"
-    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxPayload' | awk '{print \$2}'); echo \"MPS settings: \${mps:-see details}\" || echo \"MPS not set optimally (check lspci -vvv)\""
-    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxReadReq' | awk '{print \$2}'); echo \"MRRS settings: \${mrrs:-see details}\" || echo \"MRRS not set optimally (check lspci -vvv)\""
-    run_collect "NIC Relaxed Ordering" "relaxed=\$(lspci -d \$NIC_BDF -vvv | grep 'RelaxedOrd+' | awk '{print \$2}'); echo \"Relaxed Ordering enabled\" || echo \"Relaxed Ordering not enabled optimally (check lspci -vvv)\""
+    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxPayload' | grep -v 'DevCap'| awk '{print \$2}'); echo \"MPS settings: \${mps:-see details} bytes\" || echo \"MPS not set optimally (check lspci -vvv)\""
+    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF -vvv | grep 'MaxReadReq' | grep -v 'DevCap' | awk '{print \$5}'); echo \"MRRS settings: \${mrrs:-see details} bytes\" || echo \"MRRS not set optimally (check lspci -vvv)\""
+    run_collect "NIC Relaxed Ordering" "relaxed=\$(lspci -d \$NIC_BDF -vvv | grep 'RlxdOrd+' | awk '{print \$2}'); echo \"Relaxed Ordering enabled \${relaxed:-see details}\" || echo \"Relaxed Ordering not enabled optimally (check lspci -vvv)\""
   else
     run_collect "ACS Status" "echo 'Root access required for ACS check'"
     run_collect "PCIe ASPM" "echo 'Root access required for ASPM check'"
@@ -170,12 +170,12 @@ collect_all() {
   run_collect "RDMA udev Device Info" "first_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$first_dev\" ] && udevadm info --query=all --path=/sys/class/infiniband/\$first_dev && echo 'udev info available (details in section)' || echo 'Unable to query udev' || echo 'No RDMA devices'"
 
   # Networking Parameters
-  run_collect "TCP Read Buffer Sizes" "rmem=\$(sysctl net.ipv4.tcp_rmem | cut -d= -f2); [ -n \"\$rmem\" ] 2>/dev/null && echo \"tcp_rmem:\$rmem\" || echo 'Unable to detect'"
-  run_collect "TCP Write Buffer Sizes" "wmem=\$(sysctl net.ipv4.tcp_wmem | cut -d= -f2); [ -n \"\$wmem\" ] 2>/dev/null && echo \"tcp_wmem:\$wmem\" || echo 'Unable to detect'"
+  run_collect "Max Transmission Unit" "mtu=\$(ip link show | grep mtu | cut -d: -f2 | sort -n | head -1 | tr -d '[:space:]'); [ -n \"\$mtu\" ] 2>/dev/null && echo \"mtu:\$mtu\" || echo 'Unable to detect'"
   run_collect "Max Read Buffer Size" "rmem_max=\$(sysctl net.core.rmem_max | cut -d= -f2); [ -n \"\$rmem_max\" ] 2>/dev/null && echo \"rmem_max:\$rmem_max\" || echo 'Unable to detect'"
   run_collect "Max Write Buffer Size" "wmem_max=\$(sysctl net.core.wmem_max | cut -d= -f2); [ -n \"\$wmem_max\" ] 2>/dev/null && echo \"wmem_max:\$wmem_max\" || echo 'Unable to detect'"
   run_collect "Max Queue Backlog" "backlog=\$(sysctl net.core.netdev_max_backlog | cut -d= -f2); [ -n \"\$backlog\" ] 2>/dev/null && echo \"netdev_max_backlog:\$backlog\" || echo 'Unable to detect'"
-  run_collect "Network Sysctls Detail" "sysctl net.core net.ipv4.tcp 2>/dev/null && echo 'Full network sysctls in Network Sysctls section' || echo 'Unable to detect'"
+  run_collect "TCP Read Buffer Sizes" "rmem=\$(sysctl net.ipv4.tcp_rmem | cut -d= -f2); [ -n \"\$rmem\" ] 2>/dev/null && echo \"tcp_rmem:\$rmem\" || echo 'Unable to detect'"
+  run_collect "TCP Write Buffer Sizes" "wmem=\$(sysctl net.ipv4.tcp_wmem | cut -d= -f2); [ -n \"\$wmem\" ] 2>/dev/null && echo \"tcp_wmem:\$wmem\" || echo 'Unable to detect'"
 
 }
 
