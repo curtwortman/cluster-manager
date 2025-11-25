@@ -17,7 +17,6 @@
 #
 
 set -euo pipefail
-
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -129,24 +128,24 @@ collect_all() {
   # IRQ and Affinity
   run_collect "IRQ Balance Service" "irq_status=\$(systemctl is-active irqbalance); [ \"\$irq_status\" = \"active\" ] && echo 'irqbalance is ACTIVE (may conflict with manual IRQ tuning)' || echo 'WARN: irqbalance is inactive (recommended for manual tuning)'"
 
-  run_collect "NIC IRQ Affinity" "[ -d /sys/class/infiniband ] && { ib_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$ib_dev\" ] && { irq_count=\$(grep -l \$ib_dev /proc/irq/*/\$NIC_DRIVER* | wc -l); echo \"Found \$irq_count IRQs for \$ib_dev (detailed mapping in IRQ Affinity section)\"; } || echo 'IB devices not found'; } || echo 'No InfiniBand devices'"
+  run_collect "NIC IRQ Affinity" "[ -d /sys/class/infiniband ] && { ib_dev=\$(ls /sys/class/infiniband | head -n1); [ -n \"\$ib_dev\" ] && { irq_count=\$(grep -l \$ib_dev /proc/irq/*/\${NIC_DRIVER}* | wc -l); echo \"Found \$irq_count IRQs for \$ib_dev (detailed mapping in IRQ Affinity section)\"; } || echo 'IB devices not found'; } || echo 'No InfiniBand devices'"
 
   # PCIe Configuration (requires root)
   if [ "$EUID" -eq 0 ]; then
+    run_collect "PCIe Uncorrectable Errors" "err_count=\$(dmesg | grep -i uncorrectable | wc -l); [ \$err_count -gt 0 ] && echo \"WARN: \$err_count uncorrectable errors in dmesg\" || echo 'No uncorrectable PCIe transactions'"
     run_collect "ACS Disabled" "acs_check=\$(lspci -vvv | grep 'SrcValid+'); [ -n \"\$acs_check\" ] && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
     run_collect "PCIe ASPM" "aspm_check=\$(lspci -vvv | grep 'ASPM Disabled'); [ -n \"\$aspm_check\" ] && echo 'ASPM Disabled' || echo 'WARN: ASPM Enabled (recommended: disable ASPM for low latency)'"
-    run_collect "PCIe Uncorrectable Errors" "err_count=\$(dmesg | grep -i uncorrectable | wc -l); [ \$err_count -gt 0 ] && echo \"WARN: \$err_count uncorrectable errors in dmesg\" || echo 'No uncorrectable PCIe transactions'"
-    run_collect "GPU Link Speed" "gpu_speed=\$(lspci -d \$GPU_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$gpu_speed\" ] && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
-    run_collect "GPU Link Width" "gpu_width=\$(lspci -d \$GPU_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$gpu_width\" ] && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
-    run_collect "NIC Link Speed" "nic_speed=\$(lspci -d \$NIC_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$nic_speed\" ] && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
-    run_collect "NIC Link Width" "nic_width=\$(lspci -d \$NIC_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$nic_width\" ] && echo 'WARN: One or more NICs not at recommended x16 link width' || echo 'All NICs at x16 link width'"
-    run_collect "NIC Max Payload Size" "mps=\$(lspci -d \$NIC_BDF | grep 'MaxPayload' | grep -v 'DevCap' | awk '{print \$2}' | sort -u); [ -n \"\$mps\" ] && echo \"MPS: \$mps bytes\" || echo 'Unable to detect MPS'"
-    run_collect "NIC Max Read Request" "mrrs=\$(lspci -d \$NIC_BDF | grep 'MaxReadReq' | grep -v 'DevCap' | awk '{print \$5}' | sort -u); [ -n \"\$mrrs\" ] && echo \"MRRS: \$mrrs bytes\" || echo 'Unable to detect MRRS'"
-    run_collect "NIC Relaxed Ordering" "ro=\$(lspci -d \$NIC_BDF | grep 'RlxdOrd+'); [ -n \"\$ro\" ] && echo 'Relaxed Ordering enabled (optimal for RDMA)' || echo 'WARN: Relaxed Ordering not enabled (reduces DMA performance)'"
+    run_collect "GPU Link Speed" "gpu_speed=\$(lspci -vvv -d \$GPU_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$gpu_speed\" ] && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
+    run_collect "GPU Link Width" "gpu_width=\$(lspci -vvv -d \$GPU_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$gpu_width\" ] && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"
+    run_collect "NIC Link Speed" "nic_speed=\$(lspci -vvv -d \$NIC_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$nic_speed\" ] && echo 'WARN: One or more NICs not at recommended 32GT/s link speed' || echo 'All NICs running at 32GT/s'"
+    run_collect "NIC Link Width" "nic_width=\$(lspci -vvv -d \$NIC_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$nic_width\" ] && echo 'WARN: One or more NICs not at recommended x16 link width' || echo 'All NICs at x16 link width'"
+    run_collect "NIC Max Payload Size" "mps=\$(lspci -vvv -d \$NIC_BDF | grep MaxPayload | grep -v DevCap: | awk '{print \$2}' | sort -u); [ -n \"\$mps\" ] && echo \"\$mps bytes\" || echo 'Unable to detect MPS'"
+    run_collect "NIC Max Read Request" "mrrs=\$(lspci -vvv -d \$NIC_BDF | grep MaxReadReq | grep -v DevCap: | awk '{print \$5}' | sort -u); [ -n \"\$mrrs\" ] && echo \"\$mrrs bytes\" || echo 'Unable to detect MRRS'"
+    run_collect "NIC Relaxed Ordering" "ro=\$(lspci -vvv -d \$NIC_BDF | grep 'RlxdOrd+'); [ -n \"\$ro\" ] && echo 'Relaxed Ordering enabled (optimal for RDMA)' || echo 'WARN: Relaxed Ordering not enabled (reduces DMA performance)'"
   else
+    run_collect "PCIe Uncorrectable Errors" "echo 'Root access required for dmesg access'"
     run_collect "ACS Status" "echo 'Root access required for ACS check'"
     run_collect "PCIe ASPM" "echo 'Root access required for ASPM check'"
-    run_collect "PCIe Uncorrectable Errors" "echo 'Root access required for dmesg access'"
     run_collect "GPU Link Speed" "echo 'Root access required for PCIe checks'"
     run_collect "GPU Link Width" "echo 'Root access required for PCIe checks'"
     run_collect "NIC Link Speed" "echo 'Root access required for PCIe checks'"
@@ -164,13 +163,13 @@ collect_all() {
   run_collect "NIC Vendors Detected" "nics=''; for vid in \$NIC_VENDORS; do count=\$(lspci -d \${vid}: | wc -l); [ \$count -gt 0 ] && nics=\"\${nics}\${vid}(\$count) \"; done; [ -n \"\$nics\" ] && echo \"Supported NICs detected: \$nics\" || echo 'Supported NICs not detected (AMD/Broadcom/Mellanox)'"
 
   # NIC Driver Information
-  run_collect "Mellanox Driver" "lsmod | grep -q mlx5_core && { ver=\$(modinfo mlx5_core | grep '^version:' | awk '{print \$2}'); echo \"mlx5_core v\$ver loaded\"; } || lsmod | grep -q mlx4_core && { ver=\$(modinfo mlx4_core | grep '^version:' | awk '{print \$2}'); echo \"mlx4_core v\$ver loaded\"; } || echo 'Mellanox driver not loaded'"
-  run_collect "Broadcom Driver" "lsmod | grep -q bnxt_re && { ver=\$(modinfo bnxt_re | grep '^version:' | awk '{print \$2}'); echo \"bnxt_re v\$ver loaded\"; } || echo 'Broadcom driver not loaded'"
-  run_collect "AMD Pensando Driver" "lsmod | grep -q ionic_rdma && { ver=\$(modinfo ionic_rdma | grep '^version:' | awk '{print \$2}'); echo \"ionic_rdma v\$ver loaded\"; } || echo 'AMD Pensando driver not loaded'"
-  run_collect "TAWK-IPC Module" "lsmod | grep -q tawk_ipc && { ver=\$(dkms status | grep tawk-ipc | awk -F', ' '{print \$2}' | sort -u); echo \"tawk-ipc \$ver loaded\"; } || echo 'WARN: TAWK-IPC module not loaded (required for Pensando NICs)'"
+  run_collect "Mellanox Driver" "ver=\$(modinfo mlx5_core | grep '^version:' | awk '{print \$2}') && echo \"mlx5_core v\$ver loaded\" || echo 'Mellanox driver not loaded'"
+  run_collect "Broadcom Driver" "ver=\$(modinfo bnxt_re | grep '^version:' | awk '{print \$2}') && echo \"bnxt_re v\$ver loaded\" || echo 'Broadcom driver not loaded'"
+  run_collect "AMD Pensando Driver" "ver=\$(modinfo ionic_rdma | grep '^version:' | awk '{print \$2}') && echo \"ionic_rdma v\$ver loaded\" || echo 'AMD Pensando driver not loaded'"
+  run_collect "TAWK-IPC Module" "ver=\$(modinfo tawk-ipc | grep '^version:' | awk '{print \$2}') && echo \"tawk-ipc \$ver loaded\" || echo 'WARN: TAWK-IPC module not loaded (required for Pensando NICs)'"
 
   # NIC Firmware and Configuration (nicctl)
-  run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | tr '\\n' ' --'); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
+  run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | xargs); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
   run_collect "NIC Port Status" "ports=\$(nicctl show port | grep -c 'NIC'); [ -n \"\$ports\" ] && echo \"\$ports NIC ports (details in NIC Port section)\" || echo 'Unable to check'"
   run_collect "NIC PAUSE Frames" "pause_count=\$(nicctl show port statistics | grep -i pause | grep -v '0x0' | wc -l); [ \$pause_count -gt 0 ] && echo \"WARN: \$pause_count ports with PAUSE frames (check flow control)\" || echo 'No excessive PAUSE frames detected'"
   run_collect "QoS Configuration" "qos=\$(nicctl show qos | grep -q 'QoS config available'); [ \$qos -gt 0 ] && echo 'QoS config available (details in QoS section)' || echo 'QoS info not available'"
@@ -180,7 +179,7 @@ collect_all() {
   run_collect "NIC Auto-negotiation" "bad_intfs=''; for intf in \$(ip -o link show | awk -F': ' '{print \$2}' | grep -v '^lo\$'); do ethtool \$intf | grep -q 'Auto-negotiation: on' && bad_intfs=\"\${bad_intfs}\$intf \"; done; [ -n \"\$bad_intfs\" ] && echo \"WARN: Auto-neg enabled on: \$bad_intfs\" || echo 'Auto-negotiation disabled on all interfaces (recommended)'"
 
   # RDMA and InfiniBand
-  run_collect "RDMA Maximum Link Rate" "rate400=\$(ibstat | grep 'Rate: 400'); [ -n \"\$rate400\" ] && echo 'Maximum speed of 400Gbps detected' || echo 'WARN: 400Gbps not detected'"
+  run_collect "RDMA Maximum Link Rate" "rate=\$(ibstat | grep Rate: | awk '{print \$2}' | sort -u); [ \$rate -eq 400 ] && echo \"\$rate Gbps maximum speed detected\" || echo 'WARN: 400Gbps not detected'"
   run_collect "RDMA Interfaces" "ls /sys/class/infiniband/ | wc -l | awk '{if(\$1>0) print \$1 \" RDMA interfaces found\"; else print \"No RDMA interfaces found\"}'"
   run_collect "RDMA Link Status" "active=\$(ibstat | grep -c -i 'ACTIVE'); rate=\$(ibstat | grep -i 'rate' | cut -d: -f2 | sort -u | tr -d '[:space:]'); [ \$active -gt 0 ] && echo \"Detected \$active ACTIVE IB devices running at \$rate\" || echo 'Unable to detect'"
   run_collect "RDMA Link Detail" "rdma_link=\$(rdma link); [ -n \"\$rdma_link\" ] && echo 'Detailed RDMA link info in rdma link section' || echo 'rdma not available'"
@@ -268,7 +267,7 @@ generate_detailed_sections() {
     for ib_dev in /sys/class/infiniband/*; do
       dev_name=$(basename $ib_dev)
       echo "Device: $dev_name" >> "$DETAILFILE"
-      for irq_dir in /proc/irq/*/; do
+      for irq_dir in /proc/irq/*/${NIC_DRIVER}*; do
         irq_num=$(basename $irq_dir)
         if [ -f "$irq_dir/smp_affinity_list" ]; then
           for action_file in $irq_dir/*; do
@@ -359,7 +358,7 @@ generate_detailed_sections() {
 
   # ethtool Settings for RDMA interfaces
   echo -e "\n===== NIC Interface Settings (ethtool) =====" >> "$DETAILFILE"
-  for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
+  for iface in $(rdma link | awk '{ print $8}'); do
     echo "Interface: $iface" >> "$DETAILFILE"
     ethtool "$iface" 2>&1 >> "$DETAILFILE"
     echo "Ring parameters:" >> "$DETAILFILE"
