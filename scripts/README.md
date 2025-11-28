@@ -11,6 +11,7 @@ This directory contains automation scripts for RDMA/RCCL testing, system configu
 | [`run-rccl.sh`](run-rccl.sh) | Run RCCL benchmarks (all_reduce, all_gather, etc.) on specified nodes |
 | [`test-ib.sh`](test-ib.sh) | Orchestrate multiple IB tests with predefined test cases |
 | [`test-rccl.sh`](test-rccl.sh) | Orchestrate comprehensive RCCL benchmark test suites |
+| [`run-rdma.sh`](run-rdma.sh) | Run RDMA performance matrix tests |
 
 ## Configuration Scripts
 
@@ -22,12 +23,15 @@ This directory contains automation scripts for RDMA/RCCL testing, system configu
 | [`disable_acs.sh`](disable_acs.sh) | Disable ACS on all PCIe devices that support it (peer-to-peer) |
 | [`perf-config.sh`](perf-config.sh) | Apply runtime performance optimizations (CPU governor, hugepages, ulimits) |
 | [`rdma-tune.sh`](rdma-tune.sh) | RDMA performance tuning and optimization settings |
+| [`create_udev_rules.sh`](create_udev_rules.sh) | Create udev rules for network devices |
 
 ## Installation Scripts
 
 | Script | Description |
 |--------|-------------|
 | [`ainic_install.sh`](ainic_install.sh) | Install AI-NIC software package and drivers |
+| [`ainic_upgrade.sh`](ainic_upgrade.sh) | Upgrade AI-NIC software package |
+| [`anp_install.sh`](anp_install.sh) | Install ANP software |
 | [`amd_anp_install.sh`](amd_anp_install.sh) | Install AMD ANP (Accelerated Network Plugin) for RCCL |
 | [`mpi_ucx_install_v1.sh`](mpi_ucx_install_v1.sh) | Install MPI and UCX libraries with ROCm support |
 | [`perftest_install.sh`](perftest_install.sh) | Install RDMA perftest tools (ib_write_bw, ib_write_lat) |
@@ -48,6 +52,9 @@ This directory contains automation scripts for RDMA/RCCL testing, system configu
 | [`bios_settings.sh`](bios_settings.sh) | Display or configure BIOS settings |
 | [`compare_bios.py`](compare_bios.py) | Compare BIOS settings across multiple nodes |
 | [`config-perf.sh`](config-perf.sh) | Alternative performance configuration script |
+| [`rdma_client_debug.sh`](rdma_client_debug.sh) | Debug RDMA client connectivity |
+| [`rdma_server_debug.sh`](rdma_server_debug.sh) | Debug RDMA server connectivity |
+| [`smc_busscan.sh`](smc_busscan.sh) | Scan SMC bus for device topology |
 
 ## Analysis and Parsing Scripts
 

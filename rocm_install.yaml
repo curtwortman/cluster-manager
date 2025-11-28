@@ -18,7 +18,7 @@
 #       (set rocm_uninstall: true in vars or extra-vars)
 #
 # Tags:
-#   - rocm: Install ROCm package and prerequisites
+#   - rocm: Install ROCm package and prerequisite
 #   - amdgpu: Install AMDGPU driver, DKMS, kernel headers
 #   - grub_update: Update grub config and prompt reboot
 #   - uninstall: Uninstall ROCm packages and clean repos
@@ -28,8 +28,10 @@
   become: yes
 
   vars:
-    rocm_version: "7.0.1"
-    amdgpu_version: "30.10.1"
+    #rocm_version: "7.0.1"
+    #amdgpu_version: "30.10.1"
+    rocm_version: "7.1.1"
+    amdgpu_version: "30.20.1"
     rocm_uninstall: false
     update_grub: true
     grub_cmdline_linux_default: 'pci=realloc=off amd_iommu=on iommu=pt numa_balancing=disable'

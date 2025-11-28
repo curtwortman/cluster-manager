@@ -28,6 +28,9 @@ SRC_DIR=${3:-"/data/networking"}
 AINIC_PATH="${SRC_DIR}/${AINIC_FILE}"
 DEST_DIR="${TMP_DIR}/${AINIC_NAME}"
 
+# Convert AINIC_VERSION hyphens to dots for DKMS (e.g. 1.117.5-a-38 -> 1.117.5.a.38)
+DKMS_VERSION=${AINIC_VERSION//-/.}
+
 # Verify bundle file exists
 if [ ! -f "$AINIC_PATH" ]; then
   echo "ERROR: Bundle file not found: $AINIC_PATH"
@@ -39,34 +42,38 @@ echo "AMD Pollara AI-NIC Upgrade"
 echo "=========================================="
 echo "Source: $AINIC_PATH"
 echo "Extract to: $DEST_DIR"
+echo "DKMS Version: $DKMS_VERSION"
 echo ""
 
 # Create temporary directory
 mkdir -p "$TMP_DIR"
 
 # Extract AINIC bundle
-echo "Step 1: Extracting AINIC bundle..."
+echo "--- Extracting AINIC bundle..."
 tar -xzf "$AINIC_PATH" -C "$TMP_DIR"
 
 # Extract host software package
-echo "Step 2: Extracting host software package..."
+echo "--- Extracting host software package..."
 tar -xzf "$DEST_DIR/host_sw_pkg.tar.gz" -C "$DEST_DIR"
 
+# Remove existing host software
+echo "--- Removing existing host software and DKMS modules..."
+sudo dkms remove tawk-ipc/${DKMS_VERSION} --all || true
+sudo dkms remove pds/${DKMS_VERSION} --all || true
+
 # Install host software
-echo "Step 3: Installing AINIC host software..."
+echo "--- Installing AINIC host software..."
 cd "$DEST_DIR/host_sw_pkg"
-./install.sh -y || {
-  echo "WARNING: Host software installation encountered errors (may be expected)"
-}
+sudo ./install.sh -y
 
 # Install firmware
-echo "Step 4: Installing AINIC firmware..."
+echo "--- Installing AINIC firmware..."
 cd "$DEST_DIR"
 LOG_FILE="fw_update_to_${AINIC_NAME}.log"
 nicctl update firmware -i firmware/ainic_fw_salina.tar -l "$LOG_FILE"
 
 # Reset cards
-echo "Step 5: Resetting AI-NIC cards..."
+echo "--- Resetting AI-NIC cards..."
 nicctl reset card --all
 
 # Verify installation
@@ -79,18 +86,11 @@ if ! command -v nicctl >/dev/null 2>&1; then
   echo "ERROR: NICCTL not found in PATH!"
   exit 1
 fi
-
 echo "NICCTL Path: $(which nicctl)"
-echo ""
 echo "--- NICCTL Version ---"
 nicctl --version
-nicctl -v
-
-echo ""
 echo "--- Host Software Version ---"
 nicctl show version host-software
-
-echo ""
 echo "--- Firmware Version ---"
 nicctl show version firmware
 

@@ -34,8 +34,12 @@
     common_build: "/opt"
     ucx_version: "1.19.0"
     mpi_version: "5.0.8"
-    rccl_tag: "drop/2025-08"
-    anp_tag: "v1.1.0-5"
+    rccl_tag: "rocm-7.1.1"
+    anp_tag: "v1.3.0"
+    #rccl_tag: "rocm-7.0.2"
+    #anp_tag: "v1.2.0"
+    #rccl_tag: "drop/2025-08"
+    #anp_tag: "v1.1.0-5"
     osu_version: "7.5.1"
     rocm_path: "/opt/rocm"
 
@@ -125,7 +129,11 @@
         git clone https://github.com/ROCm/rccl.git
         cd rccl
         git checkout {{ rccl_tag }}
-        ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
+        if [ "{{ rccl_tag }}" == "v1.3.0" ]; then
+          ./install.sh -l --prefix build/ --disable-msccl-kernel
+        else
+          ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
+        fi
       changed_when: false
       tags: [all, rccl]
 
@@ -160,7 +168,10 @@
         export RCCL_HOME={{ common_build }}/rccl
         export MPI_LIB_PATH={{ common_build }}/ompi-{{ mpi_version }}/build/ompi/.libs/
         export MPI_INCLUDE={{ common_build }}/ompi-{{ mpi_version }}/install/include
-        sed -i '70,71d' Makefile
+        if [ "{{ anp_tag }}" == "v1.1.0-5" ]; then
+          sed -n '65,75p' Makefile
+          sed -i '70,71d' Makefile
+        fi
         make RCCL_HOME=$RCCL_HOME MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
       changed_when: false
       tags: [all, anp]
