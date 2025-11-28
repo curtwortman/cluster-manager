@@ -52,13 +52,13 @@ install_ompi() {
 install_rccl() {
     echo "--- Build RCCL"
     cd $WORKDIR
-    rm -rf rccl
-    git clone https://github.com/ROCm/rccl.git
-    cd rccl/
+    rm -rf rccl-${ROCM_VERSION}
+    git clone https://github.com/ROCm/rccl.git rccl-${ROCM_VERSION}
+    cd rccl-${ROCM_VERSION}
     git checkout ${RCCL_TAG}
     [[ $RCCL_TAG != "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
     [[ $RCCL_TAG == "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-msccl-kernel
-    export RCCL_INSTALL_DIR=${WORKDIR}/rccl/build/release
+    export RCCL_INSTALL_DIR=${WORKDIR}/rccl-${ROCM_VERSION}/build/release
     [ -d "$RCCL_INSTALL_DIR" ] || echo "Directory $RCCL_INSTALL_DIR not found!"
     cd $WORKDIR
 }
@@ -80,12 +80,12 @@ install_rccl_tests() {
 install_anp() {
     echo "--- Build ANP"
     cd $WORKDIR
-    rm -rf amd-anp
-    git clone https://github.com/rocm/amd-anp.git
-    cd amd-anp
+    rm -rf amd-anp-${ANP_TAG}
+    git clone https://github.com/rocm/amd-anp.git amd-anp-${ANP_TAG}
+    cd amd-anp-${ANP_TAG}
     git checkout tags/${ANP_TAG}
-    export RCCL_HOME=${WORKDIR}/rccl
-    export ROCM_PATH=/opt/rocm
+    export RCCL_HOME=${WORKDIR}/rccl-${ROCM_VERSION}
+    export ROCM_PATH=${ROCM_PATH}
     export MPI_LIB_PATH=${WORKDIR}/ompi-${OMPI_VERSION}/build/ompi/.libs/
     export MPI_INCLUDE=${WORKDIR}/ompi-${OMPI_VERSION}/install/include/
     [ -d "$RCCL_HOME" ] || echo "Directory $RCCL_HOME not found!"
@@ -94,8 +94,8 @@ install_anp() {
     [ -d "$MPI_INCLUDE" ] || echo "Directory $MPI_INCLUDE not found!"
     [[ $ANP_TAG == "v1.1.0-5" ]] && sed -n '65,75p' Makefile #TODO: double check to see if this is required
     [[ $ANP_TAG == "v1.1.0-5" ]] && sed -i '70,71d' Makefile
-    make RCCL_HOME=$RCCL_HOME MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
-    sudo make RCCL_HOME=$RCCL_HOME ROCM_PATH=/opt/rocm install
+    make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
+    sudo make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH install
     cd $WORKDIR
 }
 
