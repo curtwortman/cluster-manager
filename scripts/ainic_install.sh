@@ -9,8 +9,8 @@ UCX_VERSION="1.19.0"
 OMPI_VERSION="5.0.8"
 OMPI_MAJOR_VERSION="v5.0"
 
-ROCM_VERSION="7.1.1"; RCCL_TAG="ROCM-7.1.1"; ANP_TAG="v1.3.0"
-#ROCM_VERSION="7.0.2"; RCCL_TAG="ROCM-7.0.2"; ANP_TAG="v1.2.0"
+ROCM_VERSION="7.1.1"; RCCL_TAG="rocm-7.1.1"; ANP_TAG="v1.3.0"
+#ROCM_VERSION="7.0.2"; RCCL_TAG="rocm-7.0.2"; ANP_TAG="v1.2.0"
 #ROCM_VERSION="7.0.1"; RCCL_TAG="drop/2025-08"; ANP_TAG="v1.1.0-5"
 
 install_ucx() {
@@ -56,7 +56,7 @@ install_rccl() {
     git clone https://github.com/ROCm/rccl.git rccl-${ROCM_VERSION}
     cd rccl-${ROCM_VERSION}
     git checkout ${RCCL_TAG}
-    if [ $RCCL_TAG = "v1.3.0" ] ; then
+    if [ $RCCL_TAG = "rocm-7.1.1" ] ; then
       ./install.sh -l --prefix build/ --disable-msccl-kernel
     else
       ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
