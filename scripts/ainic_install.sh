@@ -56,8 +56,11 @@ install_rccl() {
     git clone https://github.com/ROCm/rccl.git rccl-${ROCM_VERSION}
     cd rccl-${ROCM_VERSION}
     git checkout ${RCCL_TAG}
-    [[ $RCCL_TAG != "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
-    [[ $RCCL_TAG == "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-msccl-kernel
+    if [ $RCCL_TAG = "v1.3.0" ] ; then
+      ./install.sh -l --prefix build/ --disable-msccl-kernel
+    else
+      ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
+    fi
     RCCL_INSTALL_DIR=${WORKDIR}/rccl-${ROCM_VERSION}/build/release
     [ -d "$RCCL_INSTALL_DIR" ] || echo "Directory $RCCL_INSTALL_DIR not found!"
     cd $WORKDIR
