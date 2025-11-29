@@ -1,8 +1,8 @@
 #!/bin/bash
 set -xe
 
-export WORKDIR=/opt
-export ROCM_PATH=/opt/rocm
+WORKDIR=/opt
+ROCM_PATH=/opt/rocm
 
 # Software Versions
 UCX_VERSION="1.19.0"
@@ -26,7 +26,7 @@ install_ucx() {
     ../configure --prefix=${WORKDIR}/ucx-${UCX_VERSION}/install --with-rocm=${ROCM_PATH}
     make -j 16
     make install
-    export UCX_INSTALL_DIR=${WORKDIR}/ucx-${UCX_VERSION}/install
+    UCX_INSTALL_DIR=${WORKDIR}/ucx-${UCX_VERSION}/install
     [ -d "$UCX_INSTALL_DIR" ] || echo "Directory $UCX_INSTALL_DIR not found!"
     cd $WORKDIR
 }
@@ -44,7 +44,7 @@ install_ompi() {
     ../configure --prefix=${WORKDIR}/ompi-${OMPI_VERSION}/install --with-ucx=${UCX_INSTALL_DIR} --disable-oshmem --disable-mpi-fortran
     make -j 16
     make install
-    export OMPI_INSTALL_DIR=${WORKDIR}/ompi-${OMPI_VERSION}/install
+    OMPI_INSTALL_DIR=${WORKDIR}/ompi-${OMPI_VERSION}/install
     [ -d "$OMPI_INSTALL_DIR" ] || echo "Directory $OMPI_INSTALL_DIR not found!"
     cd $WORKDIR
 }
@@ -58,7 +58,7 @@ install_rccl() {
     git checkout ${RCCL_TAG}
     [[ $RCCL_TAG != "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
     [[ $RCCL_TAG == "v1.3.0" ]] && ./install.sh -l --prefix build/ --disable-msccl-kernel
-    export RCCL_INSTALL_DIR=${WORKDIR}/rccl-${ROCM_VERSION}/build/release
+    RCCL_INSTALL_DIR=${WORKDIR}/rccl-${ROCM_VERSION}/build/release
     [ -d "$RCCL_INSTALL_DIR" ] || echo "Directory $RCCL_INSTALL_DIR not found!"
     cd $WORKDIR
 }
@@ -79,21 +79,21 @@ install_rccl_tests() {
 
 install_anp() {
     echo "--- Build ANP"
+    RCCL_HOME=${WORKDIR}/rccl-${ROCM_VERSION}
+    ROCM_PATH=${ROCM_PATH}
+    MPI_LIB_PATH=${WORKDIR}/ompi-${OMPI_VERSION}/build/ompi/.libs/
+    MPI_INCLUDE=${WORKDIR}/ompi-${OMPI_VERSION}/install/include/
     cd $WORKDIR
     rm -rf amd-anp-${ANP_TAG}
     git clone https://github.com/rocm/amd-anp.git amd-anp-${ANP_TAG}
     cd amd-anp-${ANP_TAG}
     git checkout tags/${ANP_TAG}
-    export RCCL_HOME=${WORKDIR}/rccl-${ROCM_VERSION}
-    export ROCM_PATH=${ROCM_PATH}
-    export MPI_LIB_PATH=${WORKDIR}/ompi-${OMPI_VERSION}/build/ompi/.libs/
-    export MPI_INCLUDE=${WORKDIR}/ompi-${OMPI_VERSION}/install/include/
+    [[ $ANP_TAG == "v1.1.0-5" ]] && sed -n '65,75p' Makefile #TODO: double check to see if this is required
+    [[ $ANP_TAG == "v1.1.0-5" ]] && sed -i '70,71d' Makefile
     [ -d "$RCCL_HOME" ] || echo "Directory $RCCL_HOME not found!"
     [ -d "$ROCM_PATH" ] || echo "Directory $ROCM_PATH not found!"
     [ -d "$MPI_LIB_PATH" ] || echo "Directory $MPI_LIB_PATH not found!"
     [ -d "$MPI_INCLUDE" ] || echo "Directory $MPI_INCLUDE not found!"
-    [[ $ANP_TAG == "v1.1.0-5" ]] && sed -n '65,75p' Makefile #TODO: double check to see if this is required
-    [[ $ANP_TAG == "v1.1.0-5" ]] && sed -i '70,71d' Makefile
     make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
     sudo make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH install
     cd $WORKDIR
