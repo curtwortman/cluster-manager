@@ -87,7 +87,7 @@
     - name: Build UCX
       shell: |
         set -ex
-        export ROCM_PATH={{ rocm_path }}
+        ROCM_PATH={{ rocm_path }}
         cd {{ common_build }}
         rm -rf ucx-{{ ucx_version }}
         mkdir -p ucx-{{ ucx_version }}
@@ -113,7 +113,7 @@
         tar -zxf openmpi-{{ mpi_version }}.tar.gz -C ompi-{{ mpi_version }} --strip-components=1
         cd ompi-{{ mpi_version }}
         mkdir build && cd build
-        export UCX_INSTALL_DIR={{ common_build }}/ucx-{{ ucx_version }}/install
+        UCX_INSTALL_DIR={{ common_build }}/ucx-{{ ucx_version }}/install
         ../configure --prefix={{ common_build }}/ompi-{{ mpi_version }}/install --with-ucx=${UCX_INSTALL_DIR} --disable-oshmem --disable-mpi-fortran
         make -j$(nproc) && make install
       changed_when: false
@@ -149,8 +149,8 @@
         git clone https://github.com/ROCm/rccl-tests
         cd rccl-tests
         rm -rf build
-        export OMPI_INSTALL_DIR={{ common_build }}/ompi-{{ mpi_version }}/install
-        export RCCL_INSTALL_DIR={{ common_build }}/rccl-{{ rccl_tag }}/build/release
+        OMPI_INSTALL_DIR={{ common_build }}/ompi-{{ mpi_version }}/install
+        RCCL_INSTALL_DIR={{ common_build }}/rccl-{{ rccl_tag }}/build/release
         make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j
       changed_when: false
       tags: [all, rccltest]
@@ -166,10 +166,10 @@
         git clone https://github.com/rocm/amd-anp.git amd-anp-{{ anp_tag }}
         cd amd-anp-{{ anp_tag }}
         git checkout tags/{{ anp_tag }}
-        export RCCL_HOME={{ common_build }}/rccl-{{ rccl_tag }}
-        export ROCM_PATH={{ rocm_path }}
-        export MPI_LIB_PATH={{ common_build }}/ompi-{{ mpi_version }}/build/ompi/.libs/
-        export MPI_INCLUDE={{ common_build }}/ompi-{{ mpi_version }}/install/include
+        RCCL_HOME={{ common_build }}/rccl-{{ rccl_tag }}
+        ROCM_PATH={{ rocm_path }}
+        MPI_LIB_PATH={{ common_build }}/ompi-{{ mpi_version }}/build/ompi/.libs/
+        MPI_INCLUDE={{ common_build }}/ompi-{{ mpi_version }}/install/include
         if [ "{{ anp_tag }}" = "v1.1.0-5" ]; then
           sed -n '65,75p' Makefile
           sed -i '70,71d' Makefile
