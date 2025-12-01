@@ -224,10 +224,10 @@ grep -e 'CONFIG_PCI_P2PDMA\|CONFIG_DMABUF_MOVE_NOTIFY\|CONFIG_UDMABUF' /boot/con
 **Build rdma-perftest for DMABuf:**
 
 ```bash
-export AINIC_DIR=${HOME}/ainic_sw
-cd ${AINIC_DIR}
+export COMMON_DIR=/opt
+cd $COMMON_DIR
 git clone https://github.com/ROCm/rdma-perftest.git
-export RDMA_PERFTEST=${AINIC_DIR}/rdma-perftest
+export RDMA_PERFTEST=${COMMON_DIR}/rdma-perftest
 cd $RDMA_PERFTEST
 ./autogen.sh
 ./configure --prefix=${RDMA_PERFTEST}/install -enable-rocm --with-rocm=/opt/rocm --enable-rocm-dmabuf
@@ -246,17 +246,28 @@ cd ${RDMA_PERFTEST}/install/bin
 
 ```bash
 numactl --cpunodebind=netdev:tw-eth0 --localalloc \
-    ${RDMA_PERFTEST}/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 --use_rocm_dmabuf
+    $RDMA_PERFTEST/install/bin/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 --use_rocm=0 --use_rocm_dmabuf
 ```
 
 **Client:**
 
 ```bash
 numactl --cpunodebind=netdev:tw-eth0 --localalloc \
-    ${RDMA_PERFTEST}/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109 --use_rocm=0 --use_rocm_dmabuf
+    $RDMA_PERFTEST/install/bin/ib_write_bw -d rdma0 -i 1 -D 60 -F -x 1 -q 4 -b --tclass 96 -s 1M --report_gbits -p 5001 10.24.16.109 --use_rocm=0 --use_rocm_dmabuf
 ```
 
-### RCCL Benchmarking
+### Single Node RCCL Benchmarking
+
+```bash
+ROCM_PATH=/opt/rocm
+RCCL_HOME_DIR=/opt/rccl
+export PATH=${ROCM_PATH}/bin:${PATH}
+export LD_LIBRARY_PATH=${ROCM_PATH}/lib:${LD_LIBRARY_PATH}
+export LD_PRELOAD=${RCCL_HOME_DIR}/build/release/librccl.so.1.0
+all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50
+```
+
+### Multi-Node RCCL Benchmarking
 
 **Pre-checks**
 

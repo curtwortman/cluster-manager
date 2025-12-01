@@ -62,7 +62,7 @@
     anp_tag: "v1.1.0-5"
     # Source files and repositories
     ainic_bundle_path: "/data/networking"
-    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
+    ainic_bundle_file: "ainic_bundle_1.117.5-a-38.tar.gz"
     ainic_tmp_dir: "/tmp"
     ainic_bundle_dir: "{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
     transferbench_repo: "https://github.com/ROCm/TransferBench.git"

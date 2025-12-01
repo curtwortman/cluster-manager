@@ -1,7 +1,7 @@
 # Pollara AI-NIC Host and Firmware Upgrade
 
 This document describes the process to upgrade AI NIC host and firmware images using provided bundles.
-The steps below assume access to the jump host and all relevant image tarballs in `/home/amd/ainic_sw/`.
+The steps below assume access to the jump host and all relevant image tarballs in `/opt/amd/`.
 
 ## Version Configuration
 
@@ -9,10 +9,10 @@ Set these variables at the beginning of your upgrade session to match your speci
 
 ```bash
 # Version variables - update these for your specific upgrade
-OLD_VERSION="1.110.1-a-1"
-NEW_VERSION="1.117.4-a-14"
+OLD_VERSION="1.117.1-a-63"
+NEW_VERSION="1.117.5-a-38"
 PI_IMAGE="naples_salina_a35_ainic.tar"
-BASE_DIR="/home/amd/ainic_sw"
+BASE_DIR="/opt/amd"
 ```
 
 ## Prerequisites
@@ -33,8 +33,8 @@ Check that NICs are running the old version before upgrade. Run:
 
 ```bash
 # Set version variables first
-OLD_VERSION="1.110.1-a-1"
-NEW_VERSION="1.117.4-a-14"
+OLD_VERSION="1.117.1-a-63"
+NEW_VERSION="1.117.5-a-38"
 
 sudo lspci -d 1dd8:1002 -vvv | grep -i fwv
 ```
@@ -49,10 +49,10 @@ Copy all required images to each host's `${BASE_DIR}/`:
 
 ```bash
 # Set variables
-OLD_VERSION="1.110.1-a-1"
-NEW_VERSION="1.117.4-a-14"
+OLD_VERSION="1.117.1-a-63"
+NEW_VERSION="1.117.5-a-38"
 PI_IMAGE="naples_salina_a35_ainic.tar"
-BASE_DIR="/home/amd/ainic_sw"
+BASE_DIR="/opt/amd"
 
 # Copy bundles to target host
 scp ${BASE_DIR}/ainic_bundle_${OLD_VERSION}.tar.gz ${TARGET_HOST}:${BASE_DIR}/
@@ -68,9 +68,9 @@ On each host:
 
 ```bash
 # Set variables
-OLD_VERSION="1.110.1-a-1"
-NEW_VERSION="1.117.4-a-14"
-BASE_DIR="/home/amd/ainic_sw"
+OLD_VERSION="1.117.1-a-63"
+NEW_VERSION="1.117.5-a-38"
+BASE_DIR="/opt/amd"
 
 # Extract old version bundle
 tar -zxvf ${BASE_DIR}/ainic_bundle_${OLD_VERSION}.tar.gz -C ${BASE_DIR}/
@@ -93,8 +93,8 @@ Navigate to the installer directory:
 
 ```bash
 # Set variables
-OLD_VERSION="1.110.1-a-1"
-BASE_DIR="/home/amd/ainic_sw"
+OLD_VERSION="1.117.1-a-63"
+BASE_DIR="/opt/amd"
 
 cd ${BASE_DIR}/ainic_bundle_${OLD_VERSION}/host_sw_pkg/
 ```
@@ -119,7 +119,7 @@ Check the host tools and firmware versions:
 
 ```bash
 # Set variables
-OLD_VERSION="1.110.1-a-1"
+OLD_VERSION="1.117.1-a-63"
 
 sudo nicctl -v
 sudo nicctl show version host-software
@@ -134,8 +134,8 @@ Confirm all match `${OLD_VERSION}`.
 
 ```bash
 # Set variables
-NEW_VERSION="1.117.4-a-14"
-BASE_DIR="/home/amd/ainic_sw"
+NEW_VERSION="1.117.5-a-38"
+BASE_DIR="/opt/amd"
 
 cd ${BASE_DIR}/ainic_bundle_${NEW_VERSION}/
 sudo nicctl update firmware -i firmware/ainic_fw_salina.tar -l fw_update_to_${NEW_VERSION}.log
@@ -152,8 +152,8 @@ Navigate to the new installer:
 
 ```bash
 # Set variables
-NEW_VERSION="1.117.4-a-14"
-BASE_DIR="/home/amd/ainic_sw"
+NEW_VERSION="1.117.5-a-38"
+BASE_DIR="/opt/amd"
 
 cd ${BASE_DIR}/ainic_bundle_${NEW_VERSION}/host_sw_pkg/
 ```
@@ -185,7 +185,7 @@ After reboot, confirm both host tools and card firmware are updated:
 
 ```bash
 # Set variables
-NEW_VERSION="1.117.4-a-14"
+NEW_VERSION="1.117.5-a-38"
 
 sudo nicctl show version firmware
 sudo nicctl show version host-software
@@ -202,8 +202,8 @@ Apply PI image upgrade:
 ```bash
 # Set variables
 PI_IMAGE="naples_salina_a35_ainic.tar"
-NEW_VERSION="1.117.4-a-14"
-BASE_DIR="/home/amd/ainic_sw"
+NEW_VERSION="1.117.5-a-38"
+BASE_DIR="/opt/amd"
 
 cd ${BASE_DIR}/
 sudo nicctl update firmware -i ${PI_IMAGE} -l fw_update_to_${NEW_VERSION}_based_pi.log
