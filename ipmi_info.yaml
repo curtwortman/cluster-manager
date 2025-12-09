@@ -1,0 +1,140 @@
+---
+# Playbook: IPMI BMC Information Extraction
+#
+# Description:
+#   Full IPMI BMC inventory with tagged tasks. Run specific info extraction
+#   or full inventory. Uses generic pattern: capture → extract → display.
+#
+# Example commands:
+#   ipmitool ... chassis status        # Power state
+#   ipmitool ... sensor list           # Health check
+#   ipmitool ... sel elist             # Recent events
+#   ipmitool ... fru print 0           # Asset tag
+#   ipmitool ... mc info               # BMC firmware [web:53]
+#
+# Usage:
+#   ansible-playbook ipmi_info.yaml
+#
+#   Specific tags:
+#     ansible-playbook ipmi_info.yaml --tags bmc_mac
+#     ansible-playbook ipmi_info.yaml --tags sensors
+#     ansible-playbook ipmi_info.yaml --tags "bmc_mac,summary"
+#
+#   Available tags:
+#     bmc_mac, sensors, sel, fru, bmc_info, summary, all
+#
+
+- name: IPMI BMC Information Extraction
+  hosts: bmc_servers
+  connection: local
+  gather_facts: no
+
+  tasks:
+    # LAN Configuration (required for bmc_mac)
+    - name: Get Full BMC LAN Configuration
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        lan print
+      register: lan_print
+      ignore_errors: true
+      tags: [bmc_mac, summary]
+
+    - name: Extract BMC MAC Address
+      shell: echo "{{ lan_print.stdout }}" | grep "MAC Address" | awk '{print $4}'
+      register: mac_result
+      ignore_errors: true
+      tags: [bmc_mac, summary]
+
+    # Power State
+    - name: Get Chassis Power Status
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        chassis status
+      register: chassis_status
+      ignore_errors: true
+      tags: [power]
+
+    # Sensor Monitoring
+    - name: Get Sensor List
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        sensor list | head -20
+      register: sensor_list
+      ignore_errors: true
+      tags: [sensors]
+
+    # System Event Log
+    - name: Get Recent SEL Events
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        sel elist | head -5
+      register: sel_events
+      ignore_errors: true
+      tags: [sel]
+
+    # FRU Inventory
+    - name: Get FRU Information
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        fru print 0
+      register: fru_info
+      ignore_errors: true
+      tags: [fru]
+
+    # BMC Info
+    - name: Get BMC Information
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        mc info
+      register: bmc_info
+      ignore_errors: true
+      tags: [bmc_info]
+
+    # Tagged Display Tasks
+    - name: Display BMC MAC Address
+      debug:
+        msg: "BMC {{ bmc_ip }} MAC: {{ mac_result.stdout | default('NOT FOUND') }}"
+      when: lan_print.rc == 0
+      tags: [bmc_mac]
+
+    - name: Format BMC Summary Line
+      debug:
+        msg: "{{ inventory_hostname }}    bmc_ip={{ bmc_ip }} bmc_mac={{ mac_result.stdout | default('NOT FOUND') }} bmc_user={{ bmc_user }} bmc_passwd={{ bmc_passwd }}"
+      when: lan_print.rc == 0
+      tags: [summary]
+
+    - name: Sensor Summary
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Sensors (first 5):
+          {{ sensor_list.stdout_lines[:5] | default(['NO SENSORS']) | list }}
+      when: sensor_list.rc == 0
+      tags: [sensors]
+
+    - name: SEL Events Summary
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Recent Events:
+          {{ sel_events.stdout_lines | default(['NO EVENTS']) | list }}
+      when: sel_events.rc == 0
+      tags: [sel]
+
+    - name: FRU Summary
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} FRU:
+          {{ fru_info.stdout_lines | select('match', 'Product Name|Serial|Part') | list }}
+      when: fru_info.rc == 0
+      tags: [fru]
+
+    - name: BMC Firmware Version
+      debug:
+        msg: "BMC {{ bmc_ip }} Firmware: {{ bmc_info.stdout_lines | select('match', 'Firmware Revision') | first | default('N/A') }}"
+      when: bmc_info.rc == 0
+      tags: [bmc_info]
+
+    - name: Report Failed BMC
+      debug:
+        msg: "FAILED BMC {{ bmc_ip }}: {{ lan_print.stderr | default('Connection failed') }}"
+      when: lan_print.rc != 0
+      tags: [summary, all]
