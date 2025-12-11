@@ -88,6 +88,9 @@
       - fio
       - libnuma-dev
       - ipmitool
+      - linux-tools-{{ ansible_kernel }}
+      - linux-headers-{{ ansible_kernel }}
+      - linux-modules-extra-{{ ansible_kernel }}
     python_packages:
       - huggingface_hub
       - hf_transfer
@@ -109,7 +112,6 @@
       - expect
       - pssh
       - policycoreutils
-      - ibverbs-utils
       - ucx-utils
       - rdmacm-utils
       - libnl-3-dev
@@ -120,6 +122,8 @@
       - lldpd
       - nmap
       - samba-common-bin
+      - ibverbs-utils
+      - infiniband-diags
 
   handlers:
     - name: update apt cache
@@ -234,4 +238,3 @@
       args:
         chdir: "/opt/ocp-diag-pcicrawler"
       tags: networking, all
-

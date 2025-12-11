@@ -42,7 +42,10 @@
     # Kernel Parameter Sets
     # ==============================================================================
 
-    # Base/default kernel options - always applied
+    # Base/default kernel options - always effective for both normal and recovery
+    grub_cmdline_linux: ""
+
+    # Base/default kernel options - applied during normal boot
     grub_cmdline_linux_default: "pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable cpufreq.default_governor=performance"
 
     # Optional device/PCI-related extras (enabled via grub_enable_optional)
@@ -112,13 +115,13 @@
       tags: grub_update
 
     # --------------------------------------------------------------------
-    # Command line merge/overwrite logic
+    # GRUB_CMDLINE_LINUX_DEFAULT - Command line merge/overwrite logic
     # --------------------------------------------------------------------
     - name: Confirm user to overwrite GRUB_CMDLINE_LINUX_DEFAULT
       ansible.builtin.pause:
         prompt: "Do you want to completely overwrite existing GRUB_CMDLINE_LINUX_DEFAULT? (yes/No)"
       register: grub_overwrite_confirm
-      when: grub_force_overwrite is defined and grub_force_overwrite
+      when: not grub_force_overwrite | bool
       run_once: true
       delegate_to: localhost
       tags: always
@@ -182,8 +185,91 @@
     - name: Apply updated GRUB_CMDLINE_LINUX_DEFAULT (if confirmed)
       ansible.builtin.lineinfile:
         path: /etc/default/grub
-        regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+        regexp: "^GRUB_CMDLINE_LINUX_DEFAULT="
         line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ grub_cmdline_final }}"'
+        backup: yes
+      when: grub_apply_confirm.user_input | default('') | lower == 'yes'
+      tags: grub_update
+
+    - name: Regenerate GRUB configuration after modifications
+      ansible.builtin.command: update-grub
+      when: grub_apply_confirm.user_input | default('') | lower == 'yes'
+      notify: reboot_suggestion
+      tags: grub_update
+
+    # --------------------------------------------------------------------
+    # GRUB_CMDLINE_LINUX - Command line merge/overwrite logic
+    # --------------------------------------------------------------------
+    - name: Confirm user to overwrite GRUB_CMDLINE_LINUX
+      ansible.builtin.pause:
+        prompt: "Do you want to completely overwrite existing GRUB_CMDLINE_LINUX? (yes/No)"
+      register: grub_overwrite_confirm
+      when: not grub_force_overwrite | bool
+      run_once: true
+      delegate_to: localhost
+      tags: always
+
+    - name: Determine overwrite or merge mode
+      ansible.builtin.set_fact:
+        grub_do_overwrite: "{{ grub_force_overwrite or (grub_overwrite_confirm.user_input | default('') | lower == 'yes') }}"
+      run_once: true
+      delegate_to: localhost
+      tags: always
+
+    - name: Gather existing GRUB_CMDLINE_LINUX
+      ansible.builtin.shell: |
+        grep '^GRUB_CMDLINE_LINUX=' /etc/default/grub | sed -E 's/^GRUB_CMDLINE_LINUX="?([^"]*)"?/\1/'
+      register: grub_existing_cmdline
+      changed_when: false
+      failed_when: false
+      tags: grub_update
+
+    - name: Compose list of active kernel parameters
+      ansible.builtin.set_fact:
+        grub_cmdline_active_list: >-
+          {{
+            [grub_cmdline_linux]
+            + ([grub_cmdline_linux_optional] if grub_enable_optional else [])
+            + ([grub_cmdline_recommended] if grub_enable_recommended else [])
+            + ([grub_cmdline_optional] if grub_enable_advanced else [])
+            + ([grub_cmdline_debug] if grub_enable_debug else [])
+          }}
+      tags: grub_update
+
+    - name: Generate final merged or overwritten GRUB_CMDLINE_LINUX
+      ansible.builtin.set_fact:
+        grub_cmdline_final: >-
+          {{
+            (grub_cmdline_active_list | join(' '))
+            if grub_do_overwrite
+            else
+            (
+              (grub_existing_cmdline.stdout.split() + (grub_cmdline_active_list | join(' ') | split(' ')))
+              | unique | join(' ')
+            )
+          }}
+      tags: grub_update
+
+    - name: Review current and proposed GRUB_CMDLINE before application
+      ansible.builtin.debug:
+        msg:
+          - "Current GRUB_CMDLINE_LINUX: {{ grub_existing_cmdline.stdout }}"
+          - "Proposed GRUB_CMDLINE_LINUX: {{ grub_cmdline_final }}"
+      tags: grub_update
+
+    - name: Request confirmation to apply GRUB changes
+      ansible.builtin.pause:
+        prompt: "Apply the proposed GRUB_CMDLINE_LINUX changes? (yes/No)"
+      register: grub_apply_confirm
+      run_once: true
+      delegate_to: localhost
+      tags: grub_update
+
+    - name: Apply updated GRUB_CMDLINE_LINUX (if confirmed)
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: "^GRUB_CMDLINE_LINUX="
+        line: 'GRUB_CMDLINE_LINUX="{{ grub_cmdline_final }}"'
         backup: yes
       when: grub_apply_confirm.user_input | default('') | lower == 'yes'
       tags: grub_update

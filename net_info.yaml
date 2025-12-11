@@ -27,6 +27,28 @@
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       tags: [always]
 
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0755"
+        owner: "{{ ansible_env.USER }}"
+        group: "{{ ansible_env.USER }}"
+      become: yes
+      tags: [always]
+
+    - name: Ensure netplan directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_netplan_dir }}"
+        state: directory
+        mode: "0755"
+        owner: "{{ ansible_env.USER }}"
+        group: "{{ ansible_env.USER }}"
+      become: yes
+      tags: [always]
+
   vars:
     playname: "net_info"
     remote_results_dir: "/data/results/{{ playname }}"
@@ -34,9 +56,9 @@
     summary_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_summary.txt"
     detail_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_details.txt"
     combined_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}.txt"
+    local_netplan_dir: "./results/netplan"
 
   tasks:
-
     - name: Ensure remote and local directories exist
       file:
         path: "{{ item.path }}"
@@ -45,7 +67,8 @@
       loop:
         - { path: "{{ remote_results_dir }}", mode: "0777" }
         - { path: "{{ local_results_dir }}", mode: "0755" }
-      delegate_to: "{{ 'localhost' if item.path == local_results_dir else inventory_hostname }}"
+        - { path: "{{ local_netplan_dir }}", mode: "0755" }
+      delegate_to: "{{ 'localhost' if item.path in [local_results_dir, local_netplan_dir] else inventory_hostname }}"
       tags: [always]
 
     # ---------------------
@@ -155,6 +178,24 @@
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
       when: "'detailed_json' in ansible_run_tags"
       tags: detailed_json
+
+    # ---------------------
+    # Netplan Capture
+    # ---------------------
+    - name: Find netplan configuration file
+      find:
+        paths: /etc/netplan
+        patterns: "*.yaml,*.yml"
+      register: netplan_files
+      tags: netplan
+
+    - name: Fetch netplan configuration
+      fetch:
+        src: "{{ netplan_files.files[0].path }}"
+        dest: "{{ local_netplan_dir }}/{{ ansible_hostname }}.netplan.yaml"
+        flat: yes
+      when: netplan_files.matched > 0
+      tags: netplan
 
   post_tasks:
     # ---------------------

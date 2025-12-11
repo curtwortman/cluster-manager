@@ -32,22 +32,23 @@
   vars:
     # User Specified Build Parameters
     common_build: "/opt"
-    #rocm_version: "7.1.1"
-    rocm_version: "7.0.1"
+    rocm_version: "7.1.1"
+    #rocm_version: "7.0.1"
     ucx_version: "1.19.0"
     mpi_version: "5.0.8"
     rocm_path: "/opt/rocm-{{ rocm_version }}"
-    rccl_tag: "drop/2025-08"
+    #rccl_tag: "drop/2025-08"
     #rccl_tag: "rocm-7.0.2"
-    #rccl_tag: "rocm-{{ rocm_version }}"
-    anp_tag: "v1.1.0-5"
+    rccl_tag: "rocm-{{ rocm_version }}"
+    #anp_tag: "v1.1.0-5"
     #anp_tag: "v1.2.0"
-    #anp_tag: "v1.3.0"
+    anp_tag: "v1.3.0"
     osu_version: "7.5.1"
+    ainic_version: "1.117.5-a-45"
 
     # AINIC configuration
     ainic_bundle_path: "/data/networking"
-    ainic_bundle_file: "ainic_bundle_1.117.4-a-14.tar.gz"
+    ainic_bundle_file: "ainic_bundle_{{ ainic_version }}.tar.gz"
     ainic_tmp_dir: "/tmp"
 
     # Build sources

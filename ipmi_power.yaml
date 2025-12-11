@@ -34,38 +34,52 @@
   gather_facts: no
 
   tasks:
-    - name: Check Power Status
+    - name: Get Chassis Power Status
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power status
-      register: status
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis status
+      register: chassis_status
       ignore_errors: true
+      tags: [status]
 
-    - debug:
-        msg: "{{ status.stdout_lines }}"
+    - name: Chassis Power Summary
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Status:
+          {{ chassis_status.stdout_lines | default(['NO STATUS']) | list }}
+      when: chassis_status.rc == 0
+      tags: [status]
 
     - name: Power On Server
       shell: >
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
       register: on_result
       ignore_errors: true
-      when: ansible_run_tags is defined and 'on' in ansible_run_tags
-      tags: on
+      when: ansible_run_tags is defined and 'power_on' in ansible_run_tags
+      tags: [power_on]
 
-    - debug:
-        msg: "{{ on_result.stdout_lines }}"
-      tags: on
+    - name: Report Power On Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power On:
+          {{ on_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: on_result.rc is defined
+      tags: [power_on]
 
     - name: Power Off Server
       shell: >
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
       register: off_result
       ignore_errors: true
-      when: ansible_run_tags is defined and 'off' in ansible_run_tags
-      tags: off
+      when: ansible_run_tags is defined and 'power_off' in ansible_run_tags or 'shutdown' in ansible_run_tags
+      tags: [power_off, shutdown]
 
-    - debug:
-        msg: "{{ off_result.stdout_lines }}"
-      tags: off
+    - name: Report Power Off Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Off:
+          {{ off_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: off_result.rc is defined
+      tags: [power_off, shutdown]
 
     - name: Power Cycle Server
       shell: >
@@ -73,11 +87,15 @@
       register: cycle_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'cycle' in ansible_run_tags
-      tags: cycle
+      tags: [cycle]
 
-    - debug:
-        msg: "{{ cycle_result.stdout_lines }}"
-      tags: cycle
+    - name: Report Power Cycle Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Cycle:
+          {{ cycle_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: cycle_result.rc is defined
+      tags: [cycle]
 
     - name: Power Reset Server (Hard Reset)
       shell: >
@@ -85,11 +103,15 @@
       register: reset_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'reset' in ansible_run_tags
-      tags: reset
+      tags: [reset]
 
-    - debug:
-        msg: "{{ reset_result.stdout_lines }}"
-      tags: reset
+    - name: Report Power Reset Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Reset:
+          {{ reset_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: reset_result.rc is defined
+      tags: [reset]
 
     - name: Power Soft (ACPI Soft-Shutdown)
       shell: >
@@ -97,11 +119,15 @@
       register: soft_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'soft' in ansible_run_tags
-      tags: soft
+      tags: [soft]
 
-    - debug:
-        msg: "{{ soft_result.stdout_lines }}"
-      tags: soft
+    - name: Report Power Soft Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Soft:
+          {{ soft_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: soft_result.rc is defined
+      tags: [soft]
 
     - name: Power Diagnostic Interrupt
       shell: >
@@ -109,8 +135,12 @@
       register: diag_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'diag' in ansible_run_tags
-      tags: diag
+      tags: [diag]
 
-    - debug:
-        msg: "{{ diag_result.stdout_lines }}"
-      tags: diag
+    - name: Report Power Diag Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Diag:
+          {{ diag_result.stdout_lines | default(['NO OUTPUT']) | list }}
+      when: diag_result.rc is defined
+      tags: [diag]

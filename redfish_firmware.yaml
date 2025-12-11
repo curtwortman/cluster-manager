@@ -58,7 +58,7 @@
 
   vars:
     local_results_dir: "./results/redfish"
-    inventory_dumpfile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
+    inventory_savefile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
     bios_savefile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
     bios_goldenfile: "{{ local_results_dir}}/bios-goldenfile.json"
     bios_loadfile: "{{ local_results_dir}}/bios-delta-attributes.json"
@@ -285,6 +285,7 @@
     - name: Load BIOS settings file for update
       set_fact:
         bios_attributes: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Show the debug info message
@@ -296,6 +297,7 @@
           - "BIOS Load File: {{ bios_loadfile }}"
           - "BIOS attributes: {{ bios_attributes | to_json }}"
           - ""
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Update BIOS settings using curl
@@ -308,6 +310,8 @@
           }
         }'
         curl -ks -u {{ bmc_user }}:{{ bmc_passwd }} -X PATCH -H "Content-Type: application/json" -d "$PATCH_DATA" https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
+      tags: bios_load
 
     - name: Update BIOS settings using uri
       uri:
@@ -326,6 +330,7 @@
         body_format: json
         status_code: [200, 202]
       register: bios_settings
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Reboot the system if BIOS changes were applied

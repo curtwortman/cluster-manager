@@ -18,8 +18,8 @@
       shell: |
         {
           set -x
-          echo ""
-          sudo chown -R 
+          hostname
+          cat /proc/cmdline
         } 2>&1
       register: shell_display
       changed_when: false
@@ -27,4 +27,3 @@
     - name: Display shell output
       ansible.builtin.debug:
         msg: "{{ shell_display.stdout_lines }}"
-

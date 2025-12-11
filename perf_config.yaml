@@ -94,16 +94,14 @@
       tags:
         - runtime
 
-    - name: Set ulimits to unlimited nofile and 1GB memlock
+    - name: Set ulimits to unlimited memlock and nofile (best effort runtime)
       shell: |
-        SOFT_MEMLOCK=unlimited
-        HARD_MEMLOCK=unlimited
-        SOFT_NOFILE=1048576  # 1GB
-        HARD_NOFILE=1048576  # 1GB
-        ulimit -Sn $SOFT_NOFILE
-        #ulimit -Hn $HARD_NOFILE
-        ulimit -Sl $SOFT_MEMLOCK
-        ulimit -Hl $HARD_MEMLOCK
+        ulimit -Sl unlimited
+        ulimit -Hl unlimited || true
+        ulimit -Sn 1048576
+        ulimit -Hn 1048576 || true
+      become: yes
+      ignore_errors: yes
       tags:
         - runtime
 
@@ -119,7 +117,7 @@
           root            hard    memlock          unlimited
           root            soft    nofile           1048576
           root            hard    nofile           1048576
-        mode: '0644'
+        mode: "0644"
       become: yes
       tags:
         - persistent

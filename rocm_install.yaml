@@ -33,8 +33,8 @@
     rocm_version: "7.1.1"
     amdgpu_version: "30.20.1"
     rocm_uninstall: false
-    update_grub: true
-    grub_cmdline_linux_default: 'pci=realloc=off amd_iommu=on iommu=pt numa_balancing=disable'
+    update_grub: false
+    grub_cmdline_linux_default: "pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable"
     python_pkgs:
       - python3-setuptools
       - python3-wheel
@@ -63,7 +63,7 @@
       file:
         path: /etc/apt/keyrings
         state: directory
-        mode: '0755'
+        mode: "0755"
       tags: [rocm, amdgpu]
 
     - name: Download ROCm GPG key into keyring
@@ -124,6 +124,7 @@
         name:
           - rocm-validation-suite
           - rocm-bandwidth-test
+          - rocm-dev
         state: latest
       tags: rocm
 
@@ -137,7 +138,9 @@
 
     - name: Install AMDGPU dkms driver
       apt:
-        name: amdgpu
+        name:
+          - amdgpu
+          - amdgpu-dkms
         state: latest
       tags: amdgpu
 
@@ -146,7 +149,7 @@
         - name: Set grub kernel command line
           lineinfile:
             path: /etc/default/grub
-            regexp: '^GRUB_CMDLINE_LINUX_DEFAULT='
+            regexp: "^GRUB_CMDLINE_LINUX_DEFAULT="
             line: 'GRUB_CMDLINE_LINUX_DEFAULT="{{ grub_cmdline_linux_default }}"'
             backup: yes
         - name: Run update-grub command

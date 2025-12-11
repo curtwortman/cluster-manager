@@ -25,7 +25,7 @@
 - name: Deploy User Setup
   hosts: ubuntu_servers
   gather_facts: true
-  become_user: "{{ user | default(ansible_user) }}"
+  become: yes
   vars:
     user: "{{ user | default(ansible_user) }}"
     local_home: "{{ lookup('env', 'HOME') }}"
@@ -38,6 +38,7 @@
         path: "{{ local_home }}/.bash_aliases"
       delegate_to: localhost
       register: local_bash_aliases
+      become: no
       tags: copy_bash_aliases
 
     - name: Copy .bash_aliases to remote home as user
@@ -46,7 +47,7 @@
         dest: "{{ user_home }}/.bash_aliases"
         owner: "{{ user }}"
         group: "{{ user }}"
-        mode: '0644'
+        mode: "0644"
       when: local_bash_aliases.stat.exists
       tags: copy_bash_aliases
 
@@ -59,7 +60,7 @@
     - name: Update HF_HOME points to default if set incorrectly
       lineinfile:
         path: "{{ user_home }}/.bashrc"
-        regexp: '^export HF_HOME='
+        regexp: "^export HF_HOME="
         line: "export HF_HOME={{ hf_home }}"
       when:
         - hf_home_set.stdout != ""
@@ -80,7 +81,7 @@
         state: directory
         owner: "{{ user }}"
         group: "{{ user }}"
-        mode: '0755'
+        mode: "0755"
       tags: create_workspace
 
     - name: Check if local .gitconfig exists
@@ -88,6 +89,7 @@
         path: "{{ local_home }}/.gitconfig"
       delegate_to: localhost
       register: local_gitconfig
+      become: no
       tags: copy_git
 
     - name: Copy .gitconfig to remote if present
@@ -96,7 +98,7 @@
         dest: "{{ user_home }}/.gitconfig"
         owner: "{{ user }}"
         group: "{{ user }}"
-        mode: '0644'
+        mode: "0644"
       when: local_gitconfig.stat.exists
       tags: copy_git
 
@@ -105,6 +107,7 @@
         path: "{{ local_home }}/.git-credentials"
       delegate_to: localhost
       register: local_git_credentials
+      become: no
       tags: copy_git
 
     - name: Copy .git-credentials to remote if present
@@ -113,7 +116,7 @@
         dest: "{{ user_home }}/.git-credentials"
         owner: "{{ user }}"
         group: "{{ user }}"
-        mode: '0600'
+        mode: "0600"
       when: local_git_credentials.stat.exists
       tags: copy_git
 
@@ -122,6 +125,12 @@
       environment:
         HOME: "{{ user_home }}"
       tags: copy_git, clone_utils
+
+    - name: Ensure user shell is set to /bin/bash
+      user:
+        name: "{{ user }}"
+        shell: /bin/bash
+      tags: always
 
     - name: Check git remote access (authentication)
       command: timeout 15 git -c core.askPass= ls-remote {{ utils_repo }}
@@ -136,20 +145,31 @@
     - name: Debug git auth failure info
       debug:
         var: git_auth_check
-      when: git_auth_check.rc != 0
+      when: git_auth_check.rc is defined and git_auth_check.rc != 0
       tags: clone_utils
 
     - name: Fail if git authentication fails
       fail:
         msg: "Git authentication failed or repo inaccessible."
-      when: git_auth_check.rc != 0
+      when: git_auth_check.rc is defined and git_auth_check.rc != 0
       tags: clone_utils
 
-    - name: Clone or update utils repo in workspace as user
+    - name: Clone or update utils repo in workspace
       git:
         repo: "{{ utils_repo }}"
         dest: "{{ user_home }}/workspace/utils"
         version: main
         update: yes
         accept_hostkey: yes
+      environment:
+        HOME: "{{ user_home }}"
       tags: clone_utils
+
+    - name: Recursively fix ownership of workspace
+      file:
+        path: "{{ user_home }}/workspace"
+        state: directory
+        owner: "{{ user }}"
+        group: "{{ user }}"
+        recurse: yes
+      tags: clone_utils, create_workspace

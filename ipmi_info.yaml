@@ -53,6 +53,14 @@
       register: chassis_status
       ignore_errors: true
       tags: [power]
+    
+    - name: Chassis Power Summary
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Power Status:
+          {{ chassis_status.stdout_lines | default(['NO STATUS']) | list }}
+      when: chassis_status.rc == 0
+      tags: [power]
 
     # Sensor Monitoring
     - name: Get Sensor List

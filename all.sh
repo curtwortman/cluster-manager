@@ -9,3 +9,4 @@ ansible-playbook reboot_shutdown.yaml
 ansible-playbook packages_install.yaml
 ansible-playbook metrics_install.yaml
 ansible-playbook networking_install.yaml
+ansible-playbook perf_config.yaml
