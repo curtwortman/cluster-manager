@@ -19,12 +19,11 @@
 #
 
 # Default parameters
-DEV="rdma0"
-SERVER_IP="10.24.16.109"
-CLIENT_IP="10.24.16.110"
-QP="4"
-
-PERFTEST_DIR=/opt/rdma-perftest/install/bin
+DEV=${DEV:-"rdma0"}
+SERVER_IP=${SERVER_IP:-"10.24.16.109"}
+CLIENT_IP=${CLIENT_IP:-"10.24.16.110"}
+QP=${QP:-"4"}
+PERFTEST_DIR=${PERFTEST_DIR:-"/usr/bin"}
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -63,6 +62,8 @@ run_bandwidth_test() {
   sleep 3
 
   echo "INFO: Running bandwidth client on $CLIENT_IP connecting to $SERVER_IP device $DEV port $port"
+  echo "INFO: Duration: $duration seconds"
+  echo "INFO: Timeout: $timeout seconds"
   mpirun -np 1 -host "$CLIENT_IP" --timeout $timeout \
     $PERFTEST_DIR/ib_write_bw -d $DEV -i $ib_port -D $duration -F -x 1 -q $QP -b --tclass $tclass -s $rate --report_gbits -p $port --out_json --out_json_file=/tmp/$client_json "$SERVER_IP"
 
@@ -95,6 +96,8 @@ run_latency_test() {
   sleep 3
 
   echo "INFO: Running latency client on $CLIENT_IP connecting to $SERVER_IP device $DEV"
+  echo "INFO: Duration: $duration seconds"
+  echo "INFO: Timeout: $timeout seconds"
   mpirun -np 1 -host "$CLIENT_IP" --timeout "$timeout" \
     $PERFTEST_DIR/ib_write_lat -d $DEV -i $ib_port -n $iterations --out_json --out_json_file=/tmp/$client_json "$SERVER_IP"
 
@@ -112,4 +115,3 @@ main() {
 }
 
 main
-

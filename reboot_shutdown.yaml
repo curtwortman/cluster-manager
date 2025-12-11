@@ -51,10 +51,12 @@
         pre_reboot_delay: "{{ reboot_params.pre_reboot_delay }}"
         post_reboot_delay: "{{ reboot_params.post_reboot_delay }}"
         test_command: "{{ reboot_params.test_command }}"
-      when: ansible_run_tags is not defined or 'reboot' in ansible_run_tags
+      when:
+        - "'shutdown' not in ansible_run_tags"
+        - "'off' not in ansible_run_tags"
+        - "'shutdown_off' not in ansible_run_tags"
       tags:
         - reboot
-        - always
 
     - name: Show system info after reboot
       debug:

@@ -68,7 +68,7 @@ run_collect() {
   [[ -n "$out" ]] && summary=$(echo "$summary_out" | head -n1) || summary="Unable to detect"
 
   # WARN detection regex - more precise to avoid false positives
-  if echo "$summary" | grep -qiE "(^|[[:space:]])(error|unable|warn|missing|failed|no such|may impact|mismatch)|not\s+(found|detected|available|set|enabled|loaded|running|installed|at\s+(recommended|max|optimal))"; then
+  if echo "$summary" | grep -qiE "(^|[[:space:]])(error|unable|warn|missing|failed|no such|may impact|mismatch|Root access required)|not\s+(found|detected|available|set|enabled|loaded|running|installed|at\s+(recommended|max|optimal))"; then
     status="WARN"
     color=$(tput setaf 3)
   else
@@ -95,7 +95,7 @@ collect_all() {
 
   # ROCm and GPU Information
   run_collect "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
-  run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"j/diab
+  run_collect "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
   run_collect "RCCL Version" "[ -f \"$RCCL_LIB\" ] && strings \"$RCCL_LIB\" | grep 'RCCL version' || echo 'Unable to detect (RCCL_PATH may not be set)'"
   run_collect "RCCL Library Path" "ldconfig -p 2>/dev/null | grep -q librccl && { rccl_path=\$(ldconfig -p | grep librccl | head -1 | awk '{print \$NF}'); echo \"librccl found at \$rccl_path\"; } || echo 'WARN: librccl not in ldconfig cache (set LD_LIBRARY_PATH)'"
   run_collect "Vram Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Memory Usage is detailed in the Vram Information section' || echo 'Unable to detect'"
@@ -171,9 +171,9 @@ collect_all() {
   # NIC Firmware and Configuration (nicctl)
   run_collect "NIC Firmware Version" "fw_info=\$(nicctl show version host-software | xargs); [ -n \"\$fw_info\" ] && echo \"\$fw_info\" || echo 'Unable to check'"
   run_collect "NIC Port Status" "ports=\$(nicctl show port | grep -c 'NIC'); [ -n \"\$ports\" ] && echo \"\$ports NIC ports (details in NIC Port section)\" || echo 'Unable to check'"
-  run_collect "NIC PAUSE Frames" "pause_count=\$(nicctl show port statistics | grep -i pause | grep -v '0x0' | wc -l); [ \$pause_count -gt 0 ] && echo \"WARN: \$pause_count ports with PAUSE frames (check flow control)\" || echo 'No excessive PAUSE frames detected'"
-  run_collect "QoS Configuration" "qos=\$(nicctl show qos | grep -q 'QoS config available'); [ \$qos -gt 0 ] && echo 'QoS config available (details in QoS section)' || echo 'QoS info not available'"
-  run_collect "ECN/CNP Activity" "ecn_count=\$(nicctl show rdma queue-pair --state active | grep -i ecn | grep -v '0x0' | wc -l); [ \$ecn_count -gt 0 ] && echo \"WARN: \$ecn_count active QPs with ECN marks\" || echo 'No excessive ECN activity'"
+  run_collect "NIC PAUSE Frames" "pause_count=\$(nicctl show port statistics | grep -i pause | grep -v '0x0' | wc -l); [ \"\$pause_count\" -gt 0 ] && echo \"WARN: \$pause_count ports with PAUSE frames (check flow control)\" || echo 'No excessive PAUSE frames detected'"
+  run_collect "QoS Configuration" "qos=\$(nicctl show qos | grep -c 'QoS config available'); [ \"\$qos\" -gt 0 ] && echo 'QoS config available (details in QoS section)' || echo 'QoS info not available'"
+  run_collect "ECN/CNP Activity" "ecn_count=\$(nicctl show rdma queue-pair --state active | grep -i ecn | grep -v '0x0' | wc -l); [ \"\$ecn_count\" -gt 0 ] && echo \"WARN: \$ecn_count active QPs with ECN marks\" || echo 'No excessive ECN activity'"
 
   # NIC Interface Configuration
   run_collect "NIC Auto-negotiation" "bad_intfs=''; for intf in \$(ip -o link show | awk -F': ' '{print \$2}' | grep -v '^lo\$'); do ethtool \$intf | grep -q 'Auto-negotiation: on' && bad_intfs=\"\${bad_intfs}\$intf \"; done; [ -n \"\$bad_intfs\" ] && echo \"WARN: Auto-neg enabled on: \$bad_intfs\" || echo 'Auto-negotiation disabled on all interfaces (recommended)'"

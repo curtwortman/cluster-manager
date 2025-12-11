@@ -193,6 +193,36 @@
     # --------------------
     # Run Operations (each test output appended to log immediately after run)
     # --------------------
+    - name: Run gpu info and environment check
+      shell: |
+        {
+          set -x
+          echo "======= GPU Detailed Information ======="
+          amd-smi 
+          amd-smi version
+          amd-smi monitor
+          amd-smi xgmi
+          amd-smi firmware 
+          amd-smi list --json
+          amd-smi static --json
+          rocm_agent_enumerator
+          apt show rocm -a
+          apt show amdgpu -a
+          apt show rocm-libs -a
+          apt list rocm*
+          apt list amdgpu*
+          ldd /opt/rocm/lib/librccl.so
+          sudo lspci -vvv -d 1002:
+          cat /opt/rocm/.info/version
+          hipconfig
+          rocminfo
+          rocm-smi
+          rocm-smi --showtopo
+          set +x
+        } 2>&1 # Redirect stderr to capture the command inline
+      register: gpu_info_out
+      tags: gpu_info
+
     - name: Run system info and environment check
       shell: |
         {
@@ -219,23 +249,6 @@
           ulimit -a
           sudo dmidecode
           sudo lspci -vvv
-          echo "======= GPU Detailed Information ======="
-          rocm_agent_enumerator
-          apt show rocm -a
-          apt show amdgpu -a
-          apt show rocm-libs -a
-          apt list rocm*
-          apt list amdgpu*
-          ldd /opt/rocm/lib/librccl.so
-          amd-smi version
-          amd-smi static
-          amd-smi xgmi
-          sudo lspci -vvv -d 1002:
-          cat /opt/rocm/.info/version
-          hipconfig
-          rocminfo
-          rocm-smi
-          rocm-smi --showtopo
           set +x
         } 2>&1 # Redirect stderr to capture the command inline
       register: system_info_out
@@ -249,9 +262,12 @@
     - name: Copy system info (detailed) to log
       copy:
         content: |
-          ======= SYSTEM INFO OUTPUT =======
-          {{ system_info_json | to_nice_json }}
+          ======= GPU INFO =======
+          {{ gpu_info_out.stdout | default('') }}
+          ======= SYSTEM INFO =======
           {{ system_info_out.stdout | default('') }}
+          ======= SYSTEM INFO FACTS =======
+          {{ system_info_json | to_nice_json }}
         dest: "{{ log }}"
         mode: '0644'
         force: no

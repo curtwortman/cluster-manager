@@ -6,29 +6,30 @@ This document provides guidance for diagnosing AMD Pollara (AINIC) RDMA network 
 
 ## Troubleshooting Summary Table
 
-| Check Item                | Symptom                                           | Likely Cause                                                   | Diagnostic Command                                 | Typical Fix                                                            |
-| :------------------------ | :------------------------------------------------ | :------------------------------------------------------------- | :------------------------------------------------- | :--------------------------------------------------------------------- |
-| NUMA/PCIe Topology        | Unstable throughput, high latency                 | NUMA balancing misplacing memory; NIC and GPU not co-located   | `cat /proc/sys/kernel/numa_balancing`              | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node         |
-| ACS/IOMMU                 | Intermittent RDMA performance or failures         | PCIe traffic redirected through CPU due to ACS/IOMMU isolation | `lspci -vvv \| grep acsctl`, `dmesg \| grep IOMMU` | Disable IOMMU and ACS via BIOS or kernel boot args                     |
-| CPU Performance Mode      | Degraded bandwidth (~30% loss)                    | CPU governor set to powersave/ondemand                         | `cpupower frequency-info \| grep performance`      | Set governor to `performance` via `cpupower`                           |
-| Ulimits (File Descriptors)| Job hangs or fails with resource exhaustion       | Default `nofile` limit (1024) too low for RCCL                 | `ulimit -Sn; ulimit -Hn`                           | Increase `nofile` to 1M+, `memlock` to `unlimited`                     |
-| Transparent Hugepages     | Unpredictable RDMA performance                    | THP causes memory fragmentation and page faults                | `cat /sys/kernel/mm/transparent_hugepage/enabled`  | Disable THP for consistent RDMA memory access                          |
-| IRQ Affinity              | Unbalanced CPU load, degraded throughput          | RDMA interrupts not distributed across CPUs                    | `cat /proc/interrupts \| grep rdma`                | Configure IRQ affinity via `perf-config.sh`                            |
-| Firmware \& Host Software | Low link rate or missing NIC telemetry            | Firmware mismatch or outdated NIC host package                 | `sudo nicctl show version host-software`           | Upgrade to validated firmware/host software pair                       |
-| NIC Autonegotiation       | Degraded bandwidth, link downgrade to lower rate  | Autoneg allows NIC to negotiate down to slower speeds          | `ethtool ${IFACE} \| grep -E "Auto-negotiation"`   | Disable autoneg and force 200G speed with full duplex                  |
-| MTU Configuration         | Reduced throughput, packet fragmentation          | MTU not set to 9000 (jumbo frames disabled)                    | `ip link show ${IFACE} \| grep mtu`                | Set MTU to 9000 for all RDMA interfaces to enable jumbo frames         |
-| RDMA Connectivity         | Connection refused, resolution failed             | GID mismatch, subnet manager down, or firewall                 | `rping -c -a ${SERVER_IP} -v`                      | Verify IP/GID mapping, check firewalls, restart SM                     |
-| Single-Card RDMA          | Loopback test failure (cqe error)                 | Stale QP state or driver hang                                  | `ib_write_bw -d rdma0` (loopback)                  | Clear NIC state, reload driver if needed (loopback test)               |
-| PCIe Relaxed Ordering     | Reduced DMA throughput, increased PCIe latency    | Relaxed ordering disabled causes strict transaction ordering   | `sudo nicctl show port \| grep "pcie_relaxed"`     | Enable PCIe relaxed ordering via `nicctl` for optimal DMA performance  |
-| NIC Health \& Counters    | Dropped packets, unstable link                    | Link congestion or buffer overflows                            | `sudo nicctl show port statistics \| grep PAUSE`   | Clear counters, inspect switch buffer settings                         |
-| ECN/CNP                   | Throughput drops under moderate load              | ECN congestion triggers too frequently                         | `sudo nicctl show rdma queue-pair --state active`  | Tune ECN and switch queue thresholds                                   |
-| QoS/PFC Config            | Packet loss, degraded RDMA performance            | Switch/Host QoS mismatch or config lost on reboot              | `sudo nicctl show qos`                             | Audit and reapply QoS/PFC settings via `nicctl` (compare across nodes) |
-| TAWK-IPC Conflict         | DKMS build failures, package install errors       | TAWK-IPC module build conflict with other DKMS modules         | `dkms status \| grep tawk-ipc`                     | Remove and cleanly reinstall TAWK-IPC module                           |
-| RCCL Library Path         | "rq is empty" or hang before benchmark run        | Missing or mislinked RCCL shared libraries                     | `ldconfig -p \| grep librccl`                      | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh`                   |
-| MPI/RCCL Integration      | Job fails or hangs on launch                      | Mismatched MPI library or UCX versions                         | `ldd $(which mpirun)`                              | Use consistent MPI, rebuild OpenMPI cleanly                            |
-| Resource Conflicts        | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources         | `rdma res show qp; ps -as \| grep perf`            | Kill tasks and clear NIC internal state                                |
-| Multi-node Slurm/MPI      | Slot allocation or host mismatch                  | Missing hosts or slot mismatch in MPI config                   | `mpirun --hostfile host.list`                      | Define explicit hostfile with correct slots                            |
-| Collective Performance    | Low all_reduce bandwidth within single/multi node | GPU processes not NUMA-bound or MPI unoptimized                | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50`      | Bind to NUMA, rebuild rccl-tests with MPI                              |
+| Check Item                 | Symptom                                           | Likely Cause                                                 | Diagnostic Command                                | Typical Fix                                                            |
+| :------------------------- | :------------------------------------------------ | :----------------------------------------------------------- | :------------------------------------------------ | :--------------------------------------------------------------------- |
+| NUMA/PCIe Topology         | Unstable throughput, high latency                 | NUMA balancing misplacing memory; NIC and GPU not co-located | `cat /proc/sys/kernel/numa_balancing`             | Disable NUMA balancing and co-locate NIC/GPU on same NUMA node         |
+| ACS                        | Intermittent RDMA performance or failures         | PCIe traffic redirected through CPU due to ACS isolation     | `sudo lspci -vvv \| grep -i acsctl`               | Disable ACS via BIOS or kernel boot args                               |
+| CPU Performance Mode       | Degraded bandwidth (~30% loss)                    | CPU governor set to powersave/ondemand                       | `cpupower frequency-info \| grep performance`     | Set governor to `performance` via `cpupower`                           |
+| Ulimits (File Descriptors) | Job hangs or fails with resource exhaustion       | Default `nofile` limit (1024) too low for RCCL               | `ulimit -Sn; ulimit -Hn`                          | Increase `nofile` to 1M+, `memlock` to `unlimited`                     |
+| Transparent Hugepages      | Unpredictable RDMA performance                    | THP causes memory fragmentation and page faults              | `cat /sys/kernel/mm/transparent_hugepage/enabled` | Disable THP for consistent RDMA memory access                          |
+| IRQ Affinity               | Unbalanced CPU load, degraded throughput          | RDMA interrupts not distributed across CPUs                  | `cat /proc/interrupts \| grep rdma`               | Configure IRQ affinity via `perf-config.sh`                            |
+| Pollara Ionic Driver       | No RDMA devices found, rdma link empty            | Ionic driver not loaded or blacklisted                       | `lsmod \| grep ionic`                             | Manually load driver via `sudo modprobe ionic`                         |
+| TAWK-IPC Conflict          | DKMS build failures, package install errors       | TAWK-IPC module build conflict with other DKMS modules       | `dkms status \| grep tawk-ipc`                    | Remove and cleanly reinstall TAWK-IPC module                           |
+| Firmware \& Host Software  | Low link rate or missing NIC telemetry            | Firmware mismatch or outdated NIC host package               | `sudo nicctl show version host-software`          | Upgrade to validated firmware/host software pair                       |
+| QoS/PFC Config             | Packet loss, degraded RDMA performance            | Switch/Host QoS mismatch or config lost on reboot            | `sudo nicctl show qos`                            | Audit and reapply QoS/PFC settings via `nicctl` (compare across nodes) |
+| PCIe Relaxed Ordering      | Reduced DMA throughput, increased PCIe latency    | Relaxed ordering disabled causes strict transaction ordering | `sudo nicctl show port \| grep "pcie_relaxed"`    | Enable PCIe relaxed ordering via `nicctl` for optimal DMA performance  |
+| NIC Health \& Counters     | Dropped packets, unstable link                    | Link congestion or buffer overflows                          | `sudo nicctl show port statistics \| grep PAUSE`  | Clear counters, inspect switch buffer settings                         |
+| ECN/CNP                    | Throughput drops under moderate load              | ECN congestion triggers too frequently                       | `sudo nicctl show rdma queue-pair --state active` | Tune ECN and switch queue thresholds                                   |
+| NIC Autonegotiation        | Degraded bandwidth, link downgrade to lower rate  | Autoneg allows NIC to negotiate down to slower speeds        | `ethtool ${IFACE} \| grep -E "Auto-negotiation"`  | Disable autoneg and force 200G speed with full duplex                  |
+| MTU Configuration          | Reduced throughput, packet fragmentation          | MTU not set to 9000 (jumbo frames disabled)                  | `ip link show ${IFACE} \| grep mtu`               | Set MTU to 9000 for all RDMA interfaces to enable jumbo frames         |
+| RDMA Connectivity          | Connection refused, resolution failed             | GID mismatch, subnet manager down, or firewall               | `rping -c -a ${SERVER_IP} -v`                     | Verify IP/GID mapping, check firewalls, restart SM                     |
+| Single-Card RDMA           | Loopback test failure (cqe error)                 | Stale QP state or driver hang                                | `ib_write_bw -d rdma0` (loopback)                 | Clear NIC state, reload driver if needed (loopback test)               |
+| RCCL Library Path          | "rq is empty" or hang before benchmark run        | Missing or mislinked RCCL shared libraries                   | `ldconfig -p \| grep librccl`                     | Set correct `LD_LIBRARY_PATH`, source `setup_env.sh`                   |
+| MPI/RCCL Integration       | Job fails or hangs on launch                      | Mismatched MPI library or UCX versions                       | `ldd $(which mpirun)`                             | Use consistent MPI, rebuild OpenMPI cleanly                            |
+| Resource Conflicts         | Repeated hang or degraded performance after tests | Residual queue pairs or tasks consuming RDMA resources       | `rdma res show qp; ps -as \| grep perf`           | Kill tasks and clear NIC internal state                                |
+| Multi-node Slurm/MPI       | Slot allocation or host mismatch                  | Missing hosts or slot mismatch in MPI config                 | `mpirun --hostfile host.list`                     | Define explicit hostfile with correct slots                            |
+| Collective Performance     | Low all_reduce bandwidth within single/multi node | GPU processes not NUMA-bound or MPI unoptimized              | `all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50`     | Bind to NUMA, rebuild rccl-tests with MPI                              |
 
 ---
 
@@ -67,7 +68,6 @@ echo 0 | sudo tee /proc/sys/kernel/numa_balancing
 
 ```bash
 sudo lspci -vvv | grep -i acsctl | grep +
-sudo dmesg | grep IOMMU
 ```
 
 **Issue:**
@@ -93,6 +93,7 @@ sudo setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
 ### CPU Performance Mode
 
 **Check:**
+
 ```bash
 cpupower frequency-info | grep "performance"
 # or
@@ -162,6 +163,163 @@ EOF
 
 ---
 
+### Transparent Hugepages
+
+**Check:**
+
+```bash
+cat /sys/kernel/mm/transparent_hugepage/enabled
+# Or use rccl_diag.sh
+./scripts/rccl_diag.sh | grep "Transparent Hugepages"
+```
+
+**Issue:**
+Transparent Hugepages (THP) can cause unpredictable performance for RDMA workloads. While THP aims to improve performance by using larger memory pages, it can introduce memory fragmentation, page faults during critical operations, and unpredictable latency spikes. For RDMA and GPU workloads that require deterministic memory access patterns, THP should typically be disabled.
+
+**Error**
+Inconsistent RDMA performance, occasional high-latency spikes, or memory allocation delays.
+
+**Fix:**
+Disable THP for consistent RDMA performance:
+
+```bash
+# Temporary disable (until reboot)
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/defrag
+
+# Permanent disable via GRUB
+sudo sed -i 's/GRUB_CMDLINE_LINUX="/GRUB_CMDLINE_LINUX="transparent_hugepage=never /' /etc/default/grub
+sudo update-grub
+sudo reboot
+```
+
+---
+
+### IRQ Affinity for RDMA Devices
+
+**Check:**
+
+```bash
+# View interrupt assignments for RDMA devices
+cat /proc/interrupts | grep -i rdma
+cat /proc/interrupts | grep -i ionic
+
+# Check IRQ affinity for specific interrupt
+for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
+  echo "IRQ $irq: $(cat /proc/irq/$irq/smp_affinity_list 2>/dev/null || echo 'unavailable')"
+done
+
+# Or use rccl_diag.sh
+./scripts/rccl_diag.sh | grep "IRQ Affinity"
+```
+
+**Issue:**
+By default, IRQs (interrupts) for RDMA devices may be handled by a single CPU core or poorly distributed across cores. This creates CPU bottlenecks where one core becomes overloaded with interrupt processing while others remain idle. For high-bandwidth RDMA workloads, improper IRQ distribution leads to:
+
+- Unbalanced CPU utilization
+- Reduced aggregate throughput
+- Increased interrupt latency
+- CPU saturation on specific cores
+
+**Error**
+Degraded RDMA performance, high CPU usage on specific cores (visible in `top` or `htop`), or reduced aggregate bandwidth in multi-QP workloads.
+
+**Fix:**
+Distribute RDMA interrupts across CPU cores, ideally on the same NUMA node as the NIC.
+
+```bash
+# Manually set IRQ affinity
+# Example: Set IRQ 45 to CPU cores 0-7 on NUMA node 0
+echo 0-7 | sudo tee /proc/irq/45/smp_affinity_list
+
+# Set for all RDMA device IRQs
+for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
+  echo 0-7 | sudo tee /proc/irq/$irq/smp_affinity_list
+done
+```
+
+**Best Practices:**
+
+- Bind IRQs to cores on the same NUMA node as the RDMA device
+- Spread IRQs across multiple cores to avoid bottlenecks
+- Avoid cores used for critical application threads
+- Use `numactl --hardware` to identify NUMA topology
+- Consider using `irqbalance` service for automatic distribution (though manual tuning often yields better results)
+
+---
+
+### Pollara Ionic Driver Check
+
+**Check:**
+
+```bash
+lsmod | grep -w ionic
+modinfo ionic
+sudo modprobe -v ionic
+```
+
+**Issue:**
+If the Pollara ionic driver (`ionic`) is not loaded, the `rdma link` command will show no RDMA devices, leading to misleading "No RDMA devices found" errors. This often occurs if the driver module was blacklisted or failed to load at boot.
+
+**Error**
+`rdma link` returns no output or `ibv_devices` fails to find devices.
+
+**Fix:**
+Manually load the ionic driver:
+
+```bash
+sudo modprobe ionic
+```
+
+---
+
+### Pollara and TAWK-IPC DKMS Driver Conflict
+
+**Check:**
+
+```bash
+# Check DKMS status for tawk-ipc
+dkms status | grep tawk-ipc
+
+# If tawk-ipc build fails when adding other DKMS modules, check pending dpkg tasks
+sudo dpkg --configure -a
+```
+
+**Issue:**
+The Pollara NIC driver stack installed by nicctl depends on the tawk-ipc DKMS module, which has build conflicts when adding new DKMS modules such as amdgpu or vastnfs. The underlying problem is that the tawk-ipc DKMS module fails to build or install cleanly, leaving the system in a partially configured state that interferes with adding or upgrading other DKMS modules.
+
+This conflict stems from kernel module dependencies and package management ordering. Without resolving it, attempts to install or update AMD GPU or NFS-related DKMS modules fail, potentially breaking RDMA capabilities or GPU acceleration.
+
+**Error**
+DKMS build errors typically include messages about tawk-ipc failing, and dpkg stuck with partially configured packages. Subsequent kernel or driver updates revert to older states or do not update cleanly.
+
+**Fix:**
+Removing tawk-ipc first, updating system packages and bootloader, then reinstalling tawk-ipc avoids DKMS conflicts and ensures stable kernel module deployment.
+
+```bash
+# Check version and set variable
+dkms status | grep tawk-ipc
+export TAWK_VERSION="1.117.1.a.63" # Replace with actual version from above command
+
+# Remove tawk-ipc
+sudo dkms remove tawk-ipc/${TAWK_VERSION} --all
+sudo dpkg --configure -a
+
+# Reinstall grub and regenerate grub configuration
+sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
+sudo update-grub
+sudo reboot
+
+# After reboot, rebuild and install tawk-ipc module:
+# Ensure TAWK_VERSION is set again after reboot
+export TAWK_VERSION="1.117.1.a.63"
+sudo dkms build -m tawk-ipc -v ${TAWK_VERSION}
+sudo dkms install -m tawk-ipc -v ${TAWK_VERSION}
+sudo modprobe tawk-ipc
+```
+
+---
+
 ### NIC Firmware and Host Software
 
 **Check:**
@@ -179,46 +337,6 @@ Host and NIC software versions mismatch or missing features.
 
 **Fix:**
 Reflash or re-install the validated firmware bundle matched to the current driver version. Use `nicctl` post-update to verify compatibility.
-
----
-
-### NIC Link Health and Counters
-
-**Check:**
-
-```bash
-rdma link show
-sudo nicctl show port statistics | grep -E "PAUSE|ERR|DROP"
-```
-
-**Issue:**
-Excessive PAUSE frames or link resets suggest network congestion, flow control imbalance, or hardware signal issues. When NIC internal buffers stall, RDMA completions delay and latency increases sharply. Long runs can further expose this through climbing PAUSE counters or link renegotiation events.
-
-**Error**
-Link not UP, high pause frames, or dropped packets.
-
-**Fix:**
-Check switch-side flow control policies, transceiver health, and cable quality. Clear counters and re-run load tests to confirm correction.
-
----
-
-### ECN and CNP Behavior
-
-**Check:**
-
-```bash
-sudo nicctl show rdma queue-pair --state active | grep -i ECN
-sudo nicctl show rdma queue-pair --raw | grep -i "cnp\|ecn" | grep -v "0x0"
-```
-
-**Issue:**
-Excessive ECN or CNP activity introduces premature transmission rate throttling. This can occur when traffic exceeds switch thresholds set for DCTCP queues, or when hardware interprets transient bursts as congestion. Overly sensitive ECN configuration can drop throughput by 20–60 percent in tight loops.
-
-**Error**
-Frequent ECN marks and noticeable performance dips.
-
-**Fix:**
-Adjust ECN marking thresholds on switches, use larger buffer allocations, and ensure Pollara NIC firmware uses adaptive congestion response rather than immediate throttling.
 
 ---
 
@@ -259,205 +377,6 @@ Mismatch between leaf switch QoS / PFC settings and host NIC QoS/PFC configurati
 
 **Fix:**
 Regularly audit QoS/PFC settings using the above script. Reapply nicctl QoS/PFC configurations as needed and work with infrastructure teams to ensure configs persist after reboots or re-images. Persistence of QoS/PFC settings may require coordination with switch/host vendors.
-
----
-
-### Transparent Hugepages
-
-**Check:**
-
-```bash
-cat /sys/kernel/mm/transparent_hugepage/enabled
-# Or use rccl_diag.sh
-./scripts/rccl_diag.sh | grep "Transparent Hugepages"
-```
-
-**Issue:**
-Transparent Hugepages (THP) can cause unpredictable performance for RDMA workloads. While THP aims to improve performance by using larger memory pages, it can introduce memory fragmentation, page faults during critical operations, and unpredictable latency spikes. For RDMA and GPU workloads that require deterministic memory access patterns, THP should typically be disabled.
-
-**Error**
-Inconsistent RDMA performance, occasional high-latency spikes, or memory allocation delays.
-
-**Fix:**
-Disable THP for consistent RDMA performance:
-
-```bash
-# Temporary disable (until reboot)
-echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
-echo never | sudo tee /sys/kernel/mm/transparent_hugepage/defrag
-
-# Permanent disable via GRUB
-sudo sed -i 's/GRUB_CMDLINE_LINUX="/GRUB_CMDLINE_LINUX="transparent_hugepage=never /' /etc/default/grub
-sudo update-grub
-sudo reboot
-```
-
----
-
-### NIC Autonegotiation
-
-**Check:**
-
-```bash
-sudo nicctl show port | grep "Auto negotiation"
-
-# or
-
-# Check autonegotiation status for specific interface
-ethtool ${IFACE} | grep -E "Auto-negotiation|Speed|Duplex"
-
-# Example for interface rdma0
-ethtool rdma0 | grep -E "Auto-negotiation|Speed|Duplex"
-
-# Check all RDMA interfaces
-for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
-  echo "Interface: $iface"
-  ethtool "$iface" | grep -E "Auto-negotiation|Speed|Duplex"
-done
-```
-
-**Issue:**
-When autonegotiation is enabled, the NIC may downgrade its link speed from the optimal 400Gb/s to lower rates (e.g., 200Gb/s, 100Gb/s, 50Gb/s, or even 10Gb/s) depending on cable quality, switch negotiation, or environmental factors. This can occur dynamically during operation, leading to unpredictable and degraded RDMA performance. For high-performance RDMA workloads, the link speed must remain fixed at 200G with full duplex to ensure consistent throughput and avoid latency spikes caused by link renegotiation events.
-
-Autonegotiation can also introduce instability during heavy loads, as the link may attempt to renegotiate mid-transfer, potentially causing: Temporary connection drops, Increased latency, Reduced aggregate bandwidth, RDMA timeout errors.
-
-**Error**
-Reduced link speed (below 400000 Mb/s), inconsistent bandwidth measurements, or autonegotiation shown as "on" in ethtool output.
-
-**Fix:**
-Disable autonegotiation and explicitly set the link speed to 200G with full duplex mode:
-
-```bash
-# For a specific interface (e.g., rdma0)
-iface="rdma0"
-sudo ethtool -s "$iface" autoneg off speed 400000 duplex full
-
-# Verify the settings
-ethtool "$iface" | grep -E "Auto-negotiation|Speed|Duplex"
-
-# Apply to all RDMA interfaces
-for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
-  echo "Configuring interface: $iface"
-  sudo ethtool -s "$iface" autoneg off speed 400000 duplex full
-done
-```
-
-**Persistence:**
-The ethtool settings are not persistent across reboots. To make them permanent, create a systemd service or add them to network configuration:
-
-```bash
-# Create systemd service for persistent ethtool settings
-sudo tee /etc/systemd/system/rdma-ethtool.service > /dev/null <<'EOF'
-[Unit]
-Description=Configure RDMA NIC ethtool settings
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c 'for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do ethtool -s "$iface" autoneg off speed 400000 duplex full; done'
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Enable and start the service
-sudo systemctl enable rdma-ethtool.service
-sudo systemctl start rdma-ethtool.service
-```
-
----
-
-### Maximum Transmission Unit (MTU) Configuration
-
-**Check:**
-
-```bash
-# Check MTU for all interfaces
-sudo nicctl show port | grep "MTU"
-
-# Or
-# Check MTU for specific interface
-ip link show ${IFACE} | grep mtu
-
-# Example for interface rdma0
-ip link show rdma0 | grep mtu
-
-# Check all RDMA interfaces
-for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
-  echo "Interface: $iface"
-  ip link show "$iface" | grep mtu
-done
-```
-
-**Issue:**
-When the Maximum Transmission Unit (MTU) is not set to 9000, the network interface cannot utilize jumbo frames, which significantly improves performance for RDMA workloads. The default MTU is typically 1500 bytes, which causes:
-
-- **Increased packet fragmentation**: Large RDMA messages are split into many small packets, increasing CPU overhead for packet processing
-- **Higher protocol overhead**: More packets mean more headers, reducing effective payload bandwidth
-- **Reduced throughput**: Smaller packets increase the number of interrupts and DMA operations, limiting aggregate bandwidth
-- **Increased latency**: Additional packet processing and reassembly adds latency to RDMA operations
-
-Jumbo frames (MTU 9000) allow network packets up to 9000 bytes, reducing the number of packets needed for large RDMA transfers. This is particularly important for:
-
-- Large message collective operations (e.g., allreduce, alltoall)
-- GPU-Direct RDMA transfers between nodes
-- High-bandwidth streaming workloads
-- Reducing CPU utilization during network transfers
-
-For AMD Pollara (AINIC) NICs operating at 200G or 400G speeds, MTU 9000 is essential to achieve optimal throughput. Without jumbo frames enabled, you may observe 20-40% bandwidth degradation in RDMA benchmarks.
-
-**Error**
-MTU shown as 1500 in `ip link show` output instead of 9000, or reduced bandwidth in RDMA performance tests despite proper system configuration.
-
-**Fix:**
-Set MTU to 9000 for all RDMA interfaces:
-
-```bash
-# For a specific interface (e.g., rdma0)
-iface="rdma0"
-sudo ip link set "$iface" mtu 9000
-
-# Verify the setting
-ip link show "$iface" | grep mtu
-
-# Apply to all RDMA interfaces
-for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
-  echo "Setting MTU 9000 for interface: $iface"
-  sudo ip link set "$iface" mtu 9000
-done
-```
-
-**Persistence:**
-The MTU settings are not persistent across reboots. To make them permanent, configure via network manager or systemd:
-
-```bash
-# Create systemd service for persistent MTU settings
-sudo tee /etc/systemd/system/rdma-mtu.service > /dev/null <<'EOF'
-[Unit]
-Description=Configure RDMA NIC MTU to 9000
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c 'for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do ip link set "$iface" mtu 9000; done'
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Enable and start the service
-sudo systemctl enable rdma-mtu.service
-sudo systemctl start rdma-mtu.service
-```
-
-**Additional Notes:**
-- Ensure that your network switches and all intermediate network devices also support and are configured for MTU 9000
-- Mismatched MTU settings between hosts and switches can cause packet drops and connectivity issues
-- Verify MTU configuration across the entire RDMA fabric for consistent performance
 
 ---
 
@@ -568,156 +487,217 @@ sudo systemctl start pcie-relaxed-ordering.service
 
 ---
 
-### IRQ Affinity for RDMA Devices
+### NIC Link Health and Counters
 
 **Check:**
 
 ```bash
-# View interrupt assignments for RDMA devices
-cat /proc/interrupts | grep -i rdma
-cat /proc/interrupts | grep -i ionic
+rdma link show
+sudo nicctl show port statistics | grep -E "PAUSE|ERR|DROP"
+```
 
-# Check IRQ affinity for specific interrupt
-for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
-  echo "IRQ $irq: $(cat /proc/irq/$irq/smp_affinity_list 2>/dev/null || echo 'unavailable')"
+**Issue:**
+Excessive PAUSE frames or link resets suggest network congestion, flow control imbalance, or hardware signal issues. When NIC internal buffers stall, RDMA completions delay and latency increases sharply. Long runs can further expose this through climbing PAUSE counters or link renegotiation events.
+
+**Error**
+Link not UP, high pause frames, or dropped packets.
+
+**Fix:**
+Check switch-side flow control policies, transceiver health, and cable quality. Clear counters and re-run load tests to confirm correction.
+
+---
+
+### ECN and CNP Behavior
+
+**Check:**
+
+```bash
+sudo nicctl show rdma queue-pair --state active | grep -i ECN
+sudo nicctl show rdma queue-pair --raw | grep -i "cnp\|ecn" | grep -v "0x0"
+```
+
+**Issue:**
+Excessive ECN or CNP activity introduces premature transmission rate throttling. This can occur when traffic exceeds switch thresholds set for DCTCP queues, or when hardware interprets transient bursts as congestion. Overly sensitive ECN configuration can drop throughput by 20–60 percent in tight loops.
+
+**Error**
+Frequent ECN marks and noticeable performance dips.
+
+**Fix:**
+Adjust ECN marking thresholds on switches, use larger buffer allocations, and ensure Pollara NIC firmware uses adaptive congestion response rather than immediate throttling.
+
+---
+
+### NIC Autonegotiation
+
+**Check:**
+
+```bash
+sudo nicctl show port | grep "Auto negotiation"
+
+# or
+
+# Check autonegotiation status for specific interface
+ethtool ${IFACE} | grep -E "Auto-negotiation|Speed|Duplex"
+
+# Example for interface rdma0
+ethtool rdma0 | grep -E "Auto-negotiation|Speed|Duplex"
+
+# Check all RDMA interfaces
+for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
+  echo "Interface: $iface"
+  ethtool "$iface" | grep -E "Auto-negotiation|Speed|Duplex"
 done
-
-# Or use rccl_diag.sh
-./scripts/rccl_diag.sh | grep "IRQ Affinity"
 ```
 
 **Issue:**
-By default, IRQs (interrupts) for RDMA devices may be handled by a single CPU core or poorly distributed across cores. This creates CPU bottlenecks where one core becomes overloaded with interrupt processing while others remain idle. For high-bandwidth RDMA workloads, improper IRQ distribution leads to:
-- Unbalanced CPU utilization
-- Reduced aggregate throughput
-- Increased interrupt latency
-- CPU saturation on specific cores
+When autonegotiation is enabled, the NIC may downgrade its link speed from the optimal 400Gb/s to lower rates (e.g., 200Gb/s, 100Gb/s, 50Gb/s, or even 10Gb/s) depending on cable quality, switch negotiation, or environmental factors. This can occur dynamically during operation, leading to unpredictable and degraded RDMA performance. For high-performance RDMA workloads, the link speed must remain fixed at 200G with full duplex to ensure consistent throughput and avoid latency spikes caused by link renegotiation events.
+
+Autonegotiation can also introduce instability during heavy loads, as the link may attempt to renegotiate mid-transfer, potentially causing: Temporary connection drops, Increased latency, Reduced aggregate bandwidth, RDMA timeout errors.
 
 **Error**
-Degraded RDMA performance, high CPU usage on specific cores (visible in `top` or `htop`), or reduced aggregate bandwidth in multi-QP workloads.
+Reduced link speed (below 400000 Mb/s), inconsistent bandwidth measurements, or autonegotiation shown as "on" in ethtool output.
 
 **Fix:**
-Distribute RDMA interrupts across CPU cores, ideally on the same NUMA node as the NIC.
+Disable autonegotiation and explicitly set the link speed to 200G with full duplex mode:
 
 ```bash
-# Manually set IRQ affinity
-# Example: Set IRQ 45 to CPU cores 0-7 on NUMA node 0
-echo 0-7 | sudo tee /proc/irq/45/smp_affinity_list
+# For a specific interface (e.g., rdma0)
+iface="rdma0"
+sudo ethtool -s "$iface" autoneg off speed 400000 duplex full
 
-# Set for all RDMA device IRQs
-for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
-  echo 0-7 | sudo tee /proc/irq/$irq/smp_affinity_list
+# Verify the settings
+ethtool "$iface" | grep -E "Auto-negotiation|Speed|Duplex"
+```
+
+Or for all RDMA interfaces:
+
+```bash
+# Apply to all RDMA interfaces
+for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
+  echo "Configuring interface: $iface"
+  sudo ethtool -s "$iface" autoneg off speed 400000 duplex full
 done
 ```
 
-**Best Practices:**
-- Bind IRQs to cores on the same NUMA node as the RDMA device
-- Spread IRQs across multiple cores to avoid bottlenecks
-- Avoid cores used for critical application threads
-- Use `numactl --hardware` to identify NUMA topology
-- Consider using `irqbalance` service for automatic distribution (though manual tuning often yields better results)
-
----
-
-### Active RDMA and System Resource Conflicts
-
-**Check:**
+**Persistence:**
+The ethtool settings are not persistent across reboots. To make them permanent, create a systemd service or add them to network configuration:
 
 ```bash
-rdma res show qp
-ps -as | grep perf
-```
+# Create systemd service for persistent ethtool settings
+sudo tee /etc/systemd/system/rdma-ethtool.service > /dev/null <<'EOF'
+[Unit]
+Description=Configure RDMA NIC ethtool settings
+After=network-online.target
+Wants=network-online.target
 
-**Issue:**
-Residual queue pairs left from terminated benchmarks block available hardware resources and reduce queue allocation efficiency. RDMA queues are finite, so stale entries prevent new jobs from initializing or cause degraded submission latency. Unchecked background processes can consume CPU cores pinned for RDMA threads, masking performance problems as network limitations.
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do ethtool -s "$iface" autoneg off speed 400000 duplex full; done'
+RemainAfterExit=yes
 
-**Error**
-Job hangs or consistently reduced bandwidth after multiple runs.
+[Install]
+WantedBy=multi-user.target
+EOF
 
-**Fix:**
-Terminate orphaned benchmark tasks and clear internal NIC state:
-
-```bash
-sudo nicctl clear port statistics
-sudo nicctl clear pipeline internal state
+# Enable and start the service
+sudo systemctl enable rdma-ethtool.service
+sudo systemctl start rdma-ethtool.service
 ```
 
 ---
 
-### Pollara and TAWK-IPC DKMS Driver Conflict
+### Maximum Transmission Unit (MTU) Configuration
 
 **Check:**
 
 ```bash
-# Check DKMS status for tawk-ipc
-dkms status | grep tawk-ipc
+# Check MTU for all interfaces
+sudo nicctl show port | grep "MTU"
 
-# If tawk-ipc build fails when adding other DKMS modules, check pending dpkg tasks
-sudo dpkg --configure -a
+# Or
+# Check MTU for specific interface
+ip link show ${IFACE} | grep mtu
+
+# Example for interface rdma0
+ip link show rdma0 | grep mtu
+
+# Check all RDMA interfaces
+for dir in /sys/class/infiniband/*/device/net/*; do
+  iface=$(basename "$dir")
+  echo "Interface: $iface"
+  ip link show "$iface" | grep mtu
+done
 ```
 
 **Issue:**
-The Pollara NIC driver stack installed by nicctl depends on the tawk-ipc DKMS module, which has build conflicts when adding new DKMS modules such as amdgpu or vastnfs. The underlying problem is that the tawk-ipc DKMS module fails to build or install cleanly, leaving the system in a partially configured state that interferes with adding or upgrading other DKMS modules.
+When the Maximum Transmission Unit (MTU) is not set to 9000, the network interface cannot utilize jumbo frames, which significantly improves performance for RDMA workloads. The default MTU is typically 1500 bytes, which causes:
 
-This conflict stems from kernel module dependencies and package management ordering. Without resolving it, attempts to install or update AMD GPU or NFS-related DKMS modules fail, potentially breaking RDMA capabilities or GPU acceleration.
+- **Increased packet fragmentation**: Large RDMA messages are split into many small packets, increasing CPU overhead for packet processing
+- **Higher protocol overhead**: More packets mean more headers, reducing effective payload bandwidth
+- **Reduced throughput**: Smaller packets increase the number of interrupts and DMA operations, limiting aggregate bandwidth
+- **Increased latency**: Additional packet processing and reassembly adds latency to RDMA operations
 
-**Error**
-DKMS build errors typically include messages about tawk-ipc failing, and dpkg stuck with partially configured packages. Subsequent kernel or driver updates revert to older states or do not update cleanly.
+Jumbo frames (MTU 9000) allow network packets up to 9000 bytes, reducing the number of packets needed for large RDMA transfers. This is particularly important for:
 
-**Fix:**
-Removing tawk-ipc first, updating system packages and bootloader, then reinstalling tawk-ipc avoids DKMS conflicts and ensures stable kernel module deployment.
+- Large message collective operations (e.g., allreduce, alltoall)
+- GPU-Direct RDMA transfers between nodes
+- High-bandwidth streaming workloads
+- Reducing CPU utilization during network transfers
 
-```bash
-# Check version and set variable
-dkms status | grep tawk-ipc
-export TAWK_VERSION="1.117.1.a.63" # Replace with actual version from above command
-
-# Remove tawk-ipc
-sudo dkms remove tawk-ipc/${TAWK_VERSION} --all
-sudo dpkg --configure -a
-
-# Reinstall grub and regenerate grub configuration
-sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
-sudo update-grub
-sudo reboot
-
-# After reboot, rebuild and install tawk-ipc module:
-# Ensure TAWK_VERSION is set again after reboot
-export TAWK_VERSION="1.117.1.a.63"
-sudo dkms build -m tawk-ipc -v ${TAWK_VERSION}
-sudo dkms install -m tawk-ipc -v ${TAWK_VERSION}
-sudo modprobe tawk-ipc
-```
-
----
-
-### RCCL and LD_LIBRARY_PATH
-
-**Check:**
-
-```bash
-sudo ldconfig
-ldconfig -p | grep librccl
-```
-
-**Issue:**
-Improper LD_LIBRARY_PATH setups or missing RCCL dependencies break shared object resolution for GPU collectives. As a result, the system falls back to non-RDMA or CPU-based data transfers, drastically lowering throughput. These mislinks typically surface during collective initialization or cause library load-time hangs.
+For AMD Pollara (AINIC) NICs operating at 200G or 400G speeds, MTU 9000 is essential to achieve optimal throughput. Without jumbo frames enabled, you may observe 20-40% bandwidth degradation in RDMA benchmarks.
 
 **Error**
-
-```txt
-ionic_poll_recv:956: rq is empty 5
-```
+MTU shown as 1500 in `ip link show` output instead of 9000, or reduced bandwidth in RDMA performance tests despite proper system configuration.
 
 **Fix:**
-Set correct paths to `LD_LIBRARY_PATH` and verify the correct librccl build package is called:
+Set MTU to 9000 for all RDMA interfaces:
 
 ```bash
-export LD_LIBRARY_PATH=/opt/ompi-5.0.8/install/lib:/opt/rccl/build/release:/opt/amd-anp/build
-export NCCL_DEBUG=VERSION
+# For a specific interface (e.g., rdma0)
+iface="rdma0"
+sudo ip link set "$iface" mtu 9000
+
+# Verify the setting
+ip link show "$iface" | grep mtu
+
+# Apply to all RDMA interfaces
+for dir in /sys/class/infiniband/*/device/net/*; do
+  iface=$(basename "$dir")
+  echo "Setting MTU 9000 for interface: $iface"
+  sudo ip link set "$iface" mtu 9000
+done
 ```
 
-Then confirm with `ldd` that librccl and related shared objects link correctly.
+**Persistence:**
+The MTU settings are not persistent across reboots. To make them permanent, configure via network manager or systemd:
+
+```bash
+# Create systemd service for persistent MTU settings
+sudo tee /etc/systemd/system/rdma-mtu.service > /dev/null <<'EOF'
+[Unit]
+Description=Configure RDMA NIC MTU to 9000
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'for dir in /sys/class/infiniband/*/device/net/*; do ip link set "$(basename $dir)" mtu 9000; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Enable and start the service
+sudo systemctl enable rdma-mtu.service
+sudo systemctl start rdma-mtu.service
+```
+
+**Additional Notes:**
+
+- Ensure that your network switches and all intermediate network devices also support and are configured for MTU 9000
+- Mismatched MTU settings between hosts and switches can cause packet drops and connectivity issues
+- Verify MTU configuration across the entire RDMA fabric for consistent performance
 
 ---
 
@@ -751,8 +731,9 @@ These errors indicate the RDMA CM cannot resolve or establish reliable connectio
 **Fix:**
 
 1. Enable RDMA support on the NIC:
+
 ```bash
-sudo niccli -pci $address nvm -setoption support_rdma -value 1 scope 0
+sudo nicctl -pci $address nvm -setoption support_rdma -value 1 scope 0
 ```
 
 2. Verify that both nodes list the expected RDMA interfaces:
@@ -786,61 +767,6 @@ Connection verified
 ```
 
 This confirms the RDMA connection manager, QP setup, and CQ completions are functioning normally across the link.
-
----
-
-### Multi-node MPI Execution
-
-**Check:**
-
-```bash
-mpirun --host 10.24.16.109 -np 1 hostname
-```
-
-**Issue:**
-Without an explicit hostfile, MPI attempts to auto-allocate ranks based on internal defaults that often mismatch cluster configurations. Missing or inaccurate slot data prevents cross-node RDMA rank registration. This appears as “not enough slots” errors or partial multi-node launches.
-
-**Error**
-
-```txt
-There are not enough slots available in the system to satisfy...
-```
-
-**Fix:**
-Create a hostfile listing all participating nodes and slot allocations. Use `--hostfile` for multi-node runs and verify node reachability via `ssh` before launch.
-
-```bash
-cat <<EOF > host.list
-10.24.16.109 slots=8
-10.24.16.110 slots=8
-EOF
-
-mpirun --hostfile host.list -np 1 hostname
-```
-
----
-
-### MPI (OpenMPI / RCCL) Integration
-
-**Check:**
-
-```bash
-which mpirun
-ldd $(which mpirun)
-```
-
-**Issue:**
-MPI compatibility with UCX and RCCL is critical; custom or misaligned builds lead to internal RDMA initialization failures. Inconsistent library symbols result in UCX errors during queue pair setup or RDMA device discovery. The effect manifests as failed job launches, crashes, or silently disabled RDMA pathways that degrade communication efficiency.
-
-**Error**
-
-```txt
-bash: line 1: /opt/ompi/bin/orted: No such file or directory
-rc_iface.c:513  UCX ERROR ibv_create_srq() failed: Operation not supported
-```
-
-**Fix:**
-Align MPI versions across all nodes, and ensure consistent UCX libraries. Prefer `/usr/bin/mpirun` or rebuild OpenMPI against the ROCm environment stack.
 
 ---
 
@@ -890,6 +816,116 @@ sleep 5; retry
 ```
 
 If errors persist, unload and reload the RDMA kernel drivers (`modprobe -r irdma` or `modprobe -r ionic_rdma`) before initiating the test to flush hardware state.
+
+---
+
+### RCCL and LD_LIBRARY_PATH
+
+**Check:**
+
+```bash
+sudo ldconfig
+ldconfig -p | grep librccl
+```
+
+**Issue:**
+Improper LD_LIBRARY_PATH setups or missing RCCL dependencies break shared object resolution for GPU collectives. As a result, the system falls back to non-RDMA or CPU-based data transfers, drastically lowering throughput. These mislinks typically surface during collective initialization or cause library load-time hangs.
+
+**Error**
+
+```txt
+ionic_poll_recv:956: rq is empty 5
+```
+
+**Fix:**
+Set correct paths to `LD_LIBRARY_PATH` and verify the correct librccl build package is called:
+
+```bash
+export LD_LIBRARY_PATH=/opt/ompi-5.0.8/install/lib:/opt/rccl/build/release:/opt/amd-anp/build
+export NCCL_DEBUG=VERSION
+```
+
+Then confirm with `ldd` that librccl and related shared objects link correctly.
+
+---
+
+### MPI (OpenMPI / RCCL) Integration
+
+**Check:**
+
+```bash
+which mpirun
+ldd $(which mpirun)
+```
+
+**Issue:**
+MPI compatibility with UCX and RCCL is critical; custom or misaligned builds lead to internal RDMA initialization failures. Inconsistent library symbols result in UCX errors during queue pair setup or RDMA device discovery. The effect manifests as failed job launches, crashes, or silently disabled RDMA pathways that degrade communication efficiency.
+
+**Error**
+
+```txt
+bash: line 1: /opt/ompi/bin/orted: No such file or directory
+rc_iface.c:513  UCX ERROR ibv_create_srq() failed: Operation not supported
+```
+
+**Fix:**
+Align MPI versions across all nodes, and ensure consistent UCX libraries. Prefer `/usr/bin/mpirun` or rebuild OpenMPI against the ROCm environment stack.
+
+---
+
+### Active RDMA and System Resource Conflicts
+
+**Check:**
+
+```bash
+rdma res show qp
+ps -as | grep perf
+```
+
+**Issue:**
+Residual queue pairs left from terminated benchmarks block available hardware resources and reduce queue allocation efficiency. RDMA queues are finite, so stale entries prevent new jobs from initializing or cause degraded submission latency. Unchecked background processes can consume CPU cores pinned for RDMA threads, masking performance problems as network limitations.
+
+**Error**
+Job hangs or consistently reduced bandwidth after multiple runs.
+
+**Fix:**
+Terminate orphaned benchmark tasks and clear internal NIC state:
+
+```bash
+sudo nicctl clear port statistics
+sudo nicctl clear pipeline internal state
+```
+
+---
+
+### Multi-node MPI Execution
+
+**Check:**
+
+```bash
+mpirun --host 10.24.16.109 -np 1 hostname
+```
+
+**Issue:**
+Without an explicit hostfile, MPI attempts to auto-allocate ranks based on internal defaults that often mismatch cluster configurations. Missing or inaccurate slot data prevents cross-node RDMA rank registration. This appears as “not enough slots” errors or partial multi-node launches.
+
+**Error**
+
+```txt
+There are not enough slots available in the system to satisfy...
+```
+
+**Fix:**
+Create a hostfile listing all participating nodes and slot allocations. Use `--hostfile` for multi-node runs and verify node reachability via `ssh` before launch.
+
+```bash
+cat <<EOF > host.list
+10.24.16.109 slots=8
+10.24.16.110 slots=8
+EOF
+
+mpirun --hostfile host.list -np 1 hostname
+```
 
 ---
 

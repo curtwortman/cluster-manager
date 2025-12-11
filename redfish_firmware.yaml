@@ -60,13 +60,13 @@
     local_results_dir: "./results/redfish"
     inventory_savefile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
     bios_savefile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
-    bios_goldenfile: "{{ local_results_dir}}/bios-goldenfile.json"
-    bios_loadfile: "{{ local_results_dir}}/bios-delta-attributes.json"
+    bios_goldenfile: "config/bios-golden-file.json"
+    bios_loadfile: "config/bios-delta-attributes.json"
     bios_reset_action: false
     # Use UTC time, ISO8601 format; modify as needed
     current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
     datetime_local_offset: "+00:00"
-    system_id: "1"
+    systems_id: "1"
 
   tasks:
     # --- Firmware Inventory ---
@@ -309,13 +309,13 @@
             "MemoryTargetSpeed": "DDR6400"
           }
         }'
-        curl -ks -u {{ bmc_user }}:{{ bmc_passwd }} -X PATCH -H "Content-Type: application/json" -d "$PATCH_DATA" https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios
+        curl -ks -u {{ bmc_user }}:{{ bmc_passwd }} -X PATCH -H "Content-Type: application/json" -d "$PATCH_DATA" https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios/SD
       when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
       tags: bios_load
 
     - name: Update BIOS settings using uri
       uri:
-        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios"
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios/SD"
         method: PATCH
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"

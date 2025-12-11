@@ -94,54 +94,83 @@
         echo "===================================="
 
         # --- Standard Info ---
+        # --- Standard Info ---
         log_run "Host Name" "hostname"
-        log_run "OS Version" "grep PRETTY_NAME /etc/os-release"
-        log_run "Kernel Version" "uname -r"
+        log_run "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
+        log_run "Linux Kernel Version" "uname -r"
+        log_run "Environment Variables" "printenv >/dev/null 2>&1 && echo 'Listed in Detailed Output'"
 
-        # --- ROCm Stack ---
-        log_run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null"
-        log_run "HIP Version" "hipconfig --version 2>/dev/null"
-        log_run "RCCL Version" "[ -f ${RCCL_PATH%/}/librccl.so ] && (strings ${RCCL_PATH%/}/librccl.so | grep 'RCCL version' | head -1) || echo 'RCCL not found'"
-        log_run "VRAM Info" "rocm-smi --showmeminfo vram 2>/dev/null"
-        log_run "ROCm Info" "rocminfo | grep -E 'Name:|Compute Unit' | head -n 10"
+        # --- ROCm and GPU Information ---
+        log_run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
+        log_run "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
+        log_run "RCCL Version" "[ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' || echo 'Unable to detect'"
+        log_run "VRAM Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Listed in Detailed Output' || echo 'Unable to detect'"
+        log_run "AMD GPU Driver" "dkms status amdgpu 2>/dev/null || echo 'Unable to detect'"
+        log_run "AMD GPU Status" "gpus=\$(amd-smi list | grep -c 'GPU') && echo \"Found \$gpus GPUs\" || echo 'Unable to detect'"
 
-        # --- UCX / MPI ---
-        log_run "UCX Version" "ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available'"
-        log_run "MPI Version" "mpirun --version 2>/dev/null | head -1 || echo 'MPI not available'"
+        # --- UCX and MPI ---
+        log_run "UCX Version" "ucx_info -v | grep 'version' || echo 'UCX not found'"
+        log_run "MPI Version" "mpirun --version | head -1 || echo 'MPI not found'"
 
-        # --- Benchmarks ---
-        log_run "RDMA Perftest Version" "ib_read_bw -V 2>/dev/null | head -1 || echo 'RDMA Perftest not available'"
-        log_run "TransferBench Version" "transferbench --version 2>/dev/null || echo 'TransferBench not available'"
-        log_run "OSU Microbench Version" "osu_info 2>/dev/null | grep 'OSU Micro-Benchmarks Version' || echo 'OSU Microbench not available'"
+        # --- CPU Power Management ---
+        log_run "SMT Status" "cat /sys/devices/system/cpu/smt/control 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Governor" "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Frequency" "cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq 2>/dev/null | awk '{print \$1/1000 \" MHz\"}' || echo 'Unavailable'"
+        log_run "CPU Idle Driver" "cat /sys/devices/system/cpu/cpuidle/current_driver 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Boost" "cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || echo 'Unavailable'"
 
-        # --- GPU Driver / DKMS ---
-        log_run "GPU Driver" "dkms status | grep amdgpu || echo 'No GPU driver detected'"
-        log_run "DKMS Status" "dkms status"
-
-        # --- System Settings ---
+        # --- Memory and System Settings ---
         log_run "NUMA Balancing" "cat /proc/sys/kernel/numa_balancing"
-        log_run "Resource limits (ulimit)" "ulimit -a"
-        log_run "Limits File" "grep -E 'nofile|memlock' /etc/security/limits.conf 2>/dev/null || echo 'limits.conf not found'"
-        log_run "Env Vars" "printenv | sort"
+        log_run "Transparent Hugepages" "cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\\[.*\\]' | tr -d '[]' || echo 'Unavailable'"
+        log_run "File Limits" "ulimit -n"
+        log_run "Memlock Limits" "ulimit -l"
 
-        # --- Networking ---
-        log_run "IP Address Info" "ip a"
-        log_run "IP Link Info" "ip link"
-        log_run "IP Route Info" "ip route"
+        # --- NUMA Topology ---
+        log_run "NUMA Topology" "numactl --hardware 2>/dev/null | grep 'available:' || echo 'numactl missing'"
 
-        # --- RDMA / IB ---
-        log_run "RDMA Link Info" "rdma link 2>/dev/null || echo 'RDMA not configured'"
-        log_run "IB Status" "ibstatus 2>/dev/null || echo 'IB not present'"
-        log_run "IB Devices" "ibv_devices 2>/dev/null"
-        log_run "IB DevInfo" "ibv_devinfo 2>/dev/null | head -n 20"
-        log_run "IBStat Info" "ibstat 2>/dev/null"
+        # --- NIC and Networking ---
+        log_run "IRQ Balance" "systemctl is-active irqbalance"
+        log_run "NIC Vendors" "lspci | grep -E '1dd8|14e4|15b3' | cut -d: -f3 | sort -u | xargs || echo 'None detected'"
 
-        # --- ACS (root only) ---
-        if [ "$EUID" -eq 0 ]; then
-          log_run "ACS Status" "lspci -vvv | grep ACSCtl || echo 'No ACS info available'"
-        else
-          log_run "ACS Status" "echo 'Requires sudo privileges'"
-        fi
+        # --- NIC Driver Info ---
+        log_run "Mellanox Driver" "modinfo mlx5_core 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+        log_run "Broadcom Driver" "modinfo bnxt_re 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+        log_run "Pensando Driver" "modinfo ionic_rdma 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+
+        # --- NIC Configuration (nicctl) ---
+        log_run "NIC Firmware" "nicctl show version host-software 2>/dev/null | xargs || echo 'nicctl missing'"
+        log_run "NIC Ports" "nicctl show port 2>/dev/null | grep -c 'NIC' || echo 'nicctl missing'"
+        log_run "NIC PAUSE Frames" "nicctl show port statistics 2>/dev/null | grep -i pause | grep -v '0x0' | wc -l"
+        log_run "QoS Config" "nicctl show qos 2>/dev/null | grep -c 'QoS config available'"
+        log_run "ECN Activity" "nicctl show rdma queue-pair --state active 2>/dev/null | grep -i ecn | grep -v '0x0' | wc -l"
+
+        # --- RDMA Status ---
+        log_run "RDMA Link Rate" "ibstat | grep Rate: | awk '{print \$2}' | sort -u"
+        log_run "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l"
+        log_run "Active IB Devices" "ibstat | grep -c -i 'ACTIVE'"
+
+        # --- Networking Params ---
+        log_run "IP MTU" "ip -o link show | grep 'state UP' | grep -oP 'mtu \\K[0-9]+' | sort -u"
+        log_run "RDMA MTU" "ibv_devinfo | grep 'active_mtu' | awk '{print \$2}' | sort -u | head -1"
+        log_run "TCP Buffer (Read)" "sysctl net.ipv4.tcp_rmem | cut -d= -f2"
+        log_run "TCP Buffer (Write)" "sysctl net.ipv4.tcp_wmem | cut -d= -f2"
+
+        # --- PCI Configuration (Root Checks) ---
+        log_run "PCIe Uncorrectable" "dmesg | grep -i uncorrectable | wc -l"
+        log_run "ACS Status" "lspci -vvv | grep 'SrcValid+' | wc -l"
+        log_run "ASPM Status" "lspci -vvv | grep 'ASPM Disabled' | wc -l"
+
+        # --- Detailed Sections appended to log ---
+        echo -e "\n===== LSCPU =====\n" >> "$tmp_detail"
+        lscpu >> "$tmp_detail"
+        echo -e "\n===== NUMA HARDWARE =====\n" >> "$tmp_detail"
+        numactl --hardware >> "$tmp_detail" 2>&1
+        echo -e "\n===== LSPCI (NICs) =====\n" >> "$tmp_detail"
+        lspci -d 1dd8: -vvv >> "$tmp_detail" 2>&1
+        lspci -d 14e4: -vvv >> "$tmp_detail" 2>&1
+        lspci -d 15b3: -vvv >> "$tmp_detail" 2>&1
+        echo -e "\n===== NETWORK SYSCTL =====\n" >> "$tmp_detail"
+        sysctl net.core >> "$tmp_detail"
 
         border=$(printf '=%.0s' {1..119})
         {
@@ -197,6 +226,24 @@
       when: netplan_files.matched > 0
       tags: netplan
 
+    # ---------------------
+    # Detailed QoS/Port Verification
+    # ---------------------
+    - name: Verify detailed QoS Configuration
+      shell: |
+        match=true; log=""
+        ports=$(sudo nicctl show port 2>/dev/null); qos=$(sudo nicctl show qos 2>/dev/null)
+        echo "$ports" | grep -i "Pause type" | grep -qv "None" && { match=false; log+="Pause!=None; "; }
+        echo "$ports" | grep -i "Auto negotiation" | grep -qv "Enabled" && { match=false; log+="Autoneg!=Enabled; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Priority: 3" && { match=false; log+="DSCP26!=Prio3; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Purpose: data" && { match=false; log+="DSCP26!=data; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Priority: 6" && { match=false; log+="DSCP48!=Prio6; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Purpose: rdma-ack" && { match=false; log+="DSCP48!=rdma-ack; "; }
+        [ "$match" = true ] && echo "MATCH" || echo "MISMATCH: $log"
+      register: qos_validation
+      changed_when: false
+      tags: [detailed_qos, basic]
+
   post_tasks:
     # ---------------------
     # Basic Summary
@@ -211,14 +258,37 @@
           echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
           echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
           echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing)"
+          echo "CPU Governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable')"
+          echo "ACS Status: $(sudo lspci -vvv | grep -i acsctl | grep 'SrcValid+' | wc -l) devices with ACS enabled (should be 0)"
+          echo "Transparent Hugepages: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\[.*\]' | tr -d '[]' || echo 'Unavailable')"
+          echo "Ulimits (nofile/memlock): $(ulimit -n)/$(ulimit -l)"
           echo "RCCL: $(strings ${RCCL_PATH%/}/librccl.so | grep 'RCCL version' | head -1 || echo 'Not found')"
           echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available')"
           echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
-          echo
-          echo "======= NETWORK OVERVIEW ======="
+          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
+          echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
+          echo "======= NETWORK & NIC HEALTH ======="
+          echo "QoS Validation: {{ qos_validation.stdout }}"
+          echo "NIC Firmware/Host SW: $(sudo nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"
+          echo "QoS Config Available: $(sudo nicctl show qos 2>/dev/null | grep -c 'QoS config available')"
+          echo "QoS/PFC Profiles: $(sudo nicctl show qos 2>/dev/null | grep -E " priority " | sort -u | xargs || echo "None")"
+          echo "Autonegotiation Issues: $(for i in /sys/class/infiniband/*/device/net/*; do [ -e "$i" ] || continue; ethtool "$(basename "$i")" 2>/dev/null | grep "Auto-negotiation: on"; done | wc -l) interfaces with Autoneg ON (recommended to be 0)"
+          echo "MTU Jumbo Packets: $(out=$(sudo nicctl show port 2>/dev/null | grep -i mtu); total=$(echo "$out" | wc -l); good=$(echo "$out" | grep -E "9000|9216" | wc -l); echo "$good of $total") RDMA NICs support above 9000+ bytes"
+          echo "Link Flaps/Errors/Pause: $(sudo nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP" | grep -v "0x0" | wc -l) counters > 0"
+          echo "IRQ Affinity: $(grep -i rdma /proc/interrupts | wc -l) RDMA interrupts registered"
+          rate=$(ibstat 2>/dev/null | grep Rate: | awk '{print $2}' | sort -u | tr '\n' '/' | sed 's/\/$//')
+          num_rdma=$(ls /sys/class/infiniband/ 2>/dev/null | wc -l)
+          echo "RDMA Links: $num_rdma NICs at $rate Gbps $([ "$rate" != "400" ] && echo '(WARN: <400)' || echo '(OK)')"
+
+          echo "--- IP Status ---"
           ip -br a
-          echo "RDMA Devices:"
+
+          echo "--- RDMA Devices ---"
           ibv_devices 2>/dev/null || echo "No RDMA device found"
+
+          echo "--- RDMA GIDs ---"
+          show_gid 2>/dev/null || echo "No RDMA device found"
+
         } 2>&1
       register: basic_summary
       changed_when: false
