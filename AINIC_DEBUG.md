@@ -299,22 +299,27 @@ Removing tawk-ipc first, updating system packages and bootloader, then reinstall
 ```bash
 # Check version and set variable
 dkms status | grep tawk-ipc
-export TAWK_VERSION="1.117.1.a.63" # Replace with actual version from above command
+dkms status | grep pds
+export AINIC_VERSION="1.117.5.a.45" # Replace with actual version from above command
+
+# Unistall ainic bundle
+sudo ./install.sh --uninstall
 
 # Remove tawk-ipc
-sudo dkms remove tawk-ipc/${TAWK_VERSION} --all
-sudo dpkg --configure -a
+sudo dkms remove tawk-ipc/${AINIC_VERSION} --all
+sudo dkms remove pds/${AINIC_VERSION} --all
 
 # Reinstall grub and regenerate grub configuration
+sudo dpkg --configure -a
 sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
 sudo update-grub
 sudo reboot
 
 # After reboot, rebuild and install tawk-ipc module:
-# Ensure TAWK_VERSION is set again after reboot
-export TAWK_VERSION="1.117.1.a.63"
-sudo dkms build -m tawk-ipc -v ${TAWK_VERSION}
-sudo dkms install -m tawk-ipc -v ${TAWK_VERSION}
+# Ensure AINIC_VERSION is set again after reboot
+export AINIC_VERSION="1.117.5.a.45" # Replace with actual version from above command
+sudo dkms build -m tawk-ipc -v ${AINIC_VERSION}
+sudo dkms install -m tawk-ipc -v ${AINIC_VERSION}
 sudo modprobe tawk-ipc
 ```
 

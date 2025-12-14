@@ -18,7 +18,7 @@
 #   detailed_json  Detailed system info as JSON (ansible facts)
 - name: RCCL and Networking Diagnostics Collection
   hosts: ubuntu_servers
-  become: yes
+  become: no
   gather_facts: yes
 
   pre_tasks:
@@ -32,10 +32,7 @@
       file:
         path: "{{ local_results_dir }}"
         state: directory
-        mode: "0755"
-        owner: "{{ ansible_env.USER }}"
-        group: "{{ ansible_env.USER }}"
-      become: yes
+        mode: "0775"
       tags: [always]
 
     - name: Ensure netplan directory exists on local host controller
@@ -43,9 +40,14 @@
       file:
         path: "{{ local_netplan_dir }}"
         state: directory
-        mode: "0755"
-        owner: "{{ ansible_env.USER }}"
-        group: "{{ ansible_env.USER }}"
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
       become: yes
       tags: [always]
 
@@ -59,22 +61,77 @@
     local_netplan_dir: "./results/netplan"
 
   tasks:
-    - name: Ensure remote and local directories exist
-      file:
-        path: "{{ item.path }}"
-        state: directory
-        mode: "{{ item.mode }}"
-      loop:
-        - { path: "{{ remote_results_dir }}", mode: "0777" }
-        - { path: "{{ local_results_dir }}", mode: "0755" }
-        - { path: "{{ local_netplan_dir }}", mode: "0755" }
-      delegate_to: "{{ 'localhost' if item.path in [local_results_dir, local_netplan_dir] else inventory_hostname }}"
-      tags: [always]
+    # ---------------------
+    # QoS/Port Verification
+    # ---------------------
+    - name: Verify QoS Configuration
+      shell: |
+        match=true; log=""
+        ports=$(nicctl show port 2>/dev/null); qos=$(nicctl show qos 2>/dev/null)
+        echo "$ports" | grep -i "Pause type" | grep -qv "None" && { match=false; log+="Pause!=None; "; }
+        echo "$ports" | grep -i "Auto negotiation" | grep -qv "Enabled" && { match=false; log+="Autoneg!=Enabled; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Priority: 3" && { match=false; log+="DSCP26!=Prio3; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Purpose: data" && { match=false; log+="DSCP26!=data; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Priority: 6" && { match=false; log+="DSCP48!=Prio6; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Purpose: rdma-ack" && { match=false; log+="DSCP48!=rdma-ack; "; }
+        [ "$match" = true ] && echo "MATCH" || echo "MISMATCH: $log"
+      register: qos_validation
+      changed_when: false
+      tags: [detailed, detailed_qos, basic]
 
     # ---------------------
-    # Detailed RCCL/System Diagnostics
+    # Basic Summary Generation (Shared)
     # ---------------------
-    - name: Run RCCL and system diagnostics commands
+    - name: Generate basic system diagnostics summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing)"
+          echo "CPU Governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable')"
+          echo "ACS Status: $(lspci -vvv | grep -i acsctl | grep 'SrcValid+' | wc -l) devices with ACS enabled (should be 0)"
+          echo "Transparent Hugepages: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\[.*\]' | tr -d '[]' || echo 'Unavailable')"
+          echo "Ulimits (nofile/memlock): $(ulimit -n)/$(ulimit -l)"
+          echo "RCCL: $([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'Not found')"
+          echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available')"
+          echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
+          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
+          echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
+          echo "======= NETWORK & NIC HEALTH ======="
+          echo "QoS Validation: {{ qos_validation.stdout }}"
+          echo "NIC Firmware/Host SW: $(nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"
+          echo "QoS Config Available: $(nicctl show qos 2>/dev/null | grep -c 'QoS config available')"
+          echo "QoS/PFC Profiles: $(nicctl show qos 2>/dev/null | grep -E " priority " | sort -u | xargs || echo "None")"
+          echo "Autonegotiation Issues: $(for i in /sys/class/infiniband/*/device/net/*; do [ -e "$i" ] || continue; ethtool "$(basename "$i")" 2>/dev/null | grep "Auto-negotiation: on"; done | wc -l) interfaces with Autoneg ON (recommended to be 0)"
+          echo "MTU Jumbo Packets: $(out=$(nicctl show port 2>/dev/null | grep -i mtu); total=$(echo "$out" | wc -l); good=$(echo "$out" | grep -E "9000|9216" | wc -l); echo "$good of $total") RDMA NICs support above 9000+ bytes"
+          echo "Link Flaps/Errors/Pause: $(nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP" | grep -v "0x0" | wc -l) counters > 0"
+          echo "IRQ Affinity: $(grep -i rdma /proc/interrupts | wc -l) RDMA interrupts registered"
+          rate=$(ibstat 2>/dev/null | grep Rate: | awk '{print $2}' | sort -u | tr '\n' '/' | sed 's/\/$//')
+          num_rdma=$(ls /sys/class/infiniband/ 2>/dev/null | wc -l)
+          echo "RDMA Links: $num_rdma NICs at $rate Gbps $([ "$rate" != "400" ] && echo '(WARN: <400)' || echo '(OK)')"
+
+          echo "--- IP Status ---"
+          ip -br a
+
+          echo "--- RDMA Devices ---"
+          ibv_devices 2>/dev/null || echo "No RDMA device found"
+
+          echo "--- RDMA GIDs ---"
+          show_gid 2>/dev/null || echo "No RDMA device found"
+
+        } 2>&1 | tee {{ remote_results_dir }}/basic_summary_temp.txt
+      register: basic_summary
+      changed_when: false
+      tags: [basic, detailed]
+
+    # ---------------------
+    # Detailed System Diagnostics
+    # ---------------------
+    - name: Run detailed system diagnostics summary
       shell: |
         tmp_sum=$(mktemp)
         tmp_detail=$(mktemp)
@@ -93,7 +150,6 @@
         echo "System: $(hostname), Timestamp: $(date +'%Y%m%d_%H%M%S')"
         echo "===================================="
 
-        # --- Standard Info ---
         # --- Standard Info ---
         log_run "Host Name" "hostname"
         log_run "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
@@ -174,6 +230,8 @@
 
         border=$(printf '=%.0s' {1..119})
         {
+          cat "{{ remote_results_dir }}/basic_summary_temp.txt"
+          echo
           echo "$border"
           printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
           echo "$border"
@@ -184,7 +242,7 @@
           cat "$tmp_detail"
         } > "{{ combined_log }}"
 
-        rm -f "$tmp_sum" "$tmp_detail"
+        rm -f "$tmp_sum" "$tmp_detail" "{{ remote_results_dir }}/basic_summary_temp.txt"
       args:
         executable: /bin/bash
       tags: detailed
@@ -194,7 +252,6 @@
         src: "{{ combined_log }}"
         dest: "{{ local_results_dir }}/"
         flat: yes
-      when: "'detailed' in ansible_run_tags"
       tags: detailed
 
     # ---------------------
@@ -205,7 +262,6 @@
       copy:
         content: "{{ hostvars[inventory_hostname] | to_nice_json }}"
         dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
-      when: "'detailed_json' in ansible_run_tags"
       tags: detailed_json
 
     # ---------------------
@@ -220,81 +276,19 @@
 
     - name: Fetch netplan configuration
       fetch:
-        src: "{{ netplan_files.files[0].path }}"
-        dest: "{{ local_netplan_dir }}/{{ ansible_hostname }}.netplan.yaml"
+        src: "{{ item.path }}"
+        dest: "{{ local_netplan_dir }}/{{ inventory_hostname }}/"
         flat: yes
+      loop: "{{ netplan_files.files }}"
       when: netplan_files.matched > 0
       tags: netplan
-
-    # ---------------------
-    # Detailed QoS/Port Verification
-    # ---------------------
-    - name: Verify detailed QoS Configuration
-      shell: |
-        match=true; log=""
-        ports=$(sudo nicctl show port 2>/dev/null); qos=$(sudo nicctl show qos 2>/dev/null)
-        echo "$ports" | grep -i "Pause type" | grep -qv "None" && { match=false; log+="Pause!=None; "; }
-        echo "$ports" | grep -i "Auto negotiation" | grep -qv "Enabled" && { match=false; log+="Autoneg!=Enabled; "; }
-        ! echo "$qos" | grep -q "DSCP 26.*Priority: 3" && { match=false; log+="DSCP26!=Prio3; "; }
-        ! echo "$qos" | grep -q "DSCP 26.*Purpose: data" && { match=false; log+="DSCP26!=data; "; }
-        ! echo "$qos" | grep -q "DSCP 48.*Priority: 6" && { match=false; log+="DSCP48!=Prio6; "; }
-        ! echo "$qos" | grep -q "DSCP 48.*Purpose: rdma-ack" && { match=false; log+="DSCP48!=rdma-ack; "; }
-        [ "$match" = true ] && echo "MATCH" || echo "MISMATCH: $log"
-      register: qos_validation
-      changed_when: false
-      tags: [detailed_qos, basic]
 
   post_tasks:
     # ---------------------
     # Basic Summary
     # ---------------------
-    - name: Generate simplified system summary
-      shell: |
-        {
-          echo "======= BASIC SYSTEM SUMMARY ======="
-          echo "Hostname: $(hostname)"
-          echo "OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
-          echo "Kernel: $(uname -r)"
-          echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
-          echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing)"
-          echo "CPU Governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable')"
-          echo "ACS Status: $(sudo lspci -vvv | grep -i acsctl | grep 'SrcValid+' | wc -l) devices with ACS enabled (should be 0)"
-          echo "Transparent Hugepages: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\[.*\]' | tr -d '[]' || echo 'Unavailable')"
-          echo "Ulimits (nofile/memlock): $(ulimit -n)/$(ulimit -l)"
-          echo "RCCL: $(strings ${RCCL_PATH%/}/librccl.so | grep 'RCCL version' | head -1 || echo 'Not found')"
-          echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available')"
-          echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
-          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
-          echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
-          echo "======= NETWORK & NIC HEALTH ======="
-          echo "QoS Validation: {{ qos_validation.stdout }}"
-          echo "NIC Firmware/Host SW: $(sudo nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"
-          echo "QoS Config Available: $(sudo nicctl show qos 2>/dev/null | grep -c 'QoS config available')"
-          echo "QoS/PFC Profiles: $(sudo nicctl show qos 2>/dev/null | grep -E " priority " | sort -u | xargs || echo "None")"
-          echo "Autonegotiation Issues: $(for i in /sys/class/infiniband/*/device/net/*; do [ -e "$i" ] || continue; ethtool "$(basename "$i")" 2>/dev/null | grep "Auto-negotiation: on"; done | wc -l) interfaces with Autoneg ON (recommended to be 0)"
-          echo "MTU Jumbo Packets: $(out=$(sudo nicctl show port 2>/dev/null | grep -i mtu); total=$(echo "$out" | wc -l); good=$(echo "$out" | grep -E "9000|9216" | wc -l); echo "$good of $total") RDMA NICs support above 9000+ bytes"
-          echo "Link Flaps/Errors/Pause: $(sudo nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP" | grep -v "0x0" | wc -l) counters > 0"
-          echo "IRQ Affinity: $(grep -i rdma /proc/interrupts | wc -l) RDMA interrupts registered"
-          rate=$(ibstat 2>/dev/null | grep Rate: | awk '{print $2}' | sort -u | tr '\n' '/' | sed 's/\/$//')
-          num_rdma=$(ls /sys/class/infiniband/ 2>/dev/null | wc -l)
-          echo "RDMA Links: $num_rdma NICs at $rate Gbps $([ "$rate" != "400" ] && echo '(WARN: <400)' || echo '(OK)')"
-
-          echo "--- IP Status ---"
-          ip -br a
-
-          echo "--- RDMA Devices ---"
-          ibv_devices 2>/dev/null || echo "No RDMA device found"
-
-          echo "--- RDMA GIDs ---"
-          show_gid 2>/dev/null || echo "No RDMA device found"
-
-        } 2>&1
-      register: basic_summary
-      changed_when: false
-      tags: basic
 
     - name: Display basic summary info
       debug:
         msg: "{{ basic_summary.stdout_lines }}"
-      tags: basic
+      tags: [basic, detailed]

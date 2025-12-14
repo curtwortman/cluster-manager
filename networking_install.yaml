@@ -32,17 +32,17 @@
   vars:
     # User Specified Build Parameters
     common_build: "/opt"
-    rocm_version: "7.1.1"
-    #rocm_version: "7.0.1"
+    #rocm_version: "7.1.1"
+    rocm_version: "7.0.1"
     ucx_version: "1.19.0"
     mpi_version: "5.0.8"
     rocm_path: "/opt/rocm-{{ rocm_version }}"
-    #rccl_tag: "drop/2025-08"
+    rccl_tag: "drop/2025-08"
     #rccl_tag: "rocm-7.0.2"
-    rccl_tag: "rocm-{{ rocm_version }}"
-    #anp_tag: "v1.1.0-5"
+    #rccl_tag: "rocm-{{ rocm_version }}"
+    anp_tag: "v1.1.0-5"
     #anp_tag: "v1.2.0"
-    anp_tag: "v1.3.0"
+    #anp_tag: "v1.3.0"
     osu_version: "7.5.1"
     ainic_version: "1.117.5-a-45"
 
@@ -245,46 +245,3 @@
         chdir: "{{ osu_src_dir }}"
       become: yes
       tags: [all, osu]
-
-    # ----------------------------------------
-    # AINIC Package Host Software Install
-    # ----------------------------------------
-    - name: Determine if AINIC bundle file exists
-      stat:
-        path: "{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
-      register: ainic_bundle_stat
-      tags: [all, ainic]
-
-    - name: Extract and install AINIC host software
-      shell: |
-        set -ex
-        BUNDLE="{{ ainic_bundle_path }}/{{ ainic_bundle_file }}"
-        TMP_DIR="{{ ainic_tmp_dir }}"
-        DEST_DIR="{{ ainic_tmp_dir }}/{{ ainic_bundle_file | regex_replace('\\.tar\\.gz$', '') }}"
-        tar -xzf "$BUNDLE" -C "$TMP_DIR"
-        tar -xzf "$DEST_DIR/host_sw_pkg.tar.gz" -C "$DEST_DIR"
-        cd "$DEST_DIR/host_sw_pkg"
-        sudo ./install.sh
-      become: true
-      when: ainic_bundle_stat.stat.exists
-      tags: [all, ainic]
-
-    - name: Verify NICCTL installation
-      shell: |
-        set -ex
-        command -v nicctl >/dev/null 2>&1 || { echo "NICCTL not found in PATH!" >&2; exit 1; }
-        sudo nicctl --version || { echo "Failed to run nicctl version check!" >&2; exit 1; }
-        file_path=$(which nicctl) && [ -n "$file_path" ] || { echo "NICCTL binary path not detected!" >&2; exit 1; }
-        [ -f "$file_path" ] || { echo "NICCTL binary file missing at $file_path!" >&2; exit 1; }
-        [ "$(stat -c %Y "$file_path")" -gt 0 ] || { echo "NICCTL file timestamp invalid!" >&2; exit 1; }
-        echo "NICCTL located at $file_path"
-      register: nicctl_check
-      changed_when: false
-      when: ainic_bundle_stat.stat.exists
-      tags: [all, ainic, check]
-
-    - name: Show NICCTL verification output
-      debug:
-        msg: "{{ nicctl_check.stdout_lines }}"
-      when: ainic_bundle_stat.stat.exists
-      tags: [all, ainic, check]

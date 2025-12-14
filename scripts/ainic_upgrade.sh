@@ -56,10 +56,24 @@ tar -xzf "$AINIC_PATH" -C "$TMP_DIR"
 echo "--- Extracting host software package..."
 tar -xzf "$DEST_DIR/host_sw_pkg.tar.gz" -C "$DEST_DIR"
 
+# Uninstall existing host software
+echo "--- Uninstalling AINIC host software..."
+cd "$DEST_DIR/host_sw_pkg"
+sudo ./install.sh --uninstall -y
+
 # Remove existing host software
-echo "--- Removing existing host software and DKMS modules..."
-sudo dkms remove tawk-ipc/${DKMS_VERSION} --all || true
-sudo dkms remove pds/${DKMS_VERSION} --all || true
+echo "--- Removing all existing AINIC DKMS modules (tawk-ipc, pds, ionic)..."
+dkms status | awk -F'[,/]' '/^(tawk-ipc|pds|ionic)/ {gsub(/ /,"",$1); gsub(/ /,"",$2); print $1"/"$2}' | sort -u | while read -r mod_ver; do
+  if [ -n "$mod_ver" ]; then
+    echo "Removing $mod_ver..."
+    dkms remove "$mod_ver" --all || true
+  fi
+done
+
+# Reinstall grub and regenerate grub configuration
+sudo dpkg --configure -a
+sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
+sudo update-grub
 
 # Install host software
 echo "--- Installing AINIC host software..."
@@ -93,6 +107,10 @@ echo "--- Host Software Version ---"
 nicctl show version host-software
 echo "--- Firmware Version ---"
 nicctl show version firmware
+echo "--- RDMA Link Status ---"
+rdma link
+echo "--- RDMA GID ---"
+show_gid
 
 echo ""
 echo "=========================================="

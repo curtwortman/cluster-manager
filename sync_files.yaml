@@ -44,13 +44,13 @@
     datetime: ""
     log_prefix: "sync-dryrun"
     src_dest_map:
-      /data/.backup: /data/.backup
       /data/agfhc: /data/agfhc
       /data/docs: /data/docs
-      /data/scripts: /data/scripts
-      /data/system: /data/system
       /data/networking: /data/networking
-      /data/xai: /data/xai
+      #/data/.backup: /data/.backup
+      #/data/scripts: /data/scripts
+      #/data/system: /data/system
+      #/data/xai: /data/xai
 
   pre_tasks:
     - name: Set fixed datetime for log filename
