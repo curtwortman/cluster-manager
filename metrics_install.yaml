@@ -1,11 +1,11 @@
 ---
-# Playbook: AMD GPU + Node Exporter Monitoring and Metrics Stack Installation
+# Playbook: AMD GPU + NIC + Node Exporter Monitoring and Metrics Stack Installation
 #
 # Description:
 #   Automates the end-to-end installation and configuration of a complete observability stack
-#   for AMD GPUs and system hardware using ROCm, AMD GPU Metrics Exporter, Node Exporter,
-#   Prometheus, and Grafana. Includes provisioning of dashboards, user/group setup,
-#   service management, firewall configuration, health checks, and summary output.
+#   for AMD GPUs, NICs, and system hardware using ROCm, AMD GPU Metrics Exporter, AMD NIC
+#   Metrics Exporter, Node Exporter, Prometheus, and Grafana. Includes provisioning of dashboards,
+#   user/group setup, service management, firewall configuration, health checks, and summary output.
 #
 # Usage:
 #   ansible-playbook metrics_install.yaml --tags all
@@ -15,7 +15,8 @@
 #   - prerequisites: Install required kernel headers and common tools
 #   - user_config: Add current user to GPU relevant groups
 #   - amdgpu: AMDGPU driver and ROCm installation
-#   - exporter: AMD GPU metrics exporter installation and configuration
+#   - gpu_exporter: AMD GPU metrics exporter installation and configuration
+#   - nic_exporter: AMD NIC metrics exporter installation and configuration
 #   - node_exporter: Node Exporter installation and service configuration
 #   - prometheus: Prometheus installation and scrape config
 #   - grafana: Grafana installation, provisioning, and dashboards
@@ -23,7 +24,7 @@
 #   - health_check: End-to-end service health verification
 #   - summary: Display final stack summary with instructions
 
-- name: AMD GPU + Node Exporter Monitoring and Metrics Stack Installation
+- name: AMD GPU + NIC + Node Exporter Monitoring and Metrics Stack Installation
   hosts: ubuntu_servers
   become: yes
 
@@ -34,12 +35,17 @@
       amdgpu_dkms_enabled: true
       gpu_groups: ["render", "video", "dialout"]
 
-    exporter_config:
+    gpu_exporter_config:
       version: "1.4.0"
       port: 5000
       config_path: "/etc/metrics"
       config_file: "/etc/metrics/config.json"
       service_name: "amd-metrics-exporter.service"
+
+    nic_exporter_config:
+      version: "1.0.0"
+      port: 5001
+      service_name: "amd-nic-metrics-exporter.service"
 
     node_exporter_config:
       version: "1.8.2"
@@ -63,14 +69,16 @@
     firewall_config:
       enabled: true
       monitoring_ports:
-        - "{{ exporter_config.port }}"
+        - "{{ gpu_exporter_config.port }}"
+        - "{{ nic_exporter_config.port }}"
         - "{{ node_exporter_config.port }}"
         - "{{ prometheus_config.port }}"
         - "{{ grafana_config.port }}"
 
     install_options:
       install_amdgpu: true
-      install_exporter: true
+      install_gpu_exporter: true
+      install_nic_exporter: true
       install_node_exporter: true
       install_prometheus: true
       install_grafana: true
@@ -95,6 +103,7 @@
         state: restarted
       loop:
         - amd-metrics-exporter
+        - amd-nic-metrics-exporter
         - prometheus
         - grafana-server
         - node_exporter
@@ -166,10 +175,10 @@
           args:
             creates: /etc/apt/keyrings/rocm.gpg
 
-        - name: Add metrics exporter repo
+        - name: Add GPU metrics exporter repo
           copy:
             dest: /etc/apt/sources.list.d/amd-exporter.list
-            content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/device-metrics-exporter/apt/{{ exporter_config.version }} {{ ubuntu_codename }} main"
+            content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/device-metrics-exporter/apt/{{ gpu_exporter_config.version }} {{ ubuntu_codename }} main"
             mode: "0644"
           notify: update apt cache
 
@@ -177,50 +186,103 @@
           apt:
             update_cache: yes
 
-        - name: Install exporter package
+        - name: Install GPU metrics exporter package
           apt:
             name: amdgpu-exporter
             state: latest
 
-        - name: Configure exporter
+        - name: Configure GPU exporter
           block:
-            - name: Create exporter config dir
+            - name: Create GPU exporter config dir
               file:
-                path: "{{ exporter_config.config_path }}"
+                path: "{{ gpu_exporter_config.config_path }}"
                 state: directory
                 mode: "0755"
 
-            - name: Download exporter config
+            - name: Download GPU exporter config
               get_url:
                 url: https://raw.githubusercontent.com/ROCm/device-metrics-exporter/main/example/config.json
-                dest: "{{ exporter_config.config_file }}"
+                dest: "{{ gpu_exporter_config.config_file }}"
                 mode: "0644"
 
-            - name: Update exporter port in config
+            - name: Update GPU exporter port in config
               replace:
-                path: "{{ exporter_config.config_file }}"
+                path: "{{ gpu_exporter_config.config_file }}"
                 regexp: '"ServerPort":\s*\d+,'
-                replace: '"ServerPort": {{ exporter_config.port }},'
+                replace: '"ServerPort": {{ gpu_exporter_config.port }},'
 
         - name: Start and enable exporter service
           systemd:
-            name: "{{ exporter_config.service_name }}"
+            name: "{{ gpu_exporter_config.service_name }}"
             enabled: yes
             state: started
 
-        - name: Verify exporter status
+        - name: Verify GPU exporter status
           systemd:
-            name: "{{ exporter_config.service_name }}"
-          register: exporter_service_status
+            name: "{{ gpu_exporter_config.service_name }}"
+          register: gpu_exporter_service_status
 
-        - name: Show exporter status
+        - name: Show GPU exporter status
           debug:
             msg: |
-              Exporter Service: {{ exporter_service_status.status.ActiveState }}
-              Port: {{ exporter_config.port }}
-              Config: {{ exporter_config.config_file }}
-      when: install_options.install_exporter
-      tags: exporter
+              Exporter Service: {{ gpu_exporter_service_status.status.ActiveState }}
+              Port: {{ gpu_exporter_config.port }}
+              Config: {{ gpu_exporter_config.config_file }}
+      when: install_options.install_gpu_exporter
+      tags: gpu_exporter
+
+    # ----------------------------------
+    # NIC Exporter Installation
+    # ----------------------------------
+    - name: Install NIC Metrics Exporter
+      block:
+        - name: Create apt keyrings dir for NIC exporter
+          file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: "0755"
+
+        - name: Add ROCm GPG key for NIC exporter
+          shell: wget -qO- https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor > /etc/apt/keyrings/rocm.gpg
+          args:
+            creates: /etc/apt/keyrings/rocm.gpg
+
+        - name: Add NIC metrics exporter repo
+          copy:
+            dest: /etc/apt/sources.list.d/amdnic-exporter.list
+            content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/device-metrics-exporter/nic/apt/1.0.0 {{ ubuntu_codename }} main"
+            mode: "0644"
+          notify: update apt cache
+
+        - name: Update apt cache immediately after NIC repo addition
+          apt:
+            update_cache: yes
+
+        - name: Install NIC exporter package
+          apt:
+            name: amdnic-exporter
+            state: latest
+
+        - name: Enable and start NIC exporter service
+          systemd:
+            daemon_reload: yes
+            name: amd-nic-metrics-exporter.service
+            enabled: yes
+            state: started
+
+        - name: Verify NIC exporter status
+          systemd:
+            name: amd-nic-metrics-exporter.service
+          register: nic_exporter_service_status
+
+        - name: Show NIC exporter status
+          debug:
+            msg: |
+              NIC Exporter Service: {{ nic_exporter_service_status.status.ActiveState }}
+              Port: 5001 (default)
+              Metrics Endpoint: http://localhost:5001/metrics
+      when: install_options.install_nic_exporter | default(true)
+      tags: nic_exporter
 
     # ----------------------------------
     # Node Exporter Installation
@@ -297,7 +359,13 @@
               scrape_configs:
                 - job_name: 'amd-gpu'
                   static_configs:
-                    - targets: ['localhost:{{ exporter_config.port }}']
+                    - targets: ['localhost:{{ gpu_exporter_config.port }}']
+                  scrape_interval: {{ prometheus_config.scrape_interval }}
+                  metrics_path: '/metrics'
+
+                - job_name: 'amd-nic'
+                  static_configs:
+                    - targets: ['localhost:{{ nic_exporter_config.port }}']
                   scrape_interval: {{ prometheus_config.scrape_interval }}
                   metrics_path: '/metrics'
 
@@ -489,12 +557,20 @@
     # ----------------------------------
     - name: Health Check Monitoring Stack
       block:
-        - name: Check exporter metrics endpoint
+        - name: Check GPU exporter metrics endpoint
           uri:
-            url: "http://localhost:{{ exporter_config.port }}/metrics"
+            url: "http://localhost:{{ gpu_exporter_config.port }}/metrics"
             method: GET
             status_code: 200
-          register: exporter_health
+          register: gpu_exporter_health
+          failed_when: false
+
+        - name: Check NIC Exporter metrics endpoint
+          uri:
+            url: "http://localhost:{{ nic_exporter_config.port }}/metrics"
+            method: GET
+            status_code: 200
+          register: nic_exporter_health
           failed_when: false
 
         - name: Check Node Exporter metrics endpoint
@@ -525,7 +601,8 @@
           debug:
             msg: |
               --- Monitoring Stack Health ---
-              AMD GPU Exporter: {{ 'Healthy' if exporter_health.status == 200 else 'Unhealthy' }}
+              AMD GPU Exporter: {{ 'Healthy' if gpu_exporter_health.status == 200 else 'Unhealthy' }}
+              AMD NIC Exporter: {{ 'Healthy' if nic_exporter_health.status == 200 else 'Unhealthy' }}
               Node Exporter: {{ 'Healthy' if node_exporter_health.status == 200 else 'Unhealthy' }}
               Prometheus: {{ 'Healthy' if prometheus_health.status == 200 else 'Unhealthy' }}
               Grafana: {{ 'Healthy' if grafana_health.status == 200 else 'Unhealthy' }}
@@ -541,7 +618,8 @@
           Host: {{ inventory_hostname }}
           IP: {{ ansible_default_ipv4.address }}
           Endpoints:
-            - AMD GPU Exporter: http://{{ ansible_default_ipv4.address }}:{{ exporter_config.port }}/metrics
+            - AMD GPU Exporter: http://{{ ansible_default_ipv4.address }}:{{ gpu_exporter_config.port }}/metrics
+            - AMD NIC Exporter: http://{{ ansible_default_ipv4.address }}:{{ nic_exporter_config.port }}/metrics
             - Node Exporter: http://{{ ansible_default_ipv4.address }}:{{ node_exporter_config.port }}/metrics
             - Prometheus: http://{{ ansible_default_ipv4.address }}:{{ prometheus_config.port }}
             - Grafana: http://{{ ansible_default_ipv4.address }}:{{ grafana_config.port }}
