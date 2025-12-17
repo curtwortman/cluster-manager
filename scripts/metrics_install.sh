@@ -34,8 +34,14 @@ tar xzf prometheus-${PROM_VERSION}.linux-amd64.tar.gz
 echo "Installing Prometheus binaries..."
 sudo cp prometheus-${PROM_VERSION}.linux-amd64/prometheus /usr/local/bin/
 sudo cp prometheus-${PROM_VERSION}.linux-amd64/promtool /usr/local/bin/
-sudo cp -r prometheus-${PROM_VERSION}.linux-amd64/consoles /etc/prometheus
-sudo cp -r prometheus-${PROM_VERSION}.linux-amd64/console_libraries /etc/prometheus
+
+# Copy consoles if they exist (older versions have them, newer versions don't)
+if [ -d "prometheus-${PROM_VERSION}.linux-amd64/consoles" ]; then
+    sudo cp -r prometheus-${PROM_VERSION}.linux-amd64/consoles /etc/prometheus
+fi
+if [ -d "prometheus-${PROM_VERSION}.linux-amd64/console_libraries" ]; then
+    sudo cp -r prometheus-${PROM_VERSION}.linux-amd64/console_libraries /etc/prometheus
+fi
 
 # Clean up downloaded files
 echo "Cleaning up temporary files..."
