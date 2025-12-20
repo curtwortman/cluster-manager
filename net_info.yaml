@@ -55,9 +55,9 @@
     playname: "net_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "./results/{{ playname }}"
-    summary_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_summary.txt"
-    detail_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}_details.txt"
-    combined_log: "{{ remote_results_dir }}/rccl_diag_{{ ansible_hostname }}_{{ datetime }}.txt"
+    summary_log: "{{ remote_results_dir }}/rccl_diag_summary.{{ datetime }}.txt"
+    detail_log: "{{ remote_results_dir }}/rccl_diag_details.{{ datetime }}.txt"
+    combined_log: "{{ remote_results_dir }}/rccl_diag.{{ datetime }}.txt"
     local_netplan_dir: "./results/netplan"
 
   tasks:
@@ -250,7 +250,7 @@
     - name: Fetch combined diagnostic log to control node
       fetch:
         src: "{{ combined_log }}"
-        dest: "{{ local_results_dir }}/"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
       tags: detailed
 
@@ -261,7 +261,7 @@
       delegate_to: localhost
       copy:
         content: "{{ hostvars[inventory_hostname] | to_nice_json }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ inventory_hostname }}-{{ datetime }}-facts.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
       tags: detailed_json
 
     # ---------------------

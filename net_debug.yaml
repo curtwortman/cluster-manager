@@ -60,7 +60,9 @@
     log_file: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
 
   tasks:
+    # ---------------------
     # Clear tasks
+    # ---------------------
     - name: Clear port statistics
       command: "nicctl clear port statistics"
       when: ansible_tags is defined and 'clear' in ansible_tags
@@ -76,7 +78,9 @@
       when: ansible_tags is defined and 'clear' in ansible_tags
       tags: [clear]
 
+    # ---------------------
     # Info collection tasks
+    # ---------------------
     - name: Verify PCIe link speed and width
       command: "lspci -d 1dd8: -vvv"
       register: pci_output
@@ -121,7 +125,9 @@
       ignore_errors: yes
       tags: [info]
 
-    # Interleaved port statistics summary
+    # ---------------------
+    # Summary generation
+    # ---------------------
     - name: Generate interleaved port statistics summary
       ansible.builtin.shell: |
         {
@@ -165,18 +171,21 @@
           echo "--- RDMA Link Status (ibstat) ---"
           ibstat 2>/dev/null | grep -E "CA |State:|Rate:" | awk 'BEGIN{dev=""} /CA /{dev=$2} /State:|Rate:/{print dev, $0}' || echo "ibstat not available"
           
-        } > "{{ remote_results_dir }}/port_summary_{{ ansible_hostname }}.{{ datetime }}.txt"
+        } > "{{ remote_results_dir }}/port_summary.{{ datetime }}.txt"
       args:
         executable: /bin/bash
       tags: [summary]
 
     - name: Fetch port summary to control node
       fetch:
-        src: "{{ remote_results_dir }}/port_summary_{{ ansible_hostname }}.{{ datetime }}.txt"
-        dest: "{{ local_results_dir }}/"
+        src: "{{ remote_results_dir }}/port_summary.{{ datetime }}.txt"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
       tags: [summary]
 
+    # ---------------------
+    # Report generation
+    # ---------------------
     - name: Create aggregation script
       copy:
         dest: "{{ remote_results_dir }}/aggregate_script.sh"
@@ -240,34 +249,83 @@
             echo -e "\n===== Port Errors/Drops/Pause ====="
             cat "{{ remote_results_dir }}/port_errors.txt" 2>/dev/null || echo "None detected"
           } > "{{ log_file }}"
+      ignore_errors: yes
       tags: [report]
 
-    - name: Save collected outputs to temp files
-      shell: |
-        echo "{{ pci_output.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/pci_output.txt"
-        echo "{{ port_info_json.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/port_info.json"
-        echo "{{ port_stats_json.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/port_stats.json"
-        echo "{{ qos_info_json.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/qos_info.json"
-        echo "{{ firmware_info.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/firmware_info.json"
-        echo "{{ rdma_rx_packets.stdout | default('Not collected') }}" > "{{ remote_results_dir }}/rdma_rx_packets.txt"
-        echo "{{ port_errors.stdout | default('None detected') }}" > "{{ remote_results_dir }}/port_errors.txt"
-      tags: [always]
+    # ---------------------
+    # Save collected data to temp files
+    # ---------------------
+    - name: Save PCIe output to temp file
+      copy:
+        content: "{{ pci_output.stdout }}"
+        dest: "{{ remote_results_dir }}/pci_output.txt"
+      when: pci_output is defined and pci_output.stdout is defined
+      tags: [info]
 
+    - name: Save port info JSON to temp file
+      copy:
+        content: "{{ port_info_json.stdout }}"
+        dest: "{{ remote_results_dir }}/port_info.json"
+      when: port_info_json is defined and port_info_json.stdout is defined
+      tags: [info, json]
+
+    - name: Save port stats JSON to temp file
+      copy:
+        content: "{{ port_stats_json.stdout }}"
+        dest: "{{ remote_results_dir }}/port_stats.json"
+      when: port_stats_json is defined and port_stats_json.stdout is defined
+      tags: [info, json]
+
+    - name: Save QoS info JSON to temp file
+      copy:
+        content: "{{ qos_info_json.stdout }}"
+        dest: "{{ remote_results_dir }}/qos_info.json"
+      when: qos_info_json is defined and qos_info_json.stdout is defined
+      tags: [info, json]
+
+    - name: Save firmware info JSON to temp file
+      copy:
+        content: "{{ firmware_info.stdout }}"
+        dest: "{{ remote_results_dir }}/firmware_info.json"
+      when: firmware_info is defined and firmware_info.stdout is defined
+      tags: [info, json]
+
+    - name: Save RDMA RX packets to temp file
+      copy:
+        content: "{{ rdma_rx_packets.stdout }}"
+        dest: "{{ remote_results_dir }}/rdma_rx_packets.txt"
+      when: rdma_rx_packets is defined and rdma_rx_packets.stdout is defined
+      tags: [info]
+
+    - name: Save port errors to temp file
+      copy:
+        content: "{{ port_errors.stdout | default('None detected') }}"
+        dest: "{{ remote_results_dir }}/port_errors.txt"
+      when: port_errors is defined
+      tags: [check]
+
+    # ---------------------
+    # Execute and fetch reports
+    # ---------------------
     - name: Execute aggregation script
       command: "{{ remote_results_dir }}/aggregate_script.sh"
+      ignore_errors: yes
       tags: [report]
 
     - name: Fetch remote log file to control node
       fetch:
         src: "{{ log_file }}"
-        dest: "{{ local_results_dir }}/"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
       tags: [report]
 
+    # ---------------------
+    # Fetch JSON files to control node
+    # ---------------------
     - name: Fetch port statistics JSON to control node
       fetch:
         src: "{{ remote_results_dir }}/port_stats.json"
-        dest: "{{ local_results_dir }}/port_stats_{{ ansible_hostname }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/port_stats.{{ datetime }}.json"
         flat: yes
       tags: [always]
       ignore_errors: yes
@@ -275,7 +333,7 @@
     - name: Fetch QoS info JSON to control node
       fetch:
         src: "{{ remote_results_dir }}/qos_info.json"
-        dest: "{{ local_results_dir }}/qos_info_{{ ansible_hostname }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/qos_info.{{ datetime }}.json"
         flat: yes
       tags: [always]
       ignore_errors: yes
@@ -283,7 +341,7 @@
     - name: Fetch firmware info JSON to control node
       fetch:
         src: "{{ remote_results_dir }}/firmware_info.json"
-        dest: "{{ local_results_dir }}/firmware_info_{{ ansible_hostname }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/firmware_info.{{ datetime }}.json"
         flat: yes
       tags: [always]
       ignore_errors: yes
@@ -291,15 +349,17 @@
     - name: Fetch port info JSON to control node
       fetch:
         src: "{{ remote_results_dir }}/port_info.json"
-        dest: "{{ local_results_dir }}/port_info_{{ ansible_hostname }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/port_info.{{ datetime }}.json"
         flat: yes
       tags: [always]
       ignore_errors: yes
 
+    # ---------------------
     # Check tasks - Run at the end so summary and reports are generated first
+    # ---------------------
     - name: Check for port errors, drops, and pause frames
       shell: |
-        nicctl show port statistics | grep -E "PAUSE|ERR|DROP" | grep -v "0x0" || true
+        nicctl show port statistics | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '$NF != "0x0" && $NF != "0" {print}' || true
       register: port_errors
       changed_when: false
       tags: [check]
