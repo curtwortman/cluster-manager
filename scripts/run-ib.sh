@@ -19,9 +19,9 @@
 #
 
 # Default parameters
-DEV=${DEV:-"rdma0"}
-SERVER_IP=${SERVER_IP:-"10.24.16.109"}
-CLIENT_IP=${CLIENT_IP:-"10.24.16.110"}
+DEV=${DEV:-"ionic_1"}
+SERVER_IP=${SERVER_IP:-"10.235.58.246"}
+CLIENT_IP=${CLIENT_IP:-"10.235.58.227"}
 QP=${QP:-"4"}
 PERFTEST_DIR=${PERFTEST_DIR:-"/usr/bin"}
 

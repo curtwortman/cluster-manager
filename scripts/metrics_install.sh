@@ -49,7 +49,7 @@ rm -rf /tmp/prometheus-${PROM_VERSION}*
 
 # Configure Prometheus scrape targets
 echo "Configuring Prometheus..."
-cat <<EOF | sudo tee /etc/prometheus/prometheus.yml
+[[ ! -f /etc/prometheus/prometheous.yml ]] && cat <<EOF | sudo tee /etc/prometheus/prometheus.yml
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -166,7 +166,7 @@ echo "Next Steps:"
 echo "  1. Access Grafana and change the default admin password"
 echo "  2. Add Prometheus as a data source in Grafana:"
 echo "     - URL: http://localhost:9090"
-echo "  3. Import dashboards for GPU, NIC, and Node metrics"
+echo "  3. Import dashboards for GPU, NIC, and Node metrics (1860 - node exporter, 23434 - gpu exporter)"
 echo "  4. Customize /etc/prometheus/prometheus.yml with your target hosts"
 echo "  5. Restart Prometheus after config changes: sudo systemctl restart prometheus"
 echo ""

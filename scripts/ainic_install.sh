@@ -9,9 +9,15 @@ UCX_VERSION="1.19.0"
 OMPI_VERSION="5.0.8"
 OMPI_MAJOR_VERSION="v5.0"
 
-ROCM_VERSION="7.1.1"; RCCL_TAG="rocm-7.1.1"; ANP_TAG="v1.3.0"
+#ROCM_VERSION="7.1.1"; RCCL_TAG="rocm-7.1.1"; ANP_TAG="v1.3.0"
 #ROCM_VERSION="7.0.2"; RCCL_TAG="rocm-7.0.2"; ANP_TAG="v1.2.0"
-#ROCM_VERSION="7.0.1"; RCCL_TAG="drop/2025-08"; ANP_TAG="v1.1.0-5"
+ROCM_VERSION="7.0.1"; RCCL_TAG="drop/2025-08"; ANP_TAG="v1.1.0-5"
+
+install_deps() {
+    echo "--- Install Dependencies"
+    sudo apt-get update
+    sudo apt-get install -y build-essential autoconf automake libtool pkg-config wget git cmake
+}
 
 install_ucx() {
     echo "--- Build UCX"
@@ -27,7 +33,7 @@ install_ucx() {
     make -j 16
     make install
     UCX_INSTALL_DIR=${WORKDIR}/ucx-${UCX_VERSION}/install
-    [ -d "$UCX_INSTALL_DIR" ] || echo "Directory $UCX_INSTALL_DIR not found!"
+    [ -d "$UCX_INSTALL_DIR" ] || { echo "Directory $UCX_INSTALL_DIR not found!"; exit 1; }
     cd $WORKDIR
 }
 
@@ -45,7 +51,7 @@ install_ompi() {
     make -j 16
     make install
     OMPI_INSTALL_DIR=${WORKDIR}/ompi-${OMPI_VERSION}/install
-    [ -d "$OMPI_INSTALL_DIR" ] || echo "Directory $OMPI_INSTALL_DIR not found!"
+    [ -d "$OMPI_INSTALL_DIR" ] || { echo "Directory $OMPI_INSTALL_DIR not found!"; exit 1; }
     cd $WORKDIR
 }
 
@@ -56,13 +62,13 @@ install_rccl() {
     git clone https://github.com/ROCm/rccl.git rccl-${ROCM_VERSION}
     cd rccl-${ROCM_VERSION}
     git checkout ${RCCL_TAG}
-    if [ $RCCL_TAG = "rocm-7.1.1" ] ; then
+    if [ "$RCCL_TAG" = "rocm-7.1.1" ] ; then
       ./install.sh -l --prefix build/ --disable-msccl-kernel
     else
       ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
     fi
     RCCL_INSTALL_DIR=${WORKDIR}/rccl-${ROCM_VERSION}/build/release
-    [ -d "$RCCL_INSTALL_DIR" ] || echo "Directory $RCCL_INSTALL_DIR not found!"
+    [ -d "$RCCL_INSTALL_DIR" ] || { echo "Directory $RCCL_INSTALL_DIR not found!"; exit 1; }
     cd $WORKDIR
 }
 
@@ -73,9 +79,9 @@ install_rccl_tests() {
     git clone https://github.com/ROCm/rccl-tests
     cd rccl-tests
     rm -rf build
-    sudo apt install libopenmpi-dev libboost-all-dev
-    [ -d "$OMPI_INSTALL_DIR" ] || echo "Directory $OMPI_INSTALL_DIR not found!"
-    [ -d "$RCCL_INSTALL_DIR" ] || echo "Directory $RCCL_INSTALL_DIR not found!"
+    sudo apt install libboost-all-dev
+    [ -d "$OMPI_INSTALL_DIR" ] || { echo "Directory $OMPI_INSTALL_DIR not found!"; exit 1; }
+    [ -d "$RCCL_INSTALL_DIR" ] || { echo "Directory $RCCL_INSTALL_DIR not found!"; exit 1; }
     make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j
     cd $WORKDIR
 }
@@ -84,25 +90,25 @@ install_anp() {
     echo "--- Build ANP"
     RCCL_HOME=${WORKDIR}/rccl-${ROCM_VERSION}
     ROCM_PATH=${ROCM_PATH}
-    MPI_LIB_PATH=${WORKDIR}/ompi-${OMPI_VERSION}/build/ompi/.libs/
+    MPI_LIB_PATH=${WORKDIR}/ompi-${OMPI_VERSION}/install/lib/
     MPI_INCLUDE=${WORKDIR}/ompi-${OMPI_VERSION}/install/include/
     cd $WORKDIR
     rm -rf amd-anp-${ANP_TAG}
     git clone https://github.com/rocm/amd-anp.git amd-anp-${ANP_TAG}
     cd amd-anp-${ANP_TAG}
     git checkout tags/${ANP_TAG}
-    [[ $ANP_TAG == "v1.1.0-5" ]] && sed -n '65,75p' Makefile #TODO: double check to see if this is required
     [[ $ANP_TAG == "v1.1.0-5" ]] && sed -i '70,71d' Makefile
-    [ -d "$RCCL_HOME" ] || echo "Directory $RCCL_HOME not found!"
-    [ -d "$ROCM_PATH" ] || echo "Directory $ROCM_PATH not found!"
-    [ -d "$MPI_LIB_PATH" ] || echo "Directory $MPI_LIB_PATH not found!"
-    [ -d "$MPI_INCLUDE" ] || echo "Directory $MPI_INCLUDE not found!"
+    [ -d "$RCCL_HOME" ] || { echo "Directory $RCCL_HOME not found!"; exit 1; }
+    [ -d "$ROCM_PATH" ] || { echo "Directory $ROCM_PATH not found!"; exit 1; }
+    [ -d "$MPI_LIB_PATH" ] || { echo "Directory $MPI_LIB_PATH not found!"; exit 1; }
+    [ -d "$MPI_INCLUDE" ] || { echo "Directory $MPI_INCLUDE not found!"; exit 1; }
     make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
     sudo make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH install
     cd $WORKDIR
 }
 
 # Main execution
+install_deps
 install_ucx
 install_ompi
 install_rccl
