@@ -1,8 +1,6 @@
 #!/bin/bash
-for i in $(sudo nicctl show port | grep Port | awk {'print $3'}); do sudo nicctl
-update port -p $i --pause-type pfc --rx-pause enable --tx-pause enable; done
-for i in $(sudo nicctl show port | grep Port | awk '{print $3}'); do sudo nicctl
-update port --port $i --auto-neg enable; done
+for i in $(sudo nicctl show port | grep Port | awk {'print $3'}); do sudo nicctl update port -p $i --pause-type pfc --rx-pause enable --tx-pause enable; done
+for i in $(sudo nicctl show port | grep Port | awk '{print $3}'); do sudo nicctl update port --port $i --auto-neg enable; done
 cts_dscp=48
 cts_prio=6
 data_dscp=26
@@ -12,7 +10,7 @@ cnp_dscp=48
 cnp_prio=6
 sudo nicctl update qos pfc --priority 0 --no-drop disable
 sudo nicctl update qos dscp-to-purpose --dscp $cts_dscp --purpose xccl-cts
-sudo nicctl update qos dscp-to-purpose $data_dscp --purpose data
+sudo nicctl update qos dscp-to-purpose --dscp $data_dscp --purpose data
 sudo nicctl update qos --classification-type pcp
 sudo nicctl update qos --classification-type dscp
 sudo nicctl update qos dscp-to-priority --dscp 0-63 --priority 0

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Install Ansible
-sudo apt install -y ansible sshpass
+sudo apt install -y ansible sshpass ipmitool
 
 # Create config directory
 mkdir -p config

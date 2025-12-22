@@ -281,6 +281,7 @@
         flat: yes
       loop: "{{ netplan_files.files }}"
       when: netplan_files.matched > 0
+      become: yes
       tags: netplan
 
   post_tasks:

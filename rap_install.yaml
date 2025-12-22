@@ -1,0 +1,49 @@
+---
+# Playbook: RAP Service Installation
+#
+# Description:
+#   Deploys the RAP (RDMA Acceleration Packet) service tools to /opt/rap
+#   and installs the systemd service.
+#
+# Usage:
+#   ansible-playbook rap_install.yaml
+#
+
+- name: Deploy and Install RAP Service
+  hosts: ubuntu_servers
+  become: yes
+  vars:
+    local_rap_dir: "{{ playbook_dir }}/rap"
+    remote_rap_dir: "/opt/rap"
+
+  tasks:
+    - name: Ensure /opt/rap directory exists
+      ansible.builtin.file:
+        path: "{{ remote_rap_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy RAP files to remote nodes
+      ansible.builtin.copy:
+        src: "{{ local_rap_dir }}/"
+        dest: "{{ remote_rap_dir }}/"
+        mode: 'preserve'
+        force: yes
+
+    - name: Ensure scripts are executable
+      ansible.builtin.file:
+        path: "{{ remote_rap_dir }}/{{ item | basename }}"
+        mode: '0755'
+      with_fileglob:
+        - "{{ local_rap_dir }}/*.sh"
+
+    - name: Run install-service.sh
+      ansible.builtin.command:
+        cmd: ./install-service.sh
+        chdir: "{{ remote_rap_dir }}"
+      register: install_output
+      changed_when: "'Service installed' in install_output.stdout or 'Service updated' in install_output.stdout"
+
+    - name: Display installation output
+      ansible.builtin.debug:
+        var: install_output.stdout_lines
