@@ -9,10 +9,12 @@ This toolset provides a comprehensive solution for discovering, diagnosing, and 
 
 ### Components
 
-- **`sw_info.yaml`**: Data collection for SONiC Switches (Neighbors, BGP, detailed tables).
-- **`sw_debug.yaml`**: Root cause tool for Switches. Phased PASS/FAIL check (Physical -> Routing -> Congestion).
+- **`switch_info.yaml`**: Data collection for SONiC Switches (Neighbors, BGP, detailed tables).
+- **`switch_debug.yaml`**: Root cause tool for Switches. Phased PASS/FAIL check (Physical -> Routing -> Congestion).
 - **`net_debug.yaml`**: Root cause tool for Servers. Phased PASS/FAIL check (PCIe -> RDMA -> Signal/Errors).
-- **`net_info.yaml`**: System Fingerprinting for fabric topology validation.
+- **`net_info.yaml`**: Server Network Fingerprinting for fabric topology validation.
+- **`sys_info.yaml`**: Server System Diagnostics (Kernel, NUMA, CPU, Environment).
+- **`gpu_info.yaml`**: Server GPU Diagnostics (AMD-SMI, ROCm, P2P Topology).
 - **`scripts/fabric_check.py`**: Global Analysis Tool to find duplicates and verify topology consistency.
 
 ## Usage
@@ -22,13 +24,13 @@ Run the playbooks against your inventory.
 
 ```bash
 # 1. Root Cause Switches (Summary Output + Local Logs)
-ansible-playbook sw_debug.yaml
+ansible-playbook switch_debug.yaml
 
 # 2. Root Cause Servers (Summary Output + Local Logs)
 ansible-playbook net_debug.yaml
 
 # 3. Collect Detailed Fabric State (for fabric_check.py)
-ansible-playbook sw_info.yaml --tags detailed
+ansible-playbook switch_info.yaml --tags detailed
 ansible-playbook net_info.yaml --tags detailed
 
 # 4. Clear Port Statistics (for fresh baseline)
@@ -144,11 +146,11 @@ The following table maps requested fabric diagnostics features to their implemen
 
 | Functionality | Description | Status | Implementation Method |
 | :--- | :--- | :--- | :--- |
-| **Fabric Discovery** | Sweeps the fabric and collects info from Switches, NICs, and Routers. | **Implemented** | Distributed LLDP + Global Aggregation (`sw_info` + `fabric_check.py`) |
+| **Fabric Discovery** | Sweeps the fabric and collects info from Switches, NICs, and Routers. | **Implemented** | Distributed LLDP + Global Aggregation (`switch_info` + `fabric_check.py`) |
 | **Duplicated GUIDs** | Checks and reports duplicated Node and Port GUIDs/MACs in the fabric. | **Implemented** | Global Check of MACs/GUIDs in `fabric_check.py` |
 | **Duplicate Node Desc** | Checks and warns regarding duplicated node descriptions (Hostnames/Serials). | **Implemented** | Fingerprinting (Duplicate Serial/Hostname) in `fabric_check.py` |
 | **LIDs Check** | Performs correct LID assignment and duplicated LID check (Ethernet: IP/MAC). | **Implemented** | IP/MAC Uniqueness Check in `fabric_check.py` |
-| **Links in INIT State** | Reports links in INIT logical state and unresponsive devices. | **Implemented** | "Zombie Link" detection (Phys UP / Proto DOWN) in `sw_info.yaml` |
+| **Links in INIT State** | Reports links in INIT logical state and unresponsive devices. | **Implemented** | "Zombie Link" detection (Phys UP / Proto DOWN) in `switch_info.yaml` |
 | **Split Cables Support** | Reports split cables (Breakouts) in dumps and logs. | **Implemented** | `ethtool -m` and `nicctl` breakout detection. |
 | **Counters Fetch** | Fetches standard, extended, and diagnostic port counters. | **Implemented** | `nicctl` + `ethtool` + `show interface counters`. |
 | **Error Counters Check** | Checks error counters crossing thresholds between counter snapshots. | **Implemented** | `net_debug.yaml` (symbol errors, PFC frames tracking). |
@@ -160,8 +162,8 @@ The following table maps requested fabric diagnostics features to their implemen
 | **Dump PCI Data** | Dumps PCIe speed, width, and device information from servers. | **Implemented** | `lspci` validation in `net_debug.yaml`. |
 | **Dump Cable Info** | Dumps Transceiver EEPROM data (Vendor, Serial, Temp). | **Implemented** | `ethtool -m` dump in `net_debug.yaml`. |
 | **Dump PHY Info** | Dumps physical layer information and signal integrity stats. | **Implemented** | `nicctl` and `show interface counters` integration. |
-| **Routing Fetch/Checks** | Performs correctness check of routing tables and credit-loop free routing. | **Partial** | Tables dumped via `sw_info`. Loop analysis is currently manual. |
-| **Partition Checks** | Dumps and validates HCA and switch partition tables (VLANs/PKeys). | **Partial** | VLAN/VXLAN config dumped via `sw_info.yaml`. |
+| **Routing Fetch/Checks** | Performs correctness check of routing tables and credit-loop free routing. | **Partial** | Tables dumped via `switch_info`. Loop analysis is currently manual. |
+| **Partition Checks** | Dumps and validates HCA and switch partition tables (VLANs/PKeys). | **Partial** | VLAN/VXLAN config dumped via `switch_info.yaml`. |
 | **SHARP Trees/Counters** | Dumps In-Network Computing (SHARP) trees and counters. | **Not Implemented** | Proprietary to NVIDIA InfiniBand hardware. |
 | **SHIELD Config** | Dumps Self-Healing (SHIELD) configuration and counters. | **Not Implemented** | Proprietary to NVIDIA InfiniBand hardware. |
 | **Alias GUIDs Check** | Performs alias GUID checks (Relevant for legacy IB devices). | **N/A** | Not relevant for Ethernet/Pollara architectures. |

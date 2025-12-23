@@ -1,5 +1,5 @@
 ---
-# Playbook: sw_info.yaml
+# Playbook: switch_info.yaml
 #
 # Description:
 #   Collects networking info from switch servers (SONiC/Linux).
@@ -7,12 +7,13 @@
 #   - detailed: detailed command outputs saved to remote log and fetched locally
 #
 # Usage:
-#   ansible-playbook sw_info.yaml --tags basic
-#   ansible-playbook sw_info.yaml --tags detailed
+#   ansible-playbook switch_info.yaml --tags basic
+#   ansible-playbook switch_info.yaml --tags detailed
 #
 # Tags:
 #   basic          Basic system info summary (text)
 #   detailed       Detailed system info (command outputs + log fetch)
+#   detailed_json  Save system facts to JSON
 
 - name: Switch Network Diagnostics Collection
   hosts: switch_servers
@@ -41,12 +42,10 @@
       tags: [always]
 
   vars:
-    playname: "sw_info"
+    playname: "switch_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "./results/{{ playname }}"
-    summary_log: "{{ remote_results_dir }}/sw_diag_summary.{{ datetime }}.txt"
-    detail_log: "{{ remote_results_dir }}/sw_diag_details.{{ datetime }}.txt"
-    combined_log: "{{ remote_results_dir }}/sw_diag.{{ datetime }}.txt"
+    combined_log: "{{ remote_results_dir }}/switch_diag.{{ datetime }}.txt"
     counters_log: "{{ remote_results_dir }}/interface_counters.{{ datetime }}.txt"
     counters_json: "{{ local_results_dir }}/{{ ansible_hostname }}/interface_counters.{{ datetime }}.json"
     status_log: "{{ remote_results_dir }}/interface_status.{{ datetime }}.txt"
@@ -87,9 +86,9 @@
           echo "Policy Routes: $(ip rule show | grep -vE 'from all lookup (local|main|default)' | wc -l) custom rules"
 
         } 2>&1 | tee {{ remote_results_dir }}/basic_summary_temp.txt
-      register: basic_summary
+      register: basic_info
       changed_when: false
-      tags: [basic, detailed]
+      tags: [always]
 
     # ---------------------
     # Detailed System Diagnostics
@@ -261,8 +260,52 @@
       shell: "python3 ./scripts/sonic_counters_parser.py {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
       tags: detailed
 
+    # ==========================================
+    # JSON Capture
+    # ==========================================
+    - name: Ensure local per-host results directory exists
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [detailed, detailed_json]
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Display system info facts in JSON format
+      ansible.builtin.debug:
+        var: system_info_json.ansible_facts
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Save system info facts to JSON file on remote host
+      copy:
+        content: "{{ system_info_json.ansible_facts | to_nice_json }}"
+        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        mode: '0644'
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Fetch remote JSON facts locally
+      fetch:
+        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
+        flat: yes
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
   post_tasks:
-    - name: Display basic summary info
+    - name: "========= SWITCH SUMMARY: {{ inventory_hostname }} ========="
       debug:
-        msg: "{{ basic_summary.stdout_lines }}"
-      tags: [basic, detailed]
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: [always]
+
+    - name: "Summary Location"
+      debug:
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/switch_diag.{{ datetime }}.txt"
+      tags: [detailed]

@@ -1,122 +1,182 @@
 ---
-# Playbook: AMD GPU Information and Monitoring using amd-smi with Detailed Tags
+# Playbook: gpu_info.yaml
 #
 # Description:
-#   Collects detailed GPU information and various metrics using amd-smi commands.
-#   Supports separate tags to selectively collect temperature, power,
-#   usage, memory, and VBIOS information.
+#   Collects AMD GPU info from servers (ROCm/Ubuntu).
+#   - basic: high-level summary to stdout
+#   - detailed: detailed amd-smi diagnostics saved to remote log and fetched locally
 #
 # Usage:
-#   ansible-playbook gpu_info.yaml --tags temp,power,usage,mem,vbios
+#   ansible-playbook gpu_info.yaml --tags basic
+#   ansible-playbook gpu_info.yaml --tags detailed
+#   ansible-playbook gpu_info.yaml --tags detailed_json
 #
-# Tags:
-#   - temp: Collect GPU temperature metrics
-#   - power: Collect GPU power metrics
-#   - usage: Collect GPU usage metrics
-#   - mem: Collect GPU memory metrics
-#   - vbios: Collect static VBIOS and ASIC information
-#   - all: Run all tasks
 
-- name: AMD GPU Information and Monitoring
+- name: AMD GPU Information & Diagnostics Collection
   hosts: ubuntu_servers
-  become: true
+  become: yes
+  gather_facts: yes
 
   vars:
-    format: "--json"
+    playname: "gpu_info"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "./results/{{ playname }}"
+    combined_log: "{{ remote_results_dir }}/gpu_diag.{{ datetime }}.txt"
+
+  pre_tasks:
+    - name: Set dynamic facts for this run
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
 
   tasks:
-    - name: Run amd-smi to get general GPU info
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi
-      register: gpu_info
-      tags: all
-
-    - name: Display general GPU info
-      ansible.builtin.debug:
-        msg: "{{ gpu_info.stdout_lines }}"
-      tags: all
-
-    - name: Get VBIOS and ASIC info with amd-smi static -V
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi static -V
-      register: vbios_info
-      when: ansible_run_tags is defined and 'vbios' in ansible_run_tags
-      tags: vbios
-
-    - name: Display VBIOS and ASIC info
-      ansible.builtin.debug:
-        msg: "{{ vbios_info.stdout_lines }}"
-      when: ansible_run_tags is defined and 'vbios' in ansible_run_tags
-      tags: vbios
-
-    - name: Get GPU temperature metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -t {{ format }}
-      register: gpu_temp
-      when: ansible_run_tags is defined and 'temp' in ansible_run_tags
-      tags: temp
-
-    - name: Display GPU temperature metrics (JSON)
-      ansible.builtin.debug:
-        msg: "{{ gpu_temp.stdout | from_json }}"
-      when: ansible_run_tags is defined and 'temp' in ansible_run_tags
-      tags: temp
-
-    - name: Get GPU power metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -p {{ format }}
-      register: gpu_power
-      when: ansible_run_tags is defined and 'power' in ansible_run_tags
-      tags: power
-
-    - name: Display GPU power metrics (JSON)
-      ansible.builtin.debug:
-        msg: "{{ gpu_power.stdout | from_json }}"
-      when: ansible_run_tags is defined and 'power' in ansible_run_tags
-      tags: power
-
-    - name: Get GPU usage metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -u {{ format }}
-      register: gpu_usage
-      when: ansible_run_tags is defined and 'usage' in ansible_run_tags
-      tags: usage
-
-    - name: Display GPU usage metrics (JSON)
-      ansible.builtin.debug:
-        msg: "{{ gpu_usage.stdout | from_json }}"
-      when: ansible_run_tags is defined and 'usage' in ansible_run_tags
-      tags: usage
-
-    - name: Get GPU memory metrics
-      ansible.builtin.shell: /opt/rocm/bin/amd-smi monitor -m {{ format }}
-      register: gpu_mem
-      when: ansible_run_tags is defined and 'mem' in ansible_run_tags
-      tags: mem
-
-    - name: Display GPU memory metrics (JSON)
-      ansible.builtin.debug:
-        msg: "{{ gpu_mem.stdout | from_json }}"
-      when: ansible_run_tags is defined and 'mem' in ansible_run_tags
-      tags: mem
-
-    - name: Summary GPU information
+    # ==========================================
+    # Summary Info (Always Generated)
+    # ==========================================
+    - name: Generate basic GPU info summary
       shell: |
         {
           echo "===================== GPU INFO ====================="
           echo "System Information:"
-          echo "  - OS: $(lsb_release -a | tr '\n' ' ')"
+          echo "  - OS: $(lsb_release -a 2>/dev/null | tr '\n' ' ')"
           echo "  - Kernel: $(uname -r)"
           echo "  - Boot: $(cat /proc/cmdline)"
-          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
-          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t' || echo 'N/A')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}' | xargs)"
           echo "# --------------------------"
           echo "GPU Information:"
-          echo "  - GPU Model: $(lspci -d 1002: | grep 'Processing accelerators' | head -1 | cut -d: -f3)"
-          echo "  - ROCm Version: $(amd-smi version)"
-          amd-smi static -abV --csv | column -t -s,
-         echo "=================== End of Summary =================="
+          echo "  - GPU Model: $(lspci -d 1002: | grep -E 'Processing accelerators|VGA compatible controller' | head -1 | cut -d: -f3 | xargs || echo 'N/A')"
+          echo "  - ROCm Version: $(/opt/rocm/bin/amd-smi version | head -1 || echo 'N/A')"
+          echo ""
+          /opt/rocm/bin/amd-smi static -ab --csv | column -t -s, || echo "GPU Table N/A"
+          echo "=================== End of Summary =================="
         }
-      register: gpu_info
+      register: basic_info
       changed_when: false
-      tags: info
+      tags: [always]
 
-    - name: Display GPU info
+    # ==========================================
+    # Detailed Collection
+    # ==========================================
+    - name: Run detailed GPU diagnostics
+      shell: |
+        {
+          echo "======= DETAILED GPU INFORMATION ======="
+          echo "Timestamp: $(date)"
+          echo "Hostname: $(hostname)"
+          echo "-------------------------------------------"
+
+          echo -e "\n=== amd-smi version ==="
+          /opt/rocm/bin/amd-smi version
+
+          echo -e "\n=== amd-smi list ==="
+          /opt/rocm/bin/amd-smi list
+
+          echo -e "\n=== Static Information (VBIOS/ASIC/Cores) ==="
+          /opt/rocm/bin/amd-smi static -abV
+
+          echo -e "\n=== Monitor (Temp/Power/Usage) ==="
+          /opt/rocm/bin/amd-smi monitor -tpum
+
+          echo -e "\n=== P2P / Topology ==="
+          /opt/rocm/bin/amd-smi topology -p
+
+          echo -e "\n=== Firmware Versions ==="
+          /opt/rocm/bin/amd-smi static -f
+
+          echo -e "\n=== dmesg (amdgpu) ==="
+          dmesg | grep -i amdgpu | tail -n 50
+        } > "{{ combined_log }}" 2>&1
+      register: detailed_run
+      changed_when: true
+      tags: [detailed]
+
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ combined_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [detailed]
+
+    # ==========================================
+    # JSON Capture
+    # ==========================================
+    - name: Ensure local per-host results directory exists
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [detailed, detailed_json]
+
+    - name: Run detailed GPU diagnostics (JSON)
+      shell: |
+        /opt/rocm/bin/amd-smi static -abV --json > {{ remote_results_dir }}/gpu_static.json
+        /opt/rocm/bin/amd-smi monitor -tpum --json > {{ remote_results_dir }}/gpu_monitor.json
+      tags: [detailed_json]
+
+    - name: Fetch GPU JSON files
+      fetch:
+        src: "{{ item }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      loop:
+        - "{{ remote_results_dir }}/gpu_static.json"
+        - "{{ remote_results_dir }}/gpu_monitor.json"
+      tags: [detailed_json]
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Display system info facts in JSON format
       ansible.builtin.debug:
-        msg: "{{ gpu_info.stdout_lines }}"
-      tags: all
+        var: system_info_json.ansible_facts
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Save system info facts to JSON file on remote host
+      copy:
+        content: "{{ system_info_json.ansible_facts | to_nice_json }}"
+        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        mode: '0644'
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Fetch remote JSON facts locally
+      fetch:
+        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
+        flat: yes
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+  post_tasks:
+    - name: "========= GPU SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: [always]
+
+    - name: "Summary Location"
+      debug:
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/gpu_diag.{{ datetime }}.txt"
+      tags: [detailed]

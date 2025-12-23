@@ -1,5 +1,5 @@
 ---
-# Playbook: sw_debug.yaml
+# Playbook: switch_debug.yaml
 #
 # Description:
 #   Root causes and pinpoints switch related networking issues.
@@ -8,7 +8,7 @@
 #   - Dumps full command outputs to a log file in results/.
 #
 # Usage:
-#   ansible-playbook sw_debug.yaml
+#   ansible-playbook switch_debug.yaml
 #
 
 - name: Switch Network Root Cause & Debug
@@ -17,7 +17,7 @@
   gather_facts: yes
 
   vars:
-    playname: "sw_debug"
+    playname: "switch_debug"
     local_results_dir: "./results/{{ playname }}"
     remote_results_dir: "/tmp/{{ playname }}_logs"
     expected_speed: "400G"
@@ -31,7 +31,7 @@
 
     - name: Set log file paths
       set_fact:
-        detail_log: "{{ remote_results_dir }}/sw_debug_details.{{ datetime }}.log"
+        detail_log: "{{ remote_results_dir }}/switch_debug_details.{{ datetime }}.log"
       tags: [always]
 
     - name: Create local results directory
@@ -51,7 +51,7 @@
 
     - name: Initialize summary fact
       set_fact:
-        sw_debug_summary: []
+        switch_debug_summary: []
       tags: [always]
 
     - name: Initialize detail log
@@ -74,7 +74,7 @@
 
     - name: "[Phase 1] Update Summary (Zombie Links)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + ('FAIL' if zombie_links.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + ('FAIL' if zombie_links.stdout != '' else 'PASS')] }}"
       tags: [phase1, physical]
 
     - name: "[Phase 1] Analyze Port Speeds"
@@ -88,7 +88,7 @@
 
     - name: "[Phase 1] Update Summary (Port Speeds)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 1: Port Speeds (Expected 400G): ' + ('FAIL' if slow_ports.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Port Speeds (Expected 400G): ' + ('FAIL' if slow_ports.stdout != '' else 'PASS')] }}"
       tags: [phase1, physical]
 
     # ==========================================
@@ -106,7 +106,7 @@
 
     - name: "[Phase 2] Update Summary (BGP)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL' if bad_bgp.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL' if bad_bgp.stdout != '' else 'PASS')] }}"
       tags: [phase2, routing]
 
     - name: "[Phase 2] Analyze Route Table"
@@ -120,7 +120,7 @@
 
     - name: "[Phase 2] Update Summary (ECMP)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 2: ECMP Paths detected: ' + ('PASS' if 'nexthop' in ip_routes.stdout else 'FAIL')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: ECMP Paths detected: ' + ('PASS' if 'nexthop' in ip_routes.stdout else 'FAIL')] }}"
       tags: [phase2, routing]
 
     # ==========================================
@@ -138,7 +138,7 @@
 
     - name: "[Phase 3] Update Summary (Errors)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL' if int_errors.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL' if int_errors.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
     - name: "[Phase 3] Analyze PFC Counters"
@@ -153,7 +153,7 @@
 
     - name: "[Phase 3] Update Summary (PFC)"
       set_fact:
-        sw_debug_summary: "{{ sw_debug_summary + ['Phase 3: PFC Activity detected: ' + ('FAIL' if pfc_stats.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: PFC Activity detected: ' + ('FAIL' if pfc_stats.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
   post_tasks:
@@ -166,17 +166,17 @@
 
     - name: "========= SW DEBUG SUMMARY: {{ inventory_hostname }} ========="
       debug:
-        msg: "{{ sw_debug_summary }}"
+        msg: "{{ switch_debug_summary }}"
       tags: [always]
 
     - name: "Summary Location"
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/sw_debug_details.{{ datetime }}.log"
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/switch_debug_details.{{ datetime }}.log"
       run_once: true
       tags: [always]
 
     - name: Fail if any health checks returned FAIL
       fail:
         msg: "One or more health check phases failed on {{ inventory_hostname }}. See summary above."
-      when: "'FAIL' in (sw_debug_summary | join(' '))"
+      when: "'FAIL' in (switch_debug_summary | join(' '))"
       tags: [always]

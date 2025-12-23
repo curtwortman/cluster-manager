@@ -1,4 +1,4 @@
-# Switch Diagnostics & Fabric Troubleshooting Handbook (SW_DEBUG)
+# Switch Diagnostics & Fabric Troubleshooting Handbook (switch_debug)
 
 This guide serves as a comprehensive handbook for diagnosing, validating, and debugging 3-tier Layer 3 Ethernet/RoCE fabrics (Leaf, Spine, Superspine) running SONiC OS. It moves beyond simple playbook execution to a phased engineering approach for identifying root causes.
 
@@ -10,7 +10,7 @@ The target topology consists of a **3-Tier CLOS Network**:
 *   **Tier 3 (Superspine)**: Global interconnect.
 
 We employ a **Distributed Discovery** model:
-1.  **Distributed Collection**: Ansible playbooks (`sw_info.yaml`, `sw_debug.yaml`, `net_debug.yaml`) run in parallel to gather local state and perform automated health checks.
+1.  **Distributed Collection**: Ansible playbooks (`switch_info.yaml`, `switch_debug.yaml`, `net_debug.yaml`) run in parallel to gather local state and perform automated health checks.
 2.  **Centralized Aggregation**: `fabric_check.py` stitches this data together to form a global view.
 
 ---
@@ -36,7 +36,7 @@ Use `net_debug.yaml` for fleet-wide checks, or manual tools for spot checks.
     ```
 
 ### Switch Side (SONiC)
-Use `sw_info.yaml` to capture state across the fabric.
+Use `switch_info.yaml` to capture state across the fabric.
 
 *   **Interface Status**:
     ```bash
@@ -159,19 +159,19 @@ The following playbooks map to the debugging phases above:
 
 | Debug Phase | Primary Playbook | Key Checks |
 | :--- | :--- | :--- |
-| **Automated Root Cause** | `sw_debug.yaml` | Phased PASS/FAIL on Physical, BGP, ECMP, and Congestion. |
+| **Automated Root Cause** | `switch_debug.yaml` | Phased PASS/FAIL on Physical, BGP, ECMP, and Congestion. |
 | **Automated Root Cause** | `net_debug.yaml` | Phased PASS/FAIL on PCIe, RDMA State, and Symbol Errors. |
-| **1. Basic Health** | `sw_info.yaml` | Interfaces UP (plural), Transceivers Present. |
-| **2. Routing** | `sw_info.yaml` | BGP Neighbors, Route Counts. |
-| **3. Congestion** | `sw_info.yaml` | `show pfc counters`, Queue Drops. |
+| **1. Basic Health** | `switch_info.yaml` | Interfaces UP (plural), Transceivers Present. |
+| **2. Routing** | `switch_info.yaml` | BGP Neighbors, Route Counts. |
+| **3. Congestion** | `switch_info.yaml` | `show pfc counters`, Queue Drops. |
 | **4. Workload** | Manual / Script | `ib_write_bw`, `rping`. |
 
 ### Feature Matrix (Implemented)
 
 | Feature | Implementation | Tool |
 | :--- | :--- | :--- |
-| **Fabric Sweep** | Distributed LLDP + Global Check | `sw_info.yaml` |
+| **Fabric Sweep** | Distributed LLDP + Global Check | `switch_info.yaml` |
 | **Duplicate GUIDs** | Global Aggregation | `fabric_check.py` |
-| **Zombie Links** | Phy UP / Proto DOWN detection | `sw_info.yaml` |
+| **Zombie Links** | Phy UP / Proto DOWN detection | `switch_info.yaml` |
 | **Bit Error Rate** | Symbol Error Monitoring | `net_debug.yaml` |
 | **RDMA Tuning** | DCQCN, ECN, QoS Config Dump | `net_debug.yaml` |

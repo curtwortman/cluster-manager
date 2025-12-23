@@ -1,11 +1,10 @@
 ---
-# Playbook: System Information
+# Playbook: sys_info.yaml
 #
 # Description:
-#   Collects basic or detailed system info.
-#   - basic: text summary
-#   - detailed: detailed commands output (text) and fetch log to local
-#   - detailed_json: detailed JSON facts from Ansible setup
+#   Collects system info from servers (Ubuntu/Linux).
+#   - basic: high-level summary to stdout
+#   - detailed: detailed command outputs saved to remote log and fetched locally
 #
 # Usage:
 #   ansible-playbook sys_info.yaml --tags basic
@@ -14,29 +13,37 @@
 #
 # Tags:
 #   basic          Basic system info summary (text)
-#   detailed       Detailed system info (text commands and log fetch)
-#   detailed_json  Detailed system info as JSON (ansible facts)
+#   detailed       Detailed system info (command outputs + log fetch)
+#   detailed_json  Save system facts to JSON
+#
 
-- name: System Information Collection
+- name: System Information & Diagnostics Collection
   hosts: ubuntu_servers
   become: no
   gather_facts: yes
 
-  pre_tasks:
-    - name: Set datetime for reference
-      set_fact:
-        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
-      tags: [always]
-
   vars:
     playname: "sys_info"
-    remote_results_dir: "/data/results/sys_info"
-    local_results_dir: "./results/sys_info"
-    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "./results/{{ playname }}"
+    combined_log: "{{ remote_results_dir }}/sys_diag.{{ datetime }}.txt"
 
-  tasks:
+  pre_tasks:
+    - name: Set dynamic facts for this run
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
 
-    - name: Ensure remote results directory exists
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
       become: yes
       file:
         path: "{{ remote_results_dir }}"
@@ -44,95 +51,91 @@
         mode: "0777"
       tags: [always]
 
-    - name: Ensure local results directory exists on control node
-      delegate_to: localhost
-      file:
-        path: "{{ local_results_dir }}"
-        state: directory
-        mode: "0755"
+  tasks:
+    # ==========================================
+    # Summary Info (Always Generated)
+    # ==========================================
+    - name: Generate basic system info summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "OS: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Uptime: $(uptime -p)"
+          echo "Root Disk: $(df -h / | tail -1 | awk '{print $5 \" used (\" $4 \" free)\"}')"
+        }
+      register: basic_info
+      changed_when: false
       tags: [always]
 
-    # ----------------------------------
-    # DETAILED SYSTEM INFO (text)
-    # ----------------------------------
-    - name: Gather detailed system diagnostics and environment info as text and save to log
+    # ==========================================
+    # Detailed Collection
+    # ==========================================
+    - name: Run detailed system diagnostics
       shell: |
         {
           echo "======= DETAILED SYSTEM INFORMATION ======="
-          set -x
-          date
+          echo "Timestamp: $(date)"
+          echo "Hostname: $(hostname)"
+          echo "-------------------------------------------"
 
-          echo "=== CPU Info ==="
+          echo -e "\n=== CPU Detail ==="
           lscpu
 
-          echo "=== Kernel and System Info ==="
+          echo -e "\n=== Kernel / Boot ==="
           uname -a
+          cat /proc/cmdline
 
-          echo "=== OS Release Info ==="
-          cat /etc/lsb-release
-
-          echo "=== Environment Variables ==="
+          echo -e "\n=== Environment ==="
           env
 
-          echo "=== Compiler Versions ==="
-          gcc --version
-          ldd --version
-          x86_64-linux-gnu-ld -v || true
+          echo -e "\n=== NUMA & Memory ==="
+          numactl --show
+          numactl --hardware
+          cat /proc/sys/kernel/numa_balancing
+          cat /sys/kernel/mm/transparent_hugepage/enabled
 
-          echo "=== Python Versions and Packages ==="
-          python3 --version
-          pip list || true
-          pip check || true
+          echo -e "\n=== Power Management ==="
+          cpupower frequency-info 2>/dev/null || echo "cpupower not available"
+          cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo "Governor N/A"
 
-          echo "=== Kernel and NUMA Settings ==="
-          cat /proc/cmdline
-          cat /proc/sys/kernel/numa_balancing || true
-          cat /sys/kernel/mm/transparent_hugepage/enabled || true
-          cat /sys/kernel/mm/transparent_hugepage/defrag || true
-
-          echo "=== CPU Power and Frequency Control ==="
-          cat /sys/devices/system/cpu/smt/control || true
-          cat /sys/devices/system/cpu/cpufreq/boost || true
-          sudo cpupower idle-info || true
-          sudo cpupower frequency-info || true
-
-          echo "=== User Limits ==="
+          echo -e "\n=== User Limits ==="
           ulimit -a
 
-          echo "=== Hardware Info ==="
-          sudo dmidecode || true
-          sudo lspci -vvv
+          echo -e "\n=== Hardware (DMI/PCI) ==="
+          sudo dmidecode -s system-product-name
+          sudo dmidecode -s system-serial-number
+          lspci -tv
+        } > "{{ combined_log }}" 2>&1
+      become: yes
+      register: detailed_run
+      changed_when: true
+      tags: [detailed]
 
-          set +x
-        } > "{{ log }}" 2>&1
-      changed_when: false
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Display detailed system info log content on stdout
-      shell: cat "{{ log }}"
-      register: detailed_log_output
-      changed_when: false
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Show detailed system info on stdout
-      ansible.builtin.debug:
-        msg: "{{ detailed_log_output.stdout_lines }}"
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
-
-    - name: Fetch detailed system info log file to local_results_dir
+    - name: Fetch detailed log to control node
       fetch:
-        src: "{{ log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+        src: "{{ combined_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
-      when: ansible_run_tags is defined and 'detailed' in ansible_run_tags
-      tags: detailed
+      tags: [detailed]
 
-    # ----------------------------------
-    # DETAILED JSON SYSTEM INFO (ansible.builtin.setup)
-    # ----------------------------------
+    # ==========================================
+    # JSON Capture
+    # ==========================================
+    - name: Ensure local per-host results directory exists
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [detailed, detailed_json]
+
     - name: Gather system info facts
       ansible.builtin.setup:
       register: system_info_json
@@ -148,42 +151,26 @@
     - name: Save system info facts to JSON file on remote host
       copy:
         content: "{{ system_info_json.ansible_facts | to_nice_json }}"
-        dest: "{{ log | regex_replace('\\.log$', '.json') }}"
+        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
         mode: '0644'
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
-    - name: Fetch detailed system info JSON file to local_results_dir
+    - name: Fetch remote JSON facts locally
       fetch:
-        src: "{{ log | regex_replace('\\.log$', '.json') }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.json"
+        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
         flat: yes
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
-    # ----------------------------------
-    # BASIC SYSTEM INFO (stdout)
-    # ----------------------------------
-    - name: Gather basic system info summary
-      shell: |
-        {
-          echo "======= BASIC SYSTEM SUMMARY ======="
-          echo "Hostname: $(hostname)"
-          echo "Operating System: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
-          echo "Kernel: $(uname -r)"
-          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
-          echo "CPU Cores: $(nproc)"
-          echo "Architecture: $(uname -m)"
-          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-          echo "Cmdline: $(cat /proc/cmdline)"
-          echo "Uptime: $(uptime -p)"
-          echo "Disk Space: $(df -h /)"
-        } 2>&1
-      register: basic_info
-      changed_when: false
-      tags: basic
-
-    - name: Display basic system info on stdout
-      ansible.builtin.debug:
+  post_tasks:
+    - name: "========= SYSTEM SUMMARY: {{ inventory_hostname }} ========="
+      debug:
         msg: "{{ basic_info.stdout_lines }}"
-      tags: basic
+      tags: [always]
+
+    - name: "Summary Location"
+      debug:
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/sys_diag.{{ datetime }}.txt"
+      tags: [detailed]
