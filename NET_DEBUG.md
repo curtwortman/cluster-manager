@@ -1,4 +1,4 @@
-# Network Diagnostics & Fabric Discovery Toolset (NET_DEBUG)
+# Host Network Diagnostics & Fabric Discovery Handbook (NET_DEBUG)
 
 ## Overview
 
@@ -23,10 +23,13 @@ Run the playbooks against your inventory.
 # 1. Collect Switch Data (neighbors, protocols)
 ansible-playbook sw_info.yaml --tags detailed
 
-# 2. Collect Server Data (errors, signal integrity, cables)
-ansible-playbook net_debug.yaml --tags info,dump,check
+# 2. Collect Server Data (errors, signal integrity, cables, summary)
+ansible-playbook net_debug.yaml --tags info,check,summary
 
-# 3. Collect System Fingerprints (optional, for finding cloned nodes)
+# 3. Clear Port Statistics (for fresh baseline)
+ansible-playbook net_debug.yaml --tags clear
+
+# 4. Collect System Fingerprints (optional, for finding cloned nodes)
 ansible-playbook net_info.yaml --tags detailed
 ```
 
@@ -41,91 +44,56 @@ python3 scripts/fabric_check.py --results ./results
 python3 scripts/fabric_check.py --results ./results --fast
 ```
 
-## Feature Matrix: Implemented vs. Requested
+## Phase 1: Physical & Signal Integrity
 
-The following table maps the requested "Fabric Discovery" features to their implemented equivalents in this toolset.
+**Goal**: Ensure the Pollara NICs are physically connected and the PCIe link is stable.
 
-| Feature Check | Description (Requirement) | Implementation Method | Tool / Playbook |
-| :--- | :--- | :--- | :--- |
-| **Sweep Fabric** | Sweeps the fabric and collects info from Switches, HCAs, Routers. | Distributed LLDP + Global Aggregation | `sw_info` + `fabric_check.py` |
-| **Duplicate GUIDs** | Checks and reports duplicated Node and Port GUIDs in the fabric. | Global Check of Node/Port GUIDs | `fabric_check.py` |
-| **Duplicate Node Desc** | Checks and warns regarding duplicated node description. | Global Check of Chassis Serial/UUID | `fabric_check.py` |
-| **LIDs Check** | Performs correct LID assignment and duplicated LID check. | IP/MAC Uniqueness Check | `fabric_check.py` |
-| **Links in INIT/Unresponsive** | Reports links in INIT logical state and unresponsive devices. | "Zombie" Link Checks (Phys UP / Proto DOWN) | `sw_info.yaml` |
-| **Split Cables** | Reports split cables in dumps. | (Implicit via `ethtool` dump) | `net_debug.yaml` |
-| **Counters Fetch** | Fetches various counters (standard, extended, diagnostic). | Standard & Extended Counters Dump | `sw_info` / `net_debug` |
-| **Error Counters Check** | Checks RSFEC for uncorrectable errors (detects wrong cable type e.g., UPC vs APC). | Symbol Error (BER) & RS-FEC Checks | `net_debug.yaml` |
-| **Routing Fetch/Checks** | Correctness check of routing tables and credit-loop free routing. | Route Table Dump (Check is manual/offline) | `sw_info.yaml` |
-| **Link Width/Speed** | Checks that fabric links are operating at maximum supported speed/width. | Width/Speed Verification (Gen4x16 / 400G) | `net_debug.yaml` |
-| **Virtualization Info** | Dumps virtualization information from channel adaptors. | SR-IOV VF Configuration Scan | `net_debug.yaml` |
-| **Topology Matching** | Performs matching of fabric topology with previously stored one. | Fingerprinting (Serial/Product) & Caching | `net_info` + `fabric_check.py` |
-| **Fast Discovery** | Avoids rediscovering the fabric by using previously cached fabric data. | Cache-based comparison | `fabric_check.py` |
-| **IB Partition Checks** | Dumps and validates HCA and switch partition tables (PKeys). | VLAN/VXLAN Config (Dump Only) | `sw_info.yaml` |
-| **BER Test** | Reports links with high Bit Error Rate (BER). | Symbol Error (BER) Monitoring | `net_debug.yaml` |
-| **Dump PCI Data** | Dump PCI Data from Servers. | PCIe Speed/Width Checks | `net_debug.yaml` |
-| **Dump Cable/PHY Info** | Dump Cable/PHY Info and Module Temperature (identifying cooling needs). | Transceiver EEPROM Dump (`ethtool -m`) | `net_debug.yaml` |
+### 1. PCIe Validation
+The `net_debug.yaml` (tag `check`) validates that the NIC is in a Gen4 x16 slot.
+```bash
+lspci -d 1dd8: -vvv | grep -E "LnkSta|LnkCap"
+```
+* **Expected**: `Speed 16GT/s (Gen4), Width x16`.
 
-## Link Status and Real-Time Bandwidth Verification
+### 2. Link State & Symbols
+Check for physical link stability and signal errors using `nicctl`.
+```bash
+# Check port status
+nicctl show port --brief
 
-To verify the link status and real-time bandwidth across your 72-GPU fabric (SONiC switches + GPU Nodes), you need to look at both the switch side (SONiC) and the host side (Linux/RDMA).
+# Check for symbol errors (BER)
+nicctl show port statistics | grep -E "SYMBOL_ERR|UNCOR_FEC"
+```
+* **Acceptance**: `SYMBOL_ERR` should ideally be `0x0`. If climbing, check cable seating or transceiver temperature.
 
-### 1. Host-Side Tools (The "GPU Nodes")
+---
 
-These tools are part of the `infiniband-diags` and `perftest` packages. They are essential for verifying that the NICs on your 9 nodes are actually talking to the fabric.
+## Phase 2: Host Configuration (RDMA & OS)
 
-*   **`ibstat` or `ibv_devinfo`**: The first line of defense.
-    *   **Use case**: Check if the physical link is "Up" and the state is "Active."
-    *   **Command**: `ibstat`
-    *   **What to look for**: `State: Active` and `Physical state: LinkUp`. If it says `Initializing`, the Subnet Manager (SM) hasn't assigned a LID yet.
+**Goal**: Verify that the Linux RDMA stack and Pollara driver are correctly configured.
 
-*   **`ib_write_bw` (The Gold Standard)**:
-    *   **Use case**: Measuring point-to-point RDMA throughput.
-    *   **Command (Server)**: `ib_write_bw -d ionic_0 -p 18515`
-    *   **Command (Client)**: `ib_write_bw -d ionic_0 -p 18515 --report_gbits`
-    *   **Tip**: Use the `-d` flag to specify which of your 8 NICs you are testing.
+### 1. RDMA Tooling (`ibstat`)
+Verify that the `ionic_` devices are ACTIVE.
+```bash
+ibstat
+```
+* **Look for**: `State: Active`, `Physical state: LinkUp`, `Rate: 400`.
 
-*   **`watch -n 1 "ethtool -S <interface> | grep -E 'rdma|vport|pfc'"`**:
-    *   **Use case**: Real-time hardware counter monitoring.
-    *   **What to look for**: `rx_vport_rdma_unicast_bytes` or `tx_vport_rdma_unicast_bytes`. This confirms the hardware is actually offloading RDMA traffic rather than dropping back to standard TCP.
+### 2. MTU & Hardware Settings
+Pollara requires MTU 9000 and Relaxed Ordering for peak performance.
+```bash
+# Verify MTU
+ip link show <interface> | grep mtu
+# Verify Relaxed Ordering
+nicctl show port | grep pcie_relaxed_ordering
+```
 
-### 2. Switch-Side Tools (SONiC OS)
+---
 
-Since your Leaf, Spine, and Superspine switches run SONiC, use these commands to ensure the fabric isn't bottlenecking your GPUs.
+## Phase 3: Performance & Automated Testing
 
-*   **`show interface status`**:
-    *   **Use case**: View all 72 ports (across multiple switches) at once.
-    *   **What to look for**: Ensure Speed matches your NIC (e.g., 100G, 200G, or 400G).
-
-*   **`show interfaces counters`**:
-    *   **Use case**: Check for drops or errors at the ASIC level.
-    *   **Command**: `show interfaces counters -a` (The `-a` shows all interfaces).
-    *   **What to look for**: High values in `RX_ERR` or `TX_ERR`. In a lossless AI fabric, these should ideally be zero.
-
-*   **`show priority-flow-control watch`**:
-    *   **Use case**: Debugging congestion.
-    *   **Why it matters**: RDMA requires a lossless network. If you see PFC "Storms" or high pause frame counts, your `ib_write_bw` results will be inconsistent.
-
-### 3. Comprehensive Verification Workflow
-
-To verify a single "Rail" (e.g., NIC #1 on all 9 nodes), follow this flow:
-
-| Step | Tool | Goal |
-|---|---|---|
-| 1. Physical | `ibstat` | Confirm all 72 NICs are LinkUp. |
-| 2. Logical | `show bgp summary` | (On SONiC) Ensure the fabric routing is established. |
-| 3. Bandwidth | `ib_write_bw` | Run a pair-wise test between Node 1 and Node 9. |
-| 4. Errors | `ethtool -S` | Check for `rx_discards_phy` (indicates cable/port issues). |
-
-> **Pro-Tip: Automated Benchmarking**
-> For 72 GPUs, manual testing is tedious. Use a simple bash loop to run `ib_write_bw` across your nodes, or use an open-source tool like NVIDIA's ClusterKit or NCCL-tests (`all_reduce_perf`) to saturate all 72 links simultaneously. This is the only way to find "hidden" congestion in your Spine/Superspine layer.
-
-## Automated Verification & Debugging
-
-To automate the verification of all 72 GPU links (8 per node), you can use this script. It uses a "Rail-Optimized" testing strategy—meaning it tests all NIC #1s, then all NIC #2s, etc. This is the best way to identify if a specific SONiC Leaf switch is underperforming.
-
-### 1. Automated RDMA Benchmarking Script
-
-This script assumes you have SSH keys set up between nodes. Run this from your "Head Node."
+### 1. "Rail-Optimized" Benchmarking Script
+To automate the verification of all GPU links, use this script. It tests all NIC #1s, then all NIC #2s, etc., to identify underperforming switches.
 
 ```bash
 #!/bin/bash
@@ -156,46 +124,63 @@ for dev in "${DEVICES[@]}"; do
 done
 ```
 
-### 2. Low-Level Debugging: InfiniBand Diags
-
-If the script above shows a link underperforming (e.g., getting 50Gbps on a 200Gbps link), use these command-line tools to find the bottleneck:
-
-#### A. Link Quality (The "Error" Check)
-Run this on the node with the slow link. It queries the local HCA counters for symbols errors.
-
-```bash
-perfquery -d ionic_0
-```
-
-* **SymbolErrorCounter**: If this is non-zero, you likely have a bad transceiver or fiber optic cable.
-* **LinkDownedCounter**: If this is high, the link is flapping at the physical layer.
-
-#### B. Path Verification (The "Route" Check)
-Since you have a Leaf-Spine-Superspine setup, verify the path your data is taking through the SONiC switches.
-
-```bash
-ibtracert
-```
-
-#### C. SONiC Congestion Monitoring (The "Fabric" Check)
-On your SONiC switches, check if PFC (Priority Flow Control) is being triggered, which "pauses" RDMA traffic to prevent packet loss.
-
-```bash
-show priority-flow-control counters
-```
-
-* If **Rx Pause** is climbing on a Leaf port, the Spine is congested.
-* If **Tx Pause** is climbing, the GPU node cannot keep up with the incoming data.
-
-### 3. Summary of Debug Tools
+### 2. Summary of Host Debug Tools
 
 | Tool | Focus Area | When to Use |
 |---|---|---|
-| `ibstat` | Physical Layer | Link is "Down" or "Initializing". |
-| `ib_write_bw` | Performance | Measuring actual throughput (Gbps). |
-| `perfquery` | Signal Integrity | Checking for CRC or Symbol errors (bad cables). |
-| `show interface counters` | SONiC Ports | Verifying ASIC-level drops or discards. |
-| `ibdiagnet` | Entire Fabric | Running a full scan of all 72 links for topology errors. |
+| `nicctl` | Hardware/QoS | Checking for BDF, port stats, and Pollara-specific settings. |
+| `ibstat` | RDMA Layer | Verifying `ionic_` state is ACTIVE and rate is 400G. |
+| `ib_write_bw` | Throughput | Measuring actual point-to-point Gbps performance. |
+| `ethtool -m` | Cables/EEPROM | Checking transceiver temperature, vendor, and serials. |
+| `perfquery` | Signal Integrity | Generic InfiniBand counter check (symbol errors). |
+
+---
+
+## Feature Matrix: Functionality & Implementation
+
+The following table maps requested fabric diagnostics features to their implemented equivalents in this toolset.
+
+| Functionality | Description | Status | Implementation Method |
+| :--- | :--- | :--- | :--- |
+| **Fabric Discovery** | Sweeps the fabric and collects info from Switches, NICs, and Routers. | **Implemented** | Distributed LLDP + Global Aggregation (`sw_info` + `fabric_check.py`) |
+| **Duplicated GUIDs** | Checks and reports duplicated Node and Port GUIDs/MACs in the fabric. | **Implemented** | Global Check of MACs/GUIDs in `fabric_check.py` |
+| **Duplicate Node Desc** | Checks and warns regarding duplicated node descriptions (Hostnames/Serials). | **Implemented** | Fingerprinting (Duplicate Serial/Hostname) in `fabric_check.py` |
+| **LIDs Check** | Performs correct LID assignment and duplicated LID check (Ethernet: IP/MAC). | **Implemented** | IP/MAC Uniqueness Check in `fabric_check.py` |
+| **Links in INIT State** | Reports links in INIT logical state and unresponsive devices. | **Implemented** | "Zombie Link" detection (Phys UP / Proto DOWN) in `sw_info.yaml` |
+| **Split Cables Support** | Reports split cables (Breakouts) in dumps and logs. | **Implemented** | `ethtool -m` and `nicctl` breakout detection. |
+| **Counters Fetch** | Fetches standard, extended, and diagnostic port counters. | **Implemented** | `nicctl` + `ethtool` + `show interface counters`. |
+| **Error Counters Check** | Checks error counters crossing thresholds between counter snapshots. | **Implemented** | `net_debug.yaml` (symbol errors, PFC frames tracking). |
+| **Link Width/Speed** | Checks that fabric links are operating at maximum supported speed and width. | **Implemented** | PCIe Gen4x16 & 400G link rate verification in `net_debug.yaml`. |
+| **Virtualization Info** | Dumps virtualization information (SR-IOV VFs) from channel adaptors. | **Implemented** | SR-IOV VF Configuration Scan in `net_debug.yaml`. |
+| **Topology Matching** | Performs matching of fabric topology with previously stored snapshots. | **Implemented** | Fingerprinting & Caching in `fabric_check.py`. |
+| **Fast Discovery** | Avoids rediscovering the fabric by using previously cached fabric data. | **Implemented** | `--fast` flag usage in `fabric_check.py`. |
+| **BER Test** | Reports links with high Bit Error Rate (BER). | **Implemented** | Symbol Error Rate monitoring in `net_debug.yaml`. |
+| **Dump PCI Data** | Dumps PCIe speed, width, and device information from servers. | **Implemented** | `lspci` validation in `net_debug.yaml`. |
+| **Dump Cable Info** | Dumps Transceiver EEPROM data (Vendor, Serial, Temp). | **Implemented** | `ethtool -m` dump in `net_debug.yaml`. |
+| **Dump PHY Info** | Dumps physical layer information and signal integrity stats. | **Implemented** | `nicctl` and `show interface counters` integration. |
+| **Routing Fetch/Checks** | Performs correctness check of routing tables and credit-loop free routing. | **Partial** | Tables dumped via `sw_info`. Loop analysis is currently manual. |
+| **Partition Checks** | Dumps and validates HCA and switch partition tables (VLANs/PKeys). | **Partial** | VLAN/VXLAN config dumped via `sw_info.yaml`. |
+| **SHARP Trees/Counters** | Dumps In-Network Computing (SHARP) trees and counters. | **Not Implemented** | Proprietary to NVIDIA InfiniBand hardware. |
+| **SHIELD Config** | Dumps Self-Healing (SHIELD) configuration and counters. | **Not Implemented** | Proprietary to NVIDIA InfiniBand hardware. |
+| **Alias GUIDs Check** | Performs alias GUID checks (Relevant for legacy IB devices). | **N/A** | Not relevant for Ethernet/Pollara architectures. |
+
+---
+
+## Phase 4: Fabric-Wide Verification Workflow
+
+To verify a single "Rail" (e.g., NIC #1 on all 9 nodes), follow this flow using both Host and Switch tools:
+
+| Step | Level | Tool | Goal |
+|---|---|---|---|
+| **1. Physical** | Host | `ibstat` | Confirm all 72 NICs are `LinkUp`. |
+| **2. Physical** | Switch | `show interface status` | Verify speeds (400G) and cable presence. |
+| **3. Logical** | Switch | `show bgp summary` | Ensure fabric routing is established. |
+| **4. Bandwidth** | Host | `ib_write_bw` | Run the rail-optimized script (see Phase 3). |
+| **5. Congestion** | Switch | `show priority-flow-control watch` | Check for PFC storms during the bandwidth test. |
+| **6. Errors** | Host | `ethtool -S` | Check for `rx_discards_phy` or symbol errors. |
+
+> **Pro-Tip: Automated Cloud Verification**
+> For 72 GPUs, manual testing is tedious. Use a simple bash loop to run `ib_write_bw` across your nodes, or use an open-source tool like NVIDIA's ClusterKit or NCCL-tests (`all_reduce_perf`) to saturate all 72 links simultaneously. This is the only way to find "hidden" congestion in your Spine/Superspine layer.
 
 ## Future Enhancements (Missing Features)
 
