@@ -10,7 +10,7 @@ The target topology consists of a **3-Tier CLOS Network**:
 *   **Tier 3 (Superspine)**: Global interconnect.
 
 We employ a **Distributed Discovery** model:
-1.  **Distributed Collection**: Ansible playbooks (`sw_info.yaml`, `net_debug.yaml`) run in parallel to gather local state.
+1.  **Distributed Collection**: Ansible playbooks (`sw_info.yaml`, `sw_debug.yaml`, `net_debug.yaml`) run in parallel to gather local state and perform automated health checks.
 2.  **Centralized Aggregation**: `fabric_check.py` stitches this data together to form a global view.
 
 ---
@@ -40,7 +40,7 @@ Use `sw_info.yaml` to capture state across the fabric.
 
 *   **Interface Status**:
     ```bash
-    show interface status
+    show interfaces status
     # Verify Speed (400G) and Admin/Oper Status (UP/UP).
     ```
 *   **Transceiver Presence**:
@@ -93,9 +93,9 @@ Use `sw_info.yaml` to capture state across the fabric.
 ### Switch Buffers & PFC
 RDMA relies on Priority Flow Control (PFC) to prevent packet loss. However, excessive PFC (Storms) or Head-of-Line blocking ruins performance.
 
-*   **PFC Watch**:
+*   **PFC Counters**:
     ```bash
-    show priority-flow-control
+    show pfc counters
     # Look for rapidly climbing "RX Pause" or "TX Pause" counters.
     # Rx Pause climbing on Leaf = Bottleneck in Spine.
     # Tx Pause climbing on Leaf = Host is backpressuring the switch.
@@ -157,14 +157,14 @@ Quick verification of RDMA CM connection establishment.
 
 The following playbooks map to the debugging phases above:
 
-| Debug Phase | Primary Playbook | Tags to Use | Key Checks |
-| :--- | :--- | :--- | :--- |
-| **1. Basic Health** | `sw_info.yaml` | `basic`, `status` | Interfaces UP, Transceivers Present. |
-| **1. Basic Health** | `net_debug.yaml` | `info`, `check` | `ibstat` Active, Cable checks. |
-| **2. Routing** | `sw_info.yaml` | `detailed` | BGP Neighbors, Route Counts. |
-| **3. Congestion** | `sw_info.yaml` | `counters` | PFC Frames, Queue Drops. |
-| **3. Congestion** | `net_debug.yaml` | `check` | PCIe Speed, Symbol Errors. |
-| **4. Workload** | Manual / Script | N/A | `ib_write_bw`, `rping`. |
+| Debug Phase | Primary Playbook | Key Checks |
+| :--- | :--- | :--- |
+| **Automated Root Cause** | `sw_debug.yaml` | Phased PASS/FAIL on Physical, BGP, ECMP, and Congestion. |
+| **Automated Root Cause** | `net_debug.yaml` | Phased PASS/FAIL on PCIe, RDMA State, and Symbol Errors. |
+| **1. Basic Health** | `sw_info.yaml` | Interfaces UP (plural), Transceivers Present. |
+| **2. Routing** | `sw_info.yaml` | BGP Neighbors, Route Counts. |
+| **3. Congestion** | `sw_info.yaml` | `show pfc counters`, Queue Drops. |
+| **4. Workload** | Manual / Script | `ib_write_bw`, `rping`. |
 
 ### Feature Matrix (Implemented)
 

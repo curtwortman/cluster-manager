@@ -9,10 +9,11 @@ This toolset provides a comprehensive solution for discovering, diagnosing, and 
 
 ### Components
 
-- **`sw_info.yaml`**: Diagnostics for SONiC Switches. Collects Interfaces, BGP Neighbors, LLDP Neighbors, and Switch GUIDs.
-- **`net_debug.yaml`**: Diagnostics for Server Network/RDMA. Collects Link Speed/Width, Symbol Errors (BER), SR-IOV VFs, and Transceiver/Cable Info.
-- **`net_info.yaml`**: System Fingerprinting. Collects Chassis Serial, UUID, and Product Name to uniquely identify nodes in the fabric topology.
-- **`scripts/fabric_check.py`**: Global Analysis Tool. Scans results to find duplicate GUIDs/Serials and verify fabric topology.
+- **`sw_info.yaml`**: Data collection for SONiC Switches (Neighbors, BGP, detailed tables).
+- **`sw_debug.yaml`**: Root cause tool for Switches. Phased PASS/FAIL check (Physical -> Routing -> Congestion).
+- **`net_debug.yaml`**: Root cause tool for Servers. Phased PASS/FAIL check (PCIe -> RDMA -> Signal/Errors).
+- **`net_info.yaml`**: System Fingerprinting for fabric topology validation.
+- **`scripts/fabric_check.py`**: Global Analysis Tool to find duplicates and verify topology consistency.
 
 ## Usage
 
@@ -20,17 +21,18 @@ This toolset provides a comprehensive solution for discovering, diagnosing, and 
 Run the playbooks against your inventory.
 
 ```bash
-# 1. Collect Switch Data (neighbors, protocols)
+# 1. Root Cause Switches (Summary Output + Local Logs)
+ansible-playbook sw_debug.yaml
+
+# 2. Root Cause Servers (Summary Output + Local Logs)
+ansible-playbook net_debug.yaml
+
+# 3. Collect Detailed Fabric State (for fabric_check.py)
 ansible-playbook sw_info.yaml --tags detailed
-
-# 2. Collect Server Data (errors, signal integrity, cables, summary)
-ansible-playbook net_debug.yaml --tags info,check,summary
-
-# 3. Clear Port Statistics (for fresh baseline)
-ansible-playbook net_debug.yaml --tags clear
-
-# 4. Collect System Fingerprints (optional, for finding cloned nodes)
 ansible-playbook net_info.yaml --tags detailed
+
+# 4. Clear Port Statistics (for fresh baseline)
+ansible-playbook net_debug.yaml --tags clear
 ```
 
 ### 2. Analyze Fabric (Global Phase)

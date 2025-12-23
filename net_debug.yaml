@@ -2,501 +2,208 @@
 # Playbook: net_debug.yaml
 #
 # Description:
-#   Collects basic or detailed networking information for AMD Pollara NIC RDMA clusters.
-#   Supports targeted execution for clearing stats, gathering detailed info, performing checks,
-#   and generating interleaved port statistics summaries across all nodes.
-#
-#   Modes:
-#     - basic:    Basic system info summary output to stdout.
-#     - detailed: Detailed command outputs saved to remote log files and fetched locally.
-#     - check:    Validates collected data against expected thresholds and fails on anomalies.
-#     - summary:  Generates interleaved port statistics for easy cross-node comparison.
+#   Collects networking info for AMD Pollara NIC RDMA clusters.
+#   Phased approach: System/PCIe -> RDMA/NIC -> Signal/Errors.
+#   - Shows a clean summary msg to the user at the end.
+#   - Dumps full command outputs to a log file in results/.
 #
 # Usage:
-#   ansible-playbook net_debug.yaml --tags clear     # Clear port statistics and internal states.
-#   ansible-playbook net_debug.yaml --tags info      # Collect detailed information and save logs.
-#   ansible-playbook net_debug.yaml --tags check     # Run validations on collected data.
-#   ansible-playbook net_debug.yaml --tags summary   # Generate interleaved port statistics summary.
-#   ansible-playbook net_debug.yaml                   # Run all steps in sequence.
-#
-# Tags:
-#   clear     Clear statistics and internal states.
-#   info      Gather detailed diagnostics and system info.
-#   check     Perform data validation and comparisons (PCIe, ports, RDMA links, errors).
-#   summary   Generate interleaved port statistics summary for cross-node comparison.
-#   always    Tasks to always run (e.g., directory creation, result fetching).
+#   ansible-playbook net_debug.yaml
+#   ansible-playbook net_debug.yaml --tags clear
 #
 
-- name: Pollara NIC and RDMA Network Debug with Tagging and Result Fetching
+- name: Pollara NIC and RDMA Network Root Cause & Debug
   hosts: ubuntu_servers
-  gather_facts: no
   become: yes
+  gather_facts: yes
+
+  vars:
+    playname: "net_debug"
+    local_results_dir: "./results/{{ playname }}"
+    remote_results_dir: "/tmp/{{ playname }}_logs"
+    expected_speed: "400G"
 
   pre_tasks:
-    - name: Set datetime for reference
+    - name: Set dynamic facts for this run
       set_fact:
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
       tags: [always]
 
-    - name: Ensure remote results directory exists
+    - name: Set log file paths
+      set_fact:
+        detail_log: "{{ remote_results_dir }}/net_debug_details.{{ datetime }}.log"
+      tags: [always]
+
+    - name: Create local results directory
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Create remote results directory
       file:
         path: "{{ remote_results_dir }}"
         state: directory
         mode: "0777"
       tags: [always]
 
-    - name: Ensure local results directory exists on control node
-      delegate_to: localhost
-      file:
-        path: "{{ local_results_dir }}"
-        state: directory
-        mode: "0755"
+    - name: Initialize summary fact
+      set_fact:
+        net_debug_summary: []
       tags: [always]
 
-  vars:
-    playname: "net_debug"
-    remote_results_dir: "/data/results/{{ playname }}"
-    local_results_dir: "./results/{{ playname }}"
-    log_file: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    - name: Initialize detail log
+      shell: "echo '======= NET DEBUG LOG START ({{ datetime }}) =======' > {{ detail_log }}"
+      tags: [always]
 
   tasks:
-    # ---------------------
-    # Clear tasks
-    # ---------------------
-    - name: Clear port statistics
-      command: "nicctl clear port statistics"
-      when: ansible_tags is defined and 'clear' in ansible_tags
+    # ==========================================
+    # Clear Statistics (Optional)
+    # ==========================================
+    - name: "[Clear] Reset Pollara NIC Statistics"
+      shell: |
+        nicctl clear port statistics >> {{ detail_log }} 2>&1
+        nicctl clear pipeline internal state >> {{ detail_log }} 2>&1
+        nicctl clear rdma internal queue-pair >> {{ detail_log }} 2>&1
       tags: [clear]
+      when: "'clear' in ansible_run_tags"
 
-    - name: Clear pipeline internal state
-      command: "nicctl clear pipeline internal state"
-      when: ansible_tags is defined and 'clear' in ansible_tags
-      tags: [clear]
-
-    - name: Clear RDMA internal queue-pair
-      command: "nicctl clear rdma internal queue-pair"
-      when: ansible_tags is defined and 'clear' in ansible_tags
-      tags: [clear]
-
-    # ---------------------
-    # Info collection tasks
-    # ---------------------
-    - name: Verify PCIe link speed and width
-      command: "lspci -d 1dd8: -vvv"
-      register: pci_output
-      tags: [info]
-
-    - name: Collect nicctl port information JSON
-      command: "nicctl show port --json"
-      register: port_info_json
-      tags: [info, json]
-
-    - name: Collect nicctl port statistics JSON
-      command: "nicctl show port statistics --json"
-      register: port_stats_json
-      tags: [info, json]
-
-    - name: Collect QoS info JSON
-      command: "nicctl show qos --json"
-      register: qos_info_json
-      ignore_errors: yes
-      tags: [info, json]
-
-    - name: Collect Pollara firmware version JSON
-      command: "nicctl show version firmware --json"
-      register: firmware_info
-      tags: [info, json]
-
-    - name: Collect RDMA link status via ibstat
-      command: "ibstat"
-      register: ibstat_output
-      ignore_errors: yes
-      tags: [info, summary]
-
-    - name: Collect RDMA device information
-      command: "ibv_devices"
-      register: ibv_devices_output
-      ignore_errors: yes
-      tags: [info, summary]
-
-    - name: Collect RDMA RX packets count from sysfs
-      shell: "cat /sys/class/infiniband/*/ports/*/counters/rx_packets || echo 'No RDMA packets count found'"
-      register: rdma_rx_packets
-      ignore_errors: yes
-      tags: [info]
-
-    - name: Collect Virtualization Info (SR-IOV VFs)
+    # ==========================================
+    # Phase 1: Host System & PCIe Health
+    # ==========================================
+    - name: "[Phase 1] Analyze PCIe Link Status"
       shell: |
-        ip -br link show | grep -i "vf " | awk '{print $1, $2, $3}' || echo "No VFs configured"
-      register: vf_info
-      ignore_errors: yes
-      tags: [info, virtualization]
-
-    - name: Collect Link Integrity (Symbol Errors / BER)
-      shell: |
-        # Check for non-zero symbol errors or uncorrectable FEC errors
-        nicctl show port statistics 2>/dev/null | grep -E "SYMBOL_ERR|UNCOR_FEC" | grep -v "0x0" | grep -v " 0$" || echo "No Signal Integrity Errors Detected"
-      register: link_integrity
-      ignore_errors: yes
-      tags: [info, check]
-
-    - name: Collect Transceiver/Module Info (Cable Dump)
-      shell: |
-        for i in $(ip -br link | grep 'UP' | awk '{print $1}'); do
-            echo "--- $i ---"
-            ethtool -m $i 2>/dev/null | grep -E "Identifier|Vendor|Part|Serial|Temperature|Voltage" || echo "Module info not available"
-        done
-      register: module_info
-      ignore_errors: yes
-      tags: [info, dump]
-
-    # ---------------------
-    # Summary generation
-    # ---------------------
-    - name: Generate interleaved port statistics summary
-      ansible.builtin.shell: |
-        {
-          echo "===== INTERLEAVED PORT STATISTICS SUMMARY ====="
-          echo "Host: {{ inventory_hostname }}"
-          echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
-          echo ""
-
-          # Extract key metrics from nicctl show port output
-          port_data=$(nicctl show port 2>/dev/null)
-
-          # Display metrics in interleaved format
-          echo "--- Link Status ---"
-          echo "$port_data" | grep -E "NIC|Link status" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- Link Speed ---"
-          echo "$port_data" | grep -E "NIC|Speed" | grep -v "Link speed" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- MTU ---"
-          echo "$port_data" | grep -E "NIC|MTU" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- Auto Negotiation ---"
-          echo "$port_data" | grep -E "NIC|Auto negotiation" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- Pause Type ---"
-          echo "$port_data" | grep -E "NIC|Pause type" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- PCIe Relaxed Ordering ---"
-          echo "$port_data" | grep -E "NIC|pcie_relaxed_ordering" | paste - - | awk '{print $1, $2, $NF}'
-
-          echo ""
-          echo "--- Transceiver Temperature (if available) ---"
-          echo "$port_data" | grep -E "NIC|[Tt]emperature" | paste - - | awk '{print $1, $2, $NF}' || echo "Temperature data not available"
-
-          echo ""
-          echo "--- RDMA Link Status (ibstat) ---"
-          ibstat 2>/dev/null | grep -E "CA |State:|Rate:" | awk 'BEGIN{dev=""} /CA /{dev=$2} /State:|Rate:/{print dev, $0}' || echo "ibstat not available"
-
-        } > "{{ remote_results_dir }}/port_summary.{{ datetime }}.txt"
-      args:
-        executable: /bin/bash
-      tags: [summary]
-
-    - name: Fetch port summary to control node
-      fetch:
-        src: "{{ remote_results_dir }}/port_summary.{{ datetime }}.txt"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
-        flat: yes
-      tags: [summary]
-
-    # ---------------------
-    # Report generation
-    # ---------------------
-    - name: Create aggregation script
-      copy:
-        dest: "{{ remote_results_dir }}/aggregate_script.sh"
-        mode: "0755"
-        content: |
-          #!/bin/bash
-          {
-            echo "===== SYSTEM INFO ====="
-            uname -a
-            echo -e "\n===== IP ADDRESSES ====="
-            ip addr show
-            echo -e "\n===== ROUTES ====="
-            ip route show
-
-            echo -e "\n===== RDMA DEVICES ====="
-            ibv_devices 2>/dev/null || echo "No RDMA devices found"
-
-            echo -e "\n===== RDMA LINK STATUS (ibstat) ====="
-            ibstat 2>/dev/null || echo "ibstat not available"
-
-            echo -e "\n===== NICCTL PORTS (DETAILED) ====="
-            nicctl show port 2>/dev/null || echo "nicctl not available"
-
-            echo -e "\n===== NICCTL PORTS (BRIEF) ====="
-            for card in $(nicctl --list 2>/dev/null | awk 'NR>1 {print $1}'); do
-              nicctl show port --brief --card $card
-            done
-
-            echo -e "\n===== NICCTL QOS ====="
-            for card in $(nicctl --list 2>/dev/null | awk 'NR>1 {print $1}'); do
-              nicctl show qos -c $card
-            done
-
-            echo -e "\n===== DCQCN SETTINGS ====="
-            for d in $(ibv_devices 2>/dev/null | grep rdma | awk '{print $1}'); do
-              nicctl show dcqcn -r $d -i 1 2>/dev/null
-            done
-
-            echo -e "\n===== SYSCTL SETTINGS ====="
-            sysctl net.ipv4.conf.all.rp_filter
-            sysctl kernel.numa_balancing
-
-            echo -e "\n===== PCIe Link Info ====="
-            cat "{{ remote_results_dir }}/pci_output.txt" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== NIC Port Info (JSON) ====="
-            cat "{{ remote_results_dir }}/port_info.json" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== NIC Port Stats (JSON) ====="
-            cat "{{ remote_results_dir }}/port_stats.json" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== QoS Info (JSON) ====="
-            cat "{{ remote_results_dir }}/qos_info.json" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== Firmware Info (JSON) ====="
-            cat "{{ remote_results_dir }}/firmware_info.json" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== RDMA RX Packets ====="
-            cat "{{ remote_results_dir }}/rdma_rx_packets.txt" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== Port Errors/Drops/Pause ====="
-            cat "{{ remote_results_dir }}/port_errors.txt" 2>/dev/null || echo "None detected"
-
-            echo -e "\n===== Virtualization Info (VFs) ====="
-            cat "{{ remote_results_dir }}/vf_info.txt" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== Link Integrity (BER/Symbol Errors) ====="
-            cat "{{ remote_results_dir }}/link_integrity.txt" 2>/dev/null || echo "Not collected"
-
-            echo -e "\n===== Transceiver/Module Info ====="
-            cat "{{ remote_results_dir }}/module_info.txt" 2>/dev/null || echo "Not collected"
-          } > "{{ log_file }}"
-      ignore_errors: yes
-      tags: [report]
-
-    # ---------------------
-    # Save collected data to temp files
-    # ---------------------
-    - name: Save PCIe output to temp file
-      copy:
-        content: "{{ pci_output.stdout }}"
-        dest: "{{ remote_results_dir }}/pci_output.txt"
-      when: pci_output is defined and pci_output.stdout is defined
-      tags: [info]
-
-    - name: Save port info JSON to temp file
-      copy:
-        content: "{{ port_info_json.stdout }}"
-        dest: "{{ remote_results_dir }}/port_info.json"
-      when: port_info_json is defined and port_info_json.stdout is defined
-      tags: [info, json]
-
-    - name: Save port stats JSON to temp file
-      copy:
-        content: "{{ port_stats_json.stdout }}"
-        dest: "{{ remote_results_dir }}/port_stats.json"
-      when: port_stats_json is defined and port_stats_json.stdout is defined
-      tags: [info, json]
-
-    - name: Save QoS info JSON to temp file
-      copy:
-        content: "{{ qos_info_json.stdout }}"
-        dest: "{{ remote_results_dir }}/qos_info.json"
-      when: qos_info_json is defined and qos_info_json.stdout is defined
-      tags: [info, json]
-
-    - name: Save firmware info JSON to temp file
-      copy:
-        content: "{{ firmware_info.stdout }}"
-        dest: "{{ remote_results_dir }}/firmware_info.json"
-      when: firmware_info is defined and firmware_info.stdout is defined
-      tags: [info, json]
-
-    - name: Save RDMA RX packets to temp file
-      copy:
-        content: "{{ rdma_rx_packets.stdout }}"
-        dest: "{{ remote_results_dir }}/rdma_rx_packets.txt"
-      when: rdma_rx_packets is defined and rdma_rx_packets.stdout is defined
-      tags: [info]
-
-    - name: Save VF Info to temp file
-      copy:
-        content: "{{ vf_info.stdout }}"
-        dest: "{{ remote_results_dir }}/vf_info.txt"
-      when: vf_info is defined and vf_info.stdout is defined
-      tags: [info, virtualization]
-
-    - name: Save Link Integrity Info to temp file
-      copy:
-        content: "{{ link_integrity.stdout }}"
-        dest: "{{ remote_results_dir }}/link_integrity.txt"
-      when: link_integrity is defined and link_integrity.stdout is defined
-      tags: [info, check]
-
-    - name: Save Module Info to temp file
-      copy:
-        content: "{{ module_info.stdout }}"
-        dest: "{{ remote_results_dir }}/module_info.txt"
-      when: module_info is defined and module_info.stdout is defined
-      tags: [info, dump]
-
-    - name: Save port errors to temp file
-      copy:
-        content: "{{ port_errors.stdout | default('None detected') }}"
-        dest: "{{ remote_results_dir }}/port_errors.txt"
-      when: port_errors is defined
-      tags: [check]
-
-    # ---------------------
-    # Execute and fetch reports
-    # ---------------------
-    - name: Execute aggregation script
-      command: "{{ remote_results_dir }}/aggregate_script.sh"
-      ignore_errors: yes
-      tags: [report]
-
-    - name: Fetch remote log file to control node
-      fetch:
-        src: "{{ log_file }}"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
-        flat: yes
-      tags: [report]
-
-    # ---------------------
-    # Fetch JSON files to control node
-    # ---------------------
-    - name: Fetch port statistics JSON to control node
-      fetch:
-        src: "{{ remote_results_dir }}/port_stats.json"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/port_stats.{{ datetime }}.json"
-        flat: yes
-      tags: [always]
-      ignore_errors: yes
-
-    - name: Fetch QoS info JSON to control node
-      fetch:
-        src: "{{ remote_results_dir }}/qos_info.json"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/qos_info.{{ datetime }}.json"
-        flat: yes
-      tags: [always]
-      ignore_errors: yes
-
-    - name: Fetch firmware info JSON to control node
-      fetch:
-        src: "{{ remote_results_dir }}/firmware_info.json"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/firmware_info.{{ datetime }}.json"
-        flat: yes
-      tags: [always]
-      ignore_errors: yes
-
-    - name: Fetch port info JSON to control node
-      fetch:
-        src: "{{ remote_results_dir }}/port_info.json"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/port_info.{{ datetime }}.json"
-        flat: yes
-      tags: [always]
-      ignore_errors: yes
-
-    # ---------------------
-    # Check tasks - Run at the end so summary and reports are generated first
-    # ---------------------
-    - name: Check for port errors, drops, and pause frames
-      shell: |
-        nicctl show port statistics | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '$NF != "0x0" && $NF != "0" {print}' || true
-      register: port_errors
+        echo -e "\n--- [Phase 1] PCIe Link Status (lspci) ---" >> {{ detail_log }}
+        lspci -d 1dd8: -vvv >> {{ detail_log }} 2>&1
+        lspci -d 1dd8: -vvv | grep -E "LnkSta.*Speed [^1]6GT/s|LnkSta.*Width [^x]16"
+      register: pcie_check
+      tags: [phase1, pcie]
       changed_when: false
-      tags: [check]
+      failed_when: false
 
-    - name: Fail if PCIe link speed or width below Gen4 x16 / 32Gbps
+    - name: "[Phase 1] Update Summary (PCIe)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: PCIe Link (Gen4 x16): ' + ('FAIL' if pcie_check.stdout != '' else 'PASS')] }}"
+      tags: [phase1, pcie]
+
+    - name: "[Phase 1] Analyze CPU Governor"
+      shell: |
+        echo -e "\n--- [Phase 1] CPU Governor ---" >> {{ detail_log }}
+        cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c >> {{ detail_log }}
+        cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | grep -v 'performance'
+      register: governor_check
+      tags: [phase1, system]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (Governor)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: CPU Governor (Performance): ' + ('FAIL' if governor_check.stdout != '' else 'PASS')] }}"
+      tags: [phase1, system]
+
+    # ==========================================
+    # Phase 2: RDMA & NIC Configuration
+    # ==========================================
+    - name: "[Phase 2] Analyze NIC Port Status"
+      shell: |
+        echo -e "\n--- [Phase 2] nicctl show port ---" >> {{ detail_log }}
+        nicctl show port >> {{ detail_log }} 2>&1
+        nicctl show port | grep 'Link status' | grep -v 'UP'
+      register: port_status
+      tags: [phase2, nic]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (NIC Link)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: NIC Port Links (UP): ' + ('FAIL' if port_status.stdout != '' else 'PASS')] }}"
+      tags: [phase2, nic]
+
+    - name: "[Phase 2] Analyze RDMA Device Status"
+      shell: |
+        echo -e "\n--- [Phase 2] ibstat ---" >> {{ detail_log }}
+        ibstat >> {{ detail_log }} 2>&1
+        ibstat | grep 'State:' | grep -v 'Active'
+      register: rdma_status
+      tags: [phase2, rdma]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (RDMA Status)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: RDMA Device State (Active): ' + ('FAIL' if rdma_status.stdout != '' else 'PASS')] }}"
+      tags: [phase2, rdma]
+
+    - name: "[Phase 2] Analyze Firmware Consistency"
+      shell: |
+        echo -e "\n--- [Phase 2] nicctl show version firmware ---" >> {{ detail_log }}
+        nicctl show version firmware >> {{ detail_log }} 2>&1
+        nicctl show version firmware | grep -v 'firmware' | awk '{print $NF}' | sort | uniq | wc -l
+      register: fw_count
+      tags: [phase2, nic]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (Firmware)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Firmware Consistency: ' + ('PASS' if fw_count.stdout == '1' else 'FAIL')] }}"
+      tags: [phase2, nic]
+
+    # ==========================================
+    # Phase 3: Performance & Signal Integrity
+    # ==========================================
+    - name: "[Phase 3] Analyze Port Errors & Drops"
+      shell: |
+        echo -e "\n--- [Phase 3] nicctl show port statistics ---" >> {{ detail_log }}
+        nicctl show port statistics >> {{ detail_log }} 2>&1
+        nicctl show port statistics | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '$NF != "0x0" && $NF != "0" {print}'
+      register: port_errors
+      tags: [phase3, performance]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Update Summary (Errors)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Port Errors/Drops/Pause: ' + ('FAIL' if port_errors.stdout != '' else 'PASS')] }}"
+      tags: [phase3, performance]
+
+    - name: "[Phase 3] Analyze BER & Symbol Errors"
+      shell: |
+        echo -e "\n--- [Phase 3] Signal Integrity (Symbol Errors) ---" >> {{ detail_log }}
+        nicctl show port statistics | grep -E "SYMBOL_ERR|UNCOR_FEC" | tee -a {{ detail_log }} | grep -v "0x0" | grep -v " 0$"
+      register: signal_integrity
+      tags: [phase3, signal]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Update Summary (Signal Integrity)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Signal Integrity (Symbol Errors): ' + ('FAIL' if signal_integrity.stdout != '' else 'PASS')] }}"
+      tags: [phase3, signal]
+
+  post_tasks:
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ detail_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [always]
+
+    - name: "========= NET DEBUG SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg: "{{ net_debug_summary }}"
+      tags: [always]
+
+    - name: "Summary Location"
+      debug:
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
+      run_once: true
+      tags: [always]
+
+    - name: Fail if any health checks returned FAIL
       fail:
-        msg: "PCIe link below Gen4 x16 or 32Gbps:\n{{ pci_output.stdout }}"
-      when:
-        - pci_output is defined
-        - pci_output.stdout is defined
-        - pci_output.stdout is search("LnkSta.*Speed [^1]6GT/s|LnkSta.*Width [^x]16")
-      tags: [check]
-
-    # NOTE: Port statistics JSON validation disabled due to unexpected format from nicctl
-    # The JSON output may be a string or have a different structure than expected
-    # - name: Parse port statistics JSON
-    #   set_fact:
-    #     ports_data: "{{ port_stats_json.stdout | default('[]') | from_json }}"
-    #   when:
-    #     - port_stats_json is defined
-    #     - port_stats_json.stdout is defined
-    #     - port_stats_json.stdout | length > 0
-    #   ignore_errors: yes
-    #   tags: [check]
-    #
-    # - name: Fail if any NIC port not UP or not 400G
-    #   fail:
-    #     msg: "NIC port(s) not UP or not 400G: {{ invalid_ports }}"
-    #   vars:
-    #     invalid_ports: >-
-    #       {{
-    #         ports_data | selectattr('link_status', 'ne', 'UP') | list +
-    #         (ports_data | selectattr('speed', 'ne', '400G') | list)
-    #       }}
-    #   when:
-    #     - ports_data is defined
-    #     - ports_data is iterable
-    #     - ports_data is not string
-    #     - ports_data | length > 0
-    #     - invalid_ports | length > 0
-    #   tags: [check]
-
-    # NOTE: Firmware version validation disabled due to unexpected JSON format from nicctl
-    # - name: Fail if mismatched firmware versions detected
-    #   fail:
-    #     msg: "Firmware versions mismatch: {{ firmware_info.stdout }}"
-    #   vars:
-    #     fw_data: "{{ firmware_info.stdout | default('[]') | from_json }}"
-    #     fw_versions: "{{ fw_data | map(attribute='version') | unique | list }}"
-    #   when:
-    #     - firmware_info.stdout is defined
-    #     - firmware_info.stdout | length > 0
-    #     - fw_data is iterable
-    #     - fw_data is not string
-    #     - fw_versions | length > 1
-    #   tags: [check]
-
-    - name: Validate RDMA link rate is 400 Gbps
-      fail:
-        msg: "RDMA link rate below 400 Gbps on {{ inventory_hostname }}: {{ slow_links }}"
-      vars:
-        link_rates: "{{ ibstat_output.stdout | default('') | regex_findall('Rate: (\\d+)') }}"
-        slow_links: "{{ link_rates | select('ne', '400') | list }}"
-      when:
-        - ibstat_output.stdout is defined
-        - ibstat_output.stdout | length > 0
-        - slow_links | length > 0
-      tags: [check]
-
-    - name: Validate all RDMA links are ACTIVE
-      fail:
-        msg: "RDMA links not in ACTIVE state on {{ inventory_hostname }}:\n{{ ibstat_output.stdout }}"
-      when:
-        - ibstat_output.stdout is defined
-        - ibstat_output.stdout | length > 0
-        - "'State: Active' not in ibstat_output.stdout"
-      tags: [check]
-
-    - name: Fail if port statistics show errors
-      fail:
-        msg: "Port statistics show errors/drops/pause on {{ inventory_hostname }}:\n{{ port_errors.stdout }}"
-      when:
-        - port_errors.stdout is defined
-        - port_errors.stdout | length > 0
-      tags: [check]
+        msg: "One or more health check phases failed on {{ inventory_hostname }}. See summary above."
+      when: "'FAIL' in (net_debug_summary | join(' '))"
+      tags: [always]
