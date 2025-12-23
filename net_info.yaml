@@ -88,6 +88,8 @@
           echo "======= BASIC SYSTEM SUMMARY ======="
           echo "Hostname: $(hostname)"
           echo "OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "System: $(cat /sys/class/dmi/id/sys_vendor) $(cat /sys/class/dmi/id/product_name)"
+          echo "Serial: $(cat /sys/class/dmi/id/product_serial)"
           echo "Kernel: $(uname -r)"
           echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
           echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
@@ -155,6 +157,12 @@
         log_run "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
         log_run "Linux Kernel Version" "uname -r"
         log_run "Environment Variables" "printenv >/dev/null 2>&1 && echo 'Listed in Detailed Output'"
+
+        # --- Topology Fingerprint ---
+        log_run "System Vendor" "cat /sys/class/dmi/id/sys_vendor"
+        log_run "Product Name" "cat /sys/class/dmi/id/product_name"
+        log_run "Product Serial" "cat /sys/class/dmi/id/product_serial"
+        log_run "Product UUID" "cat /sys/class/dmi/id/product_uuid"
 
         # --- ROCm and GPU Information ---
         log_run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"

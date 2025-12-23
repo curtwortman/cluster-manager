@@ -141,10 +141,19 @@
         if command -v vtysh >/dev/null; then
             log_run "BGP Summary" "vtysh -c 'show ip bgp summary'"
             log_run "BGP Neighbors" "vtysh -c 'show ip bgp neighbors'"
+            log_run "BGP Failed/Connecting" "vtysh -c 'show ip bgp summary' | grep -E 'Active|Connect|Idle'"
         elif command -v show >/dev/null; then
              log_run "BGP Summary" "show ip bgp summary"
         else
             echo "BGP commands not found" >> "$tmp_detail"
+        fi
+
+        # --- Discovery & Topology ---
+        if command -v show >/dev/null; then
+            log_run "LLDP Neighbors" "show lldp neighbors"
+            log_run "Port Proto Mismatch" "show interface status | grep 'up' | grep 'down'" # Phys UP / Proto DOWN
+        elif command -v lldpctl >/dev/null; then
+            log_run "LLDP Neighbors" "lldpctl"
         fi
 
         echo "--- IP Status ---"
@@ -222,6 +231,21 @@
       fetch:
         src: "{{ counters_log }}"
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: detailed
+
+    - name: Generate Port Info JSON for Global Check
+      shell: |
+        # Create a minimal JSON structure for fabric_check.py using system MACs as GUIDs
+        jq -n --arg host "$(hostname)" \
+              --arg guid "$(cat /sys/class/net/eth0/address 2>/dev/null || ip link show eth0 | awk '/ether/ {print $2}')" \
+              '{ports: [{host: $host, guid: $guid, port: "eth0"}]}' > {{ remote_results_dir }}/port_info.json
+      tags: detailed
+
+    - name: Fetch Port Info JSON
+      fetch:
+        src: "{{ remote_results_dir }}/port_info.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/port_info.{{ datetime }}.json"
         flat: yes
       tags: detailed
 

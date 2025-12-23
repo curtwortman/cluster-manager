@@ -125,6 +125,31 @@
       ignore_errors: yes
       tags: [info]
 
+    - name: Collect Virtualization Info (SR-IOV VFs)
+      shell: |
+        ip -br link show | grep -i "vf " | awk '{print $1, $2, $3}' || echo "No VFs configured"
+      register: vf_info
+      ignore_errors: yes
+      tags: [info, virtualization]
+
+    - name: Collect Link Integrity (Symbol Errors / BER)
+      shell: |
+        # Check for non-zero symbol errors or uncorrectable FEC errors
+        nicctl show port statistics 2>/dev/null | grep -E "SYMBOL_ERR|UNCOR_FEC" | grep -v "0x0" | grep -v " 0$" || echo "No Signal Integrity Errors Detected"
+      register: link_integrity
+      ignore_errors: yes
+      tags: [info, check]
+
+    - name: Collect Transceiver/Module Info (Cable Dump)
+      shell: |
+        for i in $(ip -br link | grep 'UP' | awk '{print $1}'); do
+            echo "--- $i ---"
+            ethtool -m $i 2>/dev/null | grep -E "Identifier|Vendor|Part|Serial|Temperature|Voltage" || echo "Module info not available"
+        done
+      register: module_info
+      ignore_errors: yes
+      tags: [info, dump]
+
     # ---------------------
     # Summary generation
     # ---------------------
@@ -135,42 +160,42 @@
           echo "Host: {{ inventory_hostname }}"
           echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
           echo ""
-          
+
           # Extract key metrics from nicctl show port output
           port_data=$(nicctl show port 2>/dev/null)
-          
+
           # Display metrics in interleaved format
           echo "--- Link Status ---"
           echo "$port_data" | grep -E "NIC|Link status" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- Link Speed ---"
           echo "$port_data" | grep -E "NIC|Speed" | grep -v "Link speed" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- MTU ---"
           echo "$port_data" | grep -E "NIC|MTU" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- Auto Negotiation ---"
           echo "$port_data" | grep -E "NIC|Auto negotiation" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- Pause Type ---"
           echo "$port_data" | grep -E "NIC|Pause type" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- PCIe Relaxed Ordering ---"
           echo "$port_data" | grep -E "NIC|pcie_relaxed_ordering" | paste - - | awk '{print $1, $2, $NF}'
-          
+
           echo ""
           echo "--- Transceiver Temperature (if available) ---"
           echo "$port_data" | grep -E "NIC|[Tt]emperature" | paste - - | awk '{print $1, $2, $NF}' || echo "Temperature data not available"
-          
+
           echo ""
           echo "--- RDMA Link Status (ibstat) ---"
           ibstat 2>/dev/null | grep -E "CA |State:|Rate:" | awk 'BEGIN{dev=""} /CA /{dev=$2} /State:|Rate:/{print dev, $0}' || echo "ibstat not available"
-          
+
         } > "{{ remote_results_dir }}/port_summary.{{ datetime }}.txt"
       args:
         executable: /bin/bash
@@ -199,31 +224,31 @@
             ip addr show
             echo -e "\n===== ROUTES ====="
             ip route show
-            
+
             echo -e "\n===== RDMA DEVICES ====="
             ibv_devices 2>/dev/null || echo "No RDMA devices found"
-            
+
             echo -e "\n===== RDMA LINK STATUS (ibstat) ====="
             ibstat 2>/dev/null || echo "ibstat not available"
-            
+
             echo -e "\n===== NICCTL PORTS (DETAILED) ====="
             nicctl show port 2>/dev/null || echo "nicctl not available"
-            
+
             echo -e "\n===== NICCTL PORTS (BRIEF) ====="
             for card in $(nicctl --list 2>/dev/null | awk 'NR>1 {print $1}'); do
               nicctl show port --brief --card $card
             done
-            
+
             echo -e "\n===== NICCTL QOS ====="
             for card in $(nicctl --list 2>/dev/null | awk 'NR>1 {print $1}'); do
               nicctl show qos -c $card
             done
-            
+
             echo -e "\n===== DCQCN SETTINGS ====="
             for d in $(ibv_devices 2>/dev/null | grep rdma | awk '{print $1}'); do
               nicctl show dcqcn -r $d -i 1 2>/dev/null
             done
-            
+
             echo -e "\n===== SYSCTL SETTINGS ====="
             sysctl net.ipv4.conf.all.rp_filter
             sysctl kernel.numa_balancing
@@ -248,6 +273,15 @@
 
             echo -e "\n===== Port Errors/Drops/Pause ====="
             cat "{{ remote_results_dir }}/port_errors.txt" 2>/dev/null || echo "None detected"
+
+            echo -e "\n===== Virtualization Info (VFs) ====="
+            cat "{{ remote_results_dir }}/vf_info.txt" 2>/dev/null || echo "Not collected"
+
+            echo -e "\n===== Link Integrity (BER/Symbol Errors) ====="
+            cat "{{ remote_results_dir }}/link_integrity.txt" 2>/dev/null || echo "Not collected"
+
+            echo -e "\n===== Transceiver/Module Info ====="
+            cat "{{ remote_results_dir }}/module_info.txt" 2>/dev/null || echo "Not collected"
           } > "{{ log_file }}"
       ignore_errors: yes
       tags: [report]
@@ -296,6 +330,27 @@
         dest: "{{ remote_results_dir }}/rdma_rx_packets.txt"
       when: rdma_rx_packets is defined and rdma_rx_packets.stdout is defined
       tags: [info]
+
+    - name: Save VF Info to temp file
+      copy:
+        content: "{{ vf_info.stdout }}"
+        dest: "{{ remote_results_dir }}/vf_info.txt"
+      when: vf_info is defined and vf_info.stdout is defined
+      tags: [info, virtualization]
+
+    - name: Save Link Integrity Info to temp file
+      copy:
+        content: "{{ link_integrity.stdout }}"
+        dest: "{{ remote_results_dir }}/link_integrity.txt"
+      when: link_integrity is defined and link_integrity.stdout is defined
+      tags: [info, check]
+
+    - name: Save Module Info to temp file
+      copy:
+        content: "{{ module_info.stdout }}"
+        dest: "{{ remote_results_dir }}/module_info.txt"
+      when: module_info is defined and module_info.stdout is defined
+      tags: [info, dump]
 
     - name: Save port errors to temp file
       copy:
