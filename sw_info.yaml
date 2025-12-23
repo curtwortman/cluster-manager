@@ -142,8 +142,12 @@
             log_run "BGP Summary" "vtysh -c 'show ip bgp summary'"
             log_run "BGP Neighbors" "vtysh -c 'show ip bgp neighbors'"
             log_run "BGP Failed/Connecting" "vtysh -c 'show ip bgp summary' | grep -E 'Active|Connect|Idle'"
+            log_run "BGP L2VPN EVPN" "vtysh -c 'show bgp l2vpn evpn'"
+            log_run "SONiC IP Route" "vtysh -c 'show ip route'"
+            log_run "Route Maps" "vtysh -c 'show route-map'"
         elif command -v show >/dev/null; then
              log_run "BGP Summary" "show ip bgp summary"
+             log_run "IP Route" "show ip route"
         else
             echo "BGP commands not found" >> "$tmp_detail"
         fi
@@ -151,22 +155,25 @@
         # --- Discovery & Topology ---
         if command -v show >/dev/null; then
             log_run "LLDP Neighbors" "show lldp neighbors"
+            log_run "Interface Status" "show interface status"
+            log_run "Transceiver Presence" "show interfaces transceiver presence"
             log_run "Port Proto Mismatch" "show interface status | grep 'up' | grep 'down'" # Phys UP / Proto DOWN
         elif command -v lldpctl >/dev/null; then
             log_run "LLDP Neighbors" "lldpctl"
         fi
 
         echo "--- IP Status ---"
-        log_run "Interface Statuss (Linux)" "ip -br a"
+        log_run "Interface Status (Linux)" "ip -br a"
 
         # --- Statistics & Counters ---
         log_run "Interface Stats (Linux)" "ip -s link"
-        log_run "Ethtool Stats (Summary)" "for i in \$(ip -br l | awk '{print \$1}'); do ethtool -S \$i 2>/dev/null | head -5; done" # Limiting output size for summary, full stats below
+        log_run "Ethtool Stats (Summary)" "for i in \$(ip -br l | awk '{print \$1}'); do ethtool -S \$i 2>/dev/null | head -5; done"
 
         if command -v show >/dev/null; then
-            # log_run "SONiC Int Counters" "show interface counters" # Moved to separate JSON task
             log_run "SONiC Int Errors" "show interface counters errors"
             log_run "SONiC Queue Counters" "show queue counters"
+            log_run "PFC Counters" "show priority-flow-control counters"
+            log_run "PFC Watch" "show priority-flow-control watch"
         fi
 
         # --- Detailed Generic Output ---

@@ -1,4 +1,4 @@
-# Network Diagnostics Handbook (NET_DEBUG)
+# Switch Diagnostics & Fabric Troubleshooting Handbook (SW_DEBUG)
 
 This guide serves as a comprehensive handbook for diagnosing, validating, and debugging 3-tier Layer 3 Ethernet/RoCE fabrics (Leaf, Spine, Superspine) running SONiC OS. It moves beyond simple playbook execution to a phased engineering approach for identifying root causes.
 
