@@ -61,6 +61,98 @@
 
   tasks:
     # ==========================================
+    # Phase 0: Software Stack & Environment
+    # ==========================================
+    - name: "[Phase 0] Analyze RCCL & Communication Stack"
+      shell: |
+        echo -e "\n--- [Phase 0] Software Stack (RCCL/UCX) ---" >> {{ detail_log }}
+        echo "RCCL: $([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
+        echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'NOT_FOUND')" >> {{ detail_log }}
+        echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
+
+        # Check for missing ROCm/RCCL
+        [ ! -f /opt/rocm/lib/librccl.so ] && echo "RCCL_MISSING" || echo "OK"
+      register: stack_check
+      tags: [phase0, env]
+      changed_when: false
+
+    - name: "[Phase 0] Update Summary (Stack)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 0: Software Stack (RCCL/UCX): ' + ('FAIL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
+      tags: [phase0, env]
+
+    - name: "[Phase 0] Analyze System Ulimits"
+      shell: |
+        echo -e "\n--- [Phase 0] System Ulimits (memlock/nofile) ---" >> {{ detail_log }}
+
+        # Check current process limits (as root via become)
+        echo "Current Process Limits (root):" >> {{ detail_log }}
+        prlimit --memlock --nofile >> {{ detail_log }}
+
+        # Check /etc/security/limits.conf or similar for persistent settings
+        echo "Persistent Limits Configuration:" >> {{ detail_log }}
+        grep -E "memlock|nofile" /etc/security/limits.conf /etc/security/limits.d/* >> {{ detail_log }} 2>/dev/null || true
+
+        # Validation Logic
+        fail=0
+        # Check memlock (hard/soft) - should be unlimited (-1 in prlimit output)
+        prlimit --memlock --raw | awk 'NR>1 {if($2 != "unlimited" && $2 != "-1") exit 1; if($3 != "unlimited" && $3 != "-1") exit 1}' || fail=1
+
+        # Check nofile (hard/soft) - should be at least 1048576
+        prlimit --nofile --raw | awk 'NR>1 {if($2 < 1048576) exit 1; if($3 < 1048576) exit 1}' || fail=1
+
+        exit $fail
+      register: ulimit_check
+      tags: [phase0, system]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 0] Update Summary (Ulimits)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 0: System Ulimits (memlock/nofile): ' + ('FAIL' if ulimit_check.rc != 0 else 'PASS')] }}"
+      tags: [phase0, system]
+
+    - name: "[Phase 0] Analyze Kernel Modules (Ionic/TAWK)"
+      shell: |
+        echo -e "\n--- [Phase 0] Kernel Modules (Ionic / TAWK-IPC) ---" >> {{ detail_log }}
+
+        # Check Ionic Driver
+        echo -n "Ionic Driver: " >> {{ detail_log }}
+        if lsmod | grep -q "ionic"; then
+           echo "Loaded" >> {{ detail_log }}
+           ionic_status="PASS"
+        else
+           echo "NOT_LOADED" >> {{ detail_log }}
+           ionic_status="FAIL"
+        fi
+
+        # Check TAWK-IPC (DKMS)
+        echo -n "TAWK-IPC Status: " >> {{ detail_log }}
+        # We look for 'installed' in the dkms status output for tawk-ipc
+        dkms_out=$(dkms status 2>/dev/null | grep "tawk-ipc")
+        echo "$dkms_out" >> {{ detail_log }}
+        if echo "$dkms_out" | grep -q "installed"; then
+           tawk_status="PASS"
+        else
+           tawk_status="FAIL"
+        fi
+
+        # Output status for registration
+        echo "IONIC_CHECK=$ionic_status"
+        echo "TAWK_CHECK=$tawk_status"
+      register: module_check
+      tags: [phase0, modules]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 0] Update Summary (Modules)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary +
+          ['Phase 0: Ionic Driver Loaded: ' ~ ('PASS' if 'IONIC_CHECK=PASS' in module_check.stdout else 'FAIL')] +
+          ['Phase 0: TAWK-IPC DKMS Installed: ' ~ ('PASS' if 'TAWK_CHECK=PASS' in module_check.stdout else 'FAIL')] }}"
+      tags: [phase0, modules]
+
+    # ==========================================
     # Clear Statistics (Optional)
     # ==========================================
     - name: "[Clear] Reset Pollara NIC Statistics"
@@ -104,6 +196,120 @@
         net_debug_summary: "{{ net_debug_summary + ['Phase 1: CPU Governor (Performance): ' + ('FAIL' if governor_check.stdout != '' else 'PASS')] }}"
       tags: [phase1, system]
 
+    - name: "[Phase 1] Analyze Memory & NUMA Tuning"
+      shell: |
+        echo -e "\n--- [Phase 1] NUMA & THP Tuning ---" >> {{ detail_log }}
+        # NUMA Balancing
+        echo -n "NUMA Balancing: " >> {{ detail_log }}
+        n_val=$(cat /proc/sys/kernel/numa_balancing)
+        echo "$n_val" >> {{ detail_log }}
+        [ "$n_val" == "0" ] && echo "NUMA_PASS" || echo "NUMA_FAIL"
+        # THP
+        echo -n "THP Status: " >> {{ detail_log }}
+        t_val=$(cat /sys/kernel/mm/transparent_hugepage/enabled)
+        echo "$t_val" >> {{ detail_log }}
+        echo "$t_val" | grep -q "\[never\]" && echo "THP_PASS" || echo "THP_WARN"
+      register: tuning_check
+      tags: [phase1, system]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (Memory Tuning)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary +
+          ['Phase 1: NUMA Balancing (Disabled): ' ~ ('FAIL' if 'NUMA_FAIL' in tuning_check.stdout else 'PASS')] +
+          ['Phase 1: Transparent Huge Pages (Disabled): ' ~ ('WARN' if 'THP_WARN' in tuning_check.stdout else 'PASS')] }}"
+      tags: [phase1, system]
+
+    - name: "[Phase 1] Analyze PCIe Advanced (RO/MPS/MRRS)"
+      shell: |
+        echo -e "\n--- [Phase 1] PCIe Advanced (Relaxed Ordering / MPS / MRRS) ---" >> {{ detail_log }}
+        # Relaxed Ordering check (should be RlxdOrd+)
+        echo "Relaxed Ordering:" >> {{ detail_log }}
+        lspci -vvv -d 1dd8: | grep 'RlxdOrd' >> {{ detail_log }}
+
+        # Check for RlxdOrd- (negative case)
+        fail=0
+        lspci -vvv -d 1dd8: | grep -q 'RlxdOrd-' && fail=1
+        exit $fail
+      register: pcie_adv_check
+      tags: [phase1, pcie]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (PCIe Advanced)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: PCIe Relaxed Ordering (Enabled): ' ~ ('FAIL' if pcie_adv_check.rc != 0 else 'PASS')] }}"
+      tags: [phase1, pcie]
+
+    - name: "[Phase 1] Analyze PCIe ASPM"
+      shell: |
+        echo -e "\n--- [Phase 1] PCIe ASPM Status ---" >> {{ detail_log }}
+        # Default status
+        echo "ASPM_PASS"
+
+        # Check if Enabled
+        if lspci -vvv | grep "ASPM" | grep -q "Enabled"; then
+           # If "ASPM Disabled" IS NOT present, we assume enabled/problematic if explicitly Enabled
+           if ! lspci -vvv | grep -q 'ASPM Disabled'; then
+              echo "ASPM Status: Enabled (FAIL)" >> {{ detail_log }}
+              echo "ASPM_FAIL"
+           else
+              echo "ASPM Status: Disabled (OK)" >> {{ detail_log }}
+           fi
+        else
+           echo "ASPM Status: Unknown/Disabled" >> {{ detail_log }}
+        fi
+      register: aspm_check
+      tags: [phase1, pcie]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Analyze CPU SMT Status"
+      shell: |
+        echo -e "\n--- [Phase 1] CPU SMT Status ---" >> {{ detail_log }}
+        smt="unknown"
+        if [ -f /sys/devices/system/cpu/smt/control ]; then
+           smt=$(cat /sys/devices/system/cpu/smt/control)
+        fi
+        echo "SMT Status: $smt" >> {{ detail_log }}
+
+        if [ "$smt" == "on" ]; then
+           echo "SMT_WARN"
+        else
+           echo "SMT_PASS"
+        fi
+      register: smt_check
+      tags: [phase1, system]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (ASPM/SMT)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary +
+          ['Phase 1: PCIe ASPM (Disabled): ' ~ ('FAIL' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] +
+          ['Phase 1: CPU SMT (Disabled): ' ~ ('WARN' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
+      tags: [phase1, pcie, system]
+
+    - name: "[Phase 1] Analyze PCIe ACS Status"
+      shell: |
+        echo -e "\n--- [Phase 1] PCIe ACS (Access Control Services) ---" >> {{ detail_log }}
+        # Check if any Pollara NIC has ACS control bits enabled (+)
+        echo "Pollara NIC ACS Status:" >> {{ detail_log }}
+        lspci -vvv -d 1dd8: | grep 'ACSctl' >> {{ detail_log }} || echo "Not Supported/Found" >> {{ detail_log }}
+
+        # Return 1 if '+' is found in ACSctl for the NICs
+        lspci -vvv -d 1dd8: | grep 'ACSctl' | grep -q '+' && exit 1 || exit 0
+      register: acs_check
+      tags: [phase1, pcie]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (ACS)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: PCIe ACS (Disabled): ' + ('FAIL' if acs_check.rc != 0 else 'PASS')] }}"
+      tags: [phase1, pcie]
+
     # ==========================================
     # Phase 2: RDMA & NIC Configuration
     # ==========================================
@@ -120,6 +326,102 @@
     - name: "[Phase 2] Update Summary (NIC Link)"
       set_fact:
         net_debug_summary: "{{ net_debug_summary + ['Phase 2: NIC Port Links (UP): ' + ('FAIL' if port_status.stdout != '' else 'PASS')] }}"
+      tags: [phase2, nic]
+
+    - name: "[Phase 2] Analyze NIC Port Speed"
+      shell: |
+        echo -e "\n--- [Phase 2] NIC Port Speed Verification ---" >> {{ detail_log }}
+
+        # Get speed for all UP ports and check against expected_speed (400G)
+        # Assuming nicctl show port output contains 'Speed: 400Gbps' or similar
+        echo "Link Speeds:" >> {{ detail_log }}
+        nicctl show port | grep -E 'Port|Speed' >> {{ detail_log }}
+
+        # Specifically targeting interfaces that are likely Pollara (usually named enp... or similar)
+        # But for robustness, we check any interface with 'mtu' that is not 65536 (lo)
+        nicctl show port | grep 'Speed' | grep -v "{{ expected_speed | regex_replace('G', '') }}"
+      register: speed_check
+      tags: [phase2, nic]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (NIC Speed)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL' if speed_check.stdout != '' else 'PASS')] }}"
+      tags: [phase2, nic]
+
+    - name: "[Phase 2] Analyze Interface MTU"
+      shell: |
+        echo -e "\n--- [Phase 2] MTU Verification (> 4000) ---" >> {{ detail_log }}
+
+        # Simpler: Get MTU for all interfaces that are UP and not loopback
+        echo "Interface MTUs:" >> {{ detail_log }}
+        ip -o link show | awk '{print $2, $3, $5}' >> {{ detail_log }}
+
+        # Find any non-loopback interfaces with MTU <= 4000
+        # We use a while loop to be safer with braces
+        rm -f /tmp/mtu_check.txt
+        ip -o link show | grep -v " lo:" | while read -r line; do
+           iface=$(echo "$line" | awk '{print $2}' | sed 's/://')
+           mtu=$(echo "$line" | grep -oE "mtu [0-9]+" | awk '{print $2}')
+           if [ "$mtu" -le 4000 ]; then
+              echo "$iface $mtu" >> /tmp/mtu_check.txt
+           fi
+        done
+
+        if [ -s /tmp/mtu_check.txt ]; then
+           echo "Low MTU detected (<= 4000):" >> {{ detail_log }}
+           cat /tmp/mtu_check.txt >> {{ detail_log }}
+           exit 1
+        fi
+      register: mtu_check
+      tags: [phase2, nic]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (MTU)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Interface MTU (> 4000): ' ~ ('FAIL' if mtu_check.rc != 0 else 'PASS')] }}"
+      tags: [phase2, nic]
+
+    - name: "[Phase 2] Analyze Auto-Negotiation"
+      shell: |
+        echo -e "\n--- [Phase 2] Auto-Negotiation Check (Should be Disabled) ---" >> {{ detail_log }}
+
+        # Find Pollara NIC interfaces (Vendor 1dd8)
+        pollara_ifaces=$(ls -l /sys/class/net/*/device 2>/dev/null | grep '1dd8' | awk -F'/' '{print $(NF-1)}')
+
+        if [ -z "$pollara_ifaces" ]; then
+          echo "No Pollara NICs found via sysfs." >> {{ detail_log }}
+          echo "AN_PASS"
+          exit 0
+        fi
+
+        warn=0
+        for iface in $pollara_ifaces; do
+          echo -n "Checking $iface: " >> {{ detail_log }}
+          # Check ethtool for auto-negotiation status
+          # Some drivers/NICs might not report this via ethtool in the standard way
+          an_status=$(ethtool $iface 2>/dev/null | grep "Auto-negotiation:" | awk '{print $2}')
+          if [ -z "$an_status" ]; then
+             echo "Unknown (ethtool didn't report status)" >> {{ detail_log }}
+             continue
+          fi
+          echo "$an_status" >> {{ detail_log }}
+          if [ "$an_status" == "on" ]; then
+            warn=1
+          fi
+        done
+
+        [ $warn -eq 1 ] && echo "AN_WARN" || echo "AN_PASS"
+      register: an_check
+      tags: [phase2, nic]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (Auto-Negotiation)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Auto-Negotiation (Disabled): ' ~ ('WARN' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
       tags: [phase2, nic]
 
     - name: "[Phase 2] Analyze RDMA Device Status"
@@ -180,8 +482,80 @@
 
     - name: "[Phase 3] Update Summary (Signal Integrity)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Signal Integrity (Symbol Errors): ' + ('FAIL' if signal_integrity.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Signal Integrity (Symbol Errors): ' ~ ('FAIL' if signal_integrity.stdout != '' else 'PASS')] }}"
       tags: [phase3, signal]
+
+    - name: "[Phase 3] Analyze PCIe Kernel Errors (dmesg)"
+      shell: |
+        echo -e "\n--- [Phase 3] PCIe Uncorrectable Errors (dmesg) ---" >> {{ detail_log }}
+        # Check dmesg for "uncorrectable"
+        errs=$(dmesg | grep -i "uncorrectable" | tail -n 50)
+
+        if [ -n "$errs" ]; then
+           echo "Found Uncorrectable Errors:" >> {{ detail_log }}
+           echo "$errs" >> {{ detail_log }}
+           echo "DMESG_FAIL"
+        else
+           echo "No uncorrectable errors found in dmesg." >> {{ detail_log }}
+           echo "DMESG_PASS"
+        fi
+      register: dmesg_check
+      tags: [phase3, pcie]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Analyze ECN Activity"
+      shell: |
+        echo -e "\n--- [Phase 3] ECN Activity on Active QPs ---" >> {{ detail_log }}
+        # Check active QPs for ECN marks
+        ecn_marks=$(nicctl show rdma queue-pair --state active 2>/dev/null | grep -i "ecn" | grep -v "0x0")
+
+        if [ -n "$ecn_marks" ]; then
+           echo "Active QPs with ECN marks:" >> {{ detail_log }}
+           echo "$ecn_marks" >> {{ detail_log }}
+           echo "ECN_WARN"
+        else
+           echo "No excessive ECN activity detected." >> {{ detail_log }}
+           echo "ECN_PASS"
+        fi
+      register: ecn_check
+      tags: [phase3, performance]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Update Summary (dmesg/ECN)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary +
+          ['Phase 3: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] +
+          ['Phase 3: ECN Activity (Active QPs): ' ~ ('WARN' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
+      tags: [phase3, pcie, performance]
+
+    # ==========================================
+    # Phase 4: Resource Health & Cleanup
+    # ==========================================
+    - name: "[Phase 4] Analyze Active RDMA Resources"
+      shell: |
+        echo -e "\n--- [Phase 4] Resource Health (Active QPs / Orphans) ---" >> {{ detail_log }}
+        echo "Active Queue Pairs:" >> {{ detail_log }}
+        rdma res show qp >> {{ detail_log }} 2>&1
+
+        echo "Checking for orphaned benchmarks..." >> {{ detail_log }}
+        ps aux | grep -E 'ib_write|rccl_perf|all_reduce' | grep -v grep >> {{ detail_log }} || true
+
+        # Warn if many QPs or orphaned procs
+        warn=0
+        [ $(rdma res show qp 2>/dev/null | grep -c 'qpn') -gt 100 ] && warn=1
+        ps aux | grep -E 'ib_write|rccl_perf|all_reduce' | grep -v grep && warn=1
+        exit $warn
+      register: resource_check
+      tags: [phase4, health]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 4] Update Summary (Resource Health)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Resource Health (QP/Orphans): ' + ('FAIL' if resource_check.rc != 0 else 'PASS')] }}"
+      tags: [phase4, health]
 
   post_tasks:
     - name: Fetch detailed log to control node

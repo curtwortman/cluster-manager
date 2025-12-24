@@ -48,48 +48,95 @@ python3 scripts/fabric_check.py --results ./results
 python3 scripts/fabric_check.py --results ./results --fast
 ```
 
-## Phase 1: Physical & Signal Integrity
+## Phase 0: Software Stack & Environment
+**Goal**: Ensure the OS, kernel, and software stack are correctly configured for RDMA.
+*   **RCCL/UCX/MPI**: Verifies presence of key libraries (`librccl.so`, `ucx_info`, `mpirun`).
+*   **System Ulimits**: Checks `memlock` (unlimited) and `nofile` (>1M).
+*   **Kernel Modules**: Confirms `ionic` driver is loaded and `tawk-ipc` DKMS module is installed.
 
-**Goal**: Ensure the Pollara NICs are physically connected and the PCIe link is stable.
-
-### 1. PCIe Validation
-The `net_debug.yaml` (tag `check`) validates that the NIC is in a Gen4 x16 slot.
 ```bash
+# Check ulimits (should be > 1048576)
+ulimit -n
+
+# Check kernel modules
+lsmod | grep ionic
+dkms status | grep tawk
+```
+
+## Phase 1: Host System & PCIe Health
+**Goal**: Verify the physical connection and host system tuning.
+*   **PCIe Validation**: Checks Gen4 x16 width and speed (`16GT/s`).
+*   **Power Management**: Ensures CPU Governor is `performance` and PCIe ASPM is `Disabled`.
+*   **Memory Tuning**:
+    *   **NUMA Balancing**: Must be `0` (Disabled).
+    *   **Transparent Hugepages (THP)**: Should be `[never]` (Warning if enabled).
+*   **PCIe Advanced**:
+    *   **Relaxed Ordering**: Must be `Enabled`.
+    *   **ACS**: Access Control Services must be `Disabled` for P2P performance.
+*   **CPU SMT**: Alerts if Simultaneous Multithreading is enabled (HPC recommendation: Disabled).
+
+```bash
+# Validate PCIe Gen4 x16 Speed
 lspci -d 1dd8: -vvv | grep -E "LnkSta|LnkCap"
+
+# Check ASPM (Should be Disabled)
+lspci -vvv | grep ASPM
+
+# Check Hugepages (Should be [never])
+cat /sys/kernel/mm/transparent_hugepage/enabled
 ```
-* **Expected**: `Speed 16GT/s (Gen4), Width x16`.
 
-### 2. Link State & Symbols
-Check for physical link stability and signal errors using `nicctl`.
+## Phase 2: RDMA & NIC Configuration
+**Goal**: Verify network interface parameters and firmware.
+*   **Link Status**: All RDMA ports must be `Active` / `LinkUp`.
+*   **Link Speed**: Validates operation at **400G**.
+*   **MTU**: Ensures Jumbo Frames are enabled (MTU > 4000).
+*   **Auto-Negotiation**: Should be `Disabled` to prevent link retraining.
+*   **Firmware Consistency**: Checks for version mismatches across NICs.
+
 ```bash
-# Check port status
-nicctl show port --brief
-
-# Check for symbol errors (BER)
-nicctl show port statistics | grep -E "SYMBOL_ERR|UNCOR_FEC"
-```
-* **Acceptance**: `SYMBOL_ERR` should ideally be `0x0`. If climbing, check cable seating or transceiver temperature.
-
----
-
-## Phase 2: Host Configuration (RDMA & OS)
-
-**Goal**: Verify that the Linux RDMA stack and Pollara driver are correctly configured.
-
-### 1. RDMA Tooling (`ibstat`)
-Verify that the `ionic_` devices are ACTIVE.
-```bash
+# Check RDMA Device State (Active/LinkUp)
 ibstat
-```
-* **Look for**: `State: Active`, `Physical state: LinkUp`, `Rate: 400`.
 
-### 2. MTU & Hardware Settings
-Pollara requires MTU 9000 and Relaxed Ordering for peak performance.
-```bash
-# Verify MTU
-ip link show <interface> | grep mtu
-# Verify Relaxed Ordering
+# Verify MTU (Should be 9000)
+ip link show | grep mtu
+
+# Verify Relaxed Ordering (Should be Enabled)
 nicctl show port | grep pcie_relaxed_ordering
+
+# Check Auto-Negotiation (Should be off)
+ethtool <interface> | grep "Auto-negotiation"
+```
+
+## Phase 3: Performance & Signal Integrity
+**Goal**: Detect physical layer or signal quality issues.
+*   **Port Statistics**: Checks for `PAUSE`, `DROP`, or `ERR` counters in `nicctl`.
+*   **Signal Integrity**: Monitors `SYMBOL_ERR` and `UNCOR_FEC` (Uncorrectable FEC errors).
+*   **PCIe Errors**: Scans `dmesg` for "Uncorrectable" PCIe bus errors.
+*   **Congestion (ECN)**: Checks for Explicit Congestion Notification marking on active Queue Pairs.
+
+```bash
+# Check Port Counters for Errors/Drops
+nicctl show port statistics | grep -E "PAUSE|ERR|DROP"
+
+# Check Signal Integrity (BER)
+nicctl show port statistics | grep -E "SYMBOL_ERR|UNCOR_FEC"
+
+# Check PCIe Errors
+dmesg | grep "Uncorrectable"
+```
+
+## Phase 4: Resource Health & Cleanup
+**Goal**: Ensure the system is clean for new jobs.
+*   **Active Resources**: Checks for stuck Queue Pairs (> 100).
+*   **Orphan Processes**: Detects lingering benchmark processes (`ib_write_bw`, `rccl_perf`) that lock resources.
+
+```bash
+# Check for stuck Queue Pairs
+rdma res show qp
+
+# Check for orphaned processes
+ps aux | grep -E 'ib_write_bw|rccl_perf'
 ```
 
 ---
