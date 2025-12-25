@@ -260,6 +260,33 @@
         flat: yes
       tags: detailed
 
+    # ---------------------
+    # Specialized Dumps (JSON/Text)
+    # ---------------------
+    - name: Dump Detailed NIC Configuration (JSON/Text)
+      shell: |
+        nicctl show qos --json > {{ remote_results_dir }}/qos_info.json
+        nicctl show port > {{ remote_results_dir }}/port_summary.txt
+        nicctl show port statistics --json > {{ remote_results_dir }}/port_stats.json
+        nicctl show port --json > {{ remote_results_dir }}/port_info.json
+        nicctl show version --json > {{ remote_results_dir }}/firmware_info.json
+      tags: detailed
+      ignore_errors: true
+
+    - name: Fetch Detailed NIC Configuration Dumps
+      fetch:
+        src: "{{ remote_results_dir }}/{{ item }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/{{ item | regex_replace('(\\.[^.]+)$', '.' + datetime + '\\1') }}"
+        flat: yes
+      loop:
+        - qos_info.json
+        - port_summary.txt
+        - port_stats.json
+        - port_info.json
+        - firmware_info.json
+      tags: detailed
+      ignore_errors: true
+
     # ==========================================
     # JSON Capture
     # ==========================================

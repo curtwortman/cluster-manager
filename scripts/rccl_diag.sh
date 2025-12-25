@@ -25,6 +25,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Check for root
+if [ "$EUID" -ne 0 ]; then
+  echo "Error: This script requires root privileges to collect PCIe and System Diagnostics."
+  echo "Please run with sudo: sudo ./rccl_diag.sh"
+  exit 1
+fi
+
 PROJECT="rccl_diag"
 DATETIME=$(date +"%Y%m%d_%H%M%S")
 HOST=$(hostname)
@@ -133,7 +140,7 @@ collect_all() {
   # PCIe Configuration (requires root)
   if [ "$EUID" -eq 0 ]; then
     run_collect "PCIe Uncorrectable Errors" "err_count=\$(dmesg | grep -i uncorrectable | wc -l); [ \$err_count -gt 0 ] && echo \"WARN: \$err_count uncorrectable errors in dmesg\" || echo 'No uncorrectable PCIe transactions'"
-    run_collect "ACS Disabled" "acs_check=\$(lspci -vvv | grep 'SrcValid+'); [ -n \"\$acs_check\" ] && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
+    run_collect "ACS Disabled" "acs_check=\$(lspci -vvv | grep -i acsctl | grep 'SrcValid+'); [ -n \"\$acs_check\" ] && echo 'WARN: ACS has not been disabled (recommended)' || echo 'ACS has been disabled'"
     run_collect "PCIe ASPM" "aspm_check=\$(lspci -vvv | grep 'ASPM Disabled'); [ -n \"\$aspm_check\" ] && echo 'ASPM Disabled' || echo 'WARN: ASPM Enabled (recommended: disable ASPM for low latency)'"
     run_collect "GPU Link Speed" "gpu_speed=\$(lspci -vvv -d \$GPU_BDF | grep LnkSta: | grep -v '32GT'); [ -n \"\$gpu_speed\" ] && echo 'WARN: One or more GPUs not at recommended 32GT/s link speed' || echo 'All GPUs running at 32GT/s'"
     run_collect "GPU Link Width" "gpu_width=\$(lspci -vvv -d \$GPU_BDF | grep LnkSta: | grep -v 'x16'); [ -n \"\$gpu_width\" ] && echo 'WARN: One or more GPUs not at recommended x16 link width' || echo 'All GPUs at x16 link width'"

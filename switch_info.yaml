@@ -154,7 +154,9 @@
         # --- Discovery & Topology ---
         if command -v show >/dev/null; then
             log_run "LLDP Neighbors" "show lldp neighbors"
+            log_run "LLDP Table" "show lldp table"
             log_run "Interface Status" "show interface status"
+            log_run "IP Interfaces" "show ip interfaces"
             log_run "Transceiver Presence" "show interfaces transceiver presence"
             log_run "Port Proto Mismatch" "show interface status | grep 'up' | grep 'down'" # Phys UP / Proto DOWN
         elif command -v lldpctl >/dev/null; then
@@ -240,12 +242,15 @@
         flat: yes
       tags: detailed
 
+    - name: Copy Port Info Generation Script
+      copy:
+        src: "./scripts/switch_port_info.py"
+        dest: "{{ remote_results_dir }}/switch_port_info.py"
+        mode: "0755"
+      tags: detailed
+
     - name: Generate Port Info JSON for Global Check
-      shell: |
-        # Create a minimal JSON structure for fabric_check.py using system MACs as GUIDs
-        jq -n --arg host "$(hostname)" \
-              --arg guid "$(cat /sys/class/net/eth0/address 2>/dev/null || ip link show eth0 | awk '/ether/ {print $2}')" \
-              '{ports: [{host: $host, guid: $guid, port: "eth0"}]}' > {{ remote_results_dir }}/port_info.json
+      shell: "python3 {{ remote_results_dir }}/switch_port_info.py > {{ remote_results_dir }}/port_info.json"
       tags: detailed
 
     - name: Fetch Port Info JSON

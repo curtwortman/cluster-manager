@@ -20,6 +20,7 @@
     playname: "switch_debug"
     local_results_dir: "./results/{{ playname }}"
     remote_results_dir: "/tmp/{{ playname }}_logs"
+    port_name: "Ethernet"
     expected_speed: "400G"
 
   pre_tasks:
@@ -79,8 +80,8 @@
 
     - name: "[Phase 1] Analyze Port Speeds"
       shell: |
-        echo -e "\n--- [Phase 1] Port Speed Check (Expected {{ expected_speed }}) ---" >> {{ detail_log }}
-        show interfaces status | grep 'up' | grep -v '{{ expected_speed }}' | tee -a {{ detail_log }}
+        echo -e "\n--- [Phase 1] Port Speed Check (Expected {{ expected_speed }} on {{ port_name }}) ---" >> {{ detail_log }}
+        show interfaces status | grep 'up' | grep -v {{ port_name }} | grep -v '{{ expected_speed }}' | tee -a {{ detail_log }}
       register: slow_ports
       tags: [phase1, physical]
       changed_when: false

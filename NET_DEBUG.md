@@ -48,7 +48,7 @@ python3 scripts/fabric_check.py --results ./results
 python3 scripts/fabric_check.py --results ./results --fast
 ```
 
-## Phase 0: Software Stack & Environment
+## Phase 1: Software Stack & Environment
 **Goal**: Ensure the OS, kernel, and software stack are correctly configured for RDMA.
 *   **RCCL/UCX/MPI**: Verifies presence of key libraries (`librccl.so`, `ucx_info`, `mpirun`).
 *   **System Ulimits**: Checks `memlock` (unlimited) and `nofile` (>1M).
@@ -63,7 +63,7 @@ lsmod | grep ionic
 dkms status | grep tawk
 ```
 
-## Phase 1: Host System & PCIe Health
+## Phase 2: Host System & PCIe Health
 **Goal**: Verify the physical connection and host system tuning.
 *   **PCIe Validation**: Checks Gen4 x16 width and speed (`16GT/s`).
 *   **Power Management**: Ensures CPU Governor is `performance` and PCIe ASPM is `Disabled`.
@@ -72,6 +72,8 @@ dkms status | grep tawk
     *   **Transparent Hugepages (THP)**: Should be `[never]` (Warning if enabled).
 *   **PCIe Advanced**:
     *   **Relaxed Ordering**: Must be `Enabled`.
+    *   **Max Payload (MPS)**: Warns if low (e.g. 128 bytes).
+    *   **Max Read Request (MRRS)**: Warns if low (< 512 bytes).
     *   **ACS**: Access Control Services must be `Disabled` for P2P performance.
 *   **CPU SMT**: Alerts if Simultaneous Multithreading is enabled (HPC recommendation: Disabled).
 
@@ -84,13 +86,17 @@ lspci -vvv | grep ASPM
 
 # Check Hugepages (Should be [never])
 cat /sys/kernel/mm/transparent_hugepage/enabled
+
+# Check PCIe Advanced (RO, MPS, MRRS)
+lspci -vvv -d 1dd8: | grep -E "RlxdOrd|MaxPayload|MaxReadReq"
 ```
 
-## Phase 2: RDMA & NIC Configuration
+## Phase 3: RDMA & NIC Configuration
 **Goal**: Verify network interface parameters and firmware.
 *   **Link Status**: All RDMA ports must be `Active` / `LinkUp`.
 *   **Link Speed**: Validates operation at **400G**.
-*   **MTU**: Ensures Jumbo Frames are enabled (MTU > 4000).
+*   **Ethernet MTU**: Ensures Interface MTU is >= 9000.
+*   **RDMA Active MTU**: Ensures Active RDMA MTU is >= 4096.
 *   **Auto-Negotiation**: Should be `Disabled` to prevent link retraining.
 *   **Firmware Consistency**: Checks for version mismatches across NICs.
 
@@ -98,8 +104,11 @@ cat /sys/kernel/mm/transparent_hugepage/enabled
 # Check RDMA Device State (Active/LinkUp)
 ibstat
 
-# Verify MTU (Should be 9000)
-ip link show | grep mtu
+# Verify Ethernet MTU (Should be >= 9000)
+cat /sys/class/net/<interface>/mtu
+
+# Verify RDMA MTU (Should be >= 4096)
+ibv_devinfo | grep mtu
 
 # Verify Relaxed Ordering (Should be Enabled)
 nicctl show port | grep pcie_relaxed_ordering
@@ -108,7 +117,7 @@ nicctl show port | grep pcie_relaxed_ordering
 ethtool <interface> | grep "Auto-negotiation"
 ```
 
-## Phase 3: Performance & Signal Integrity
+## Phase 4: Performance & Signal Integrity
 **Goal**: Detect physical layer or signal quality issues.
 *   **Port Statistics**: Checks for `PAUSE`, `DROP`, or `ERR` counters in `nicctl`.
 *   **Signal Integrity**: Monitors `SYMBOL_ERR` and `UNCOR_FEC` (Uncorrectable FEC errors).
@@ -126,9 +135,9 @@ nicctl show port statistics | grep -E "SYMBOL_ERR|UNCOR_FEC"
 dmesg | grep "Uncorrectable"
 ```
 
-## Phase 4: Resource Health & Cleanup
+## Phase 5: Resource Health & Cleanup
 **Goal**: Ensure the system is clean for new jobs.
-*   **Active Resources**: Checks for stuck Queue Pairs (> 100).
+*   **Active Resources**: Checks for stuck Queue Pairs (> 100), distinguishing Active from Reset stats.
 *   **Orphan Processes**: Detects lingering benchmark processes (`ib_write_bw`, `rccl_perf`) that lock resources.
 
 ```bash
@@ -141,7 +150,7 @@ ps aux | grep -E 'ib_write_bw|rccl_perf'
 
 ---
 
-## Phase 3: Performance & Automated Testing
+## Automated Performance Testing
 
 ### 1. "Rail-Optimized" Benchmarking Script
 To automate the verification of all GPU links, use this script. It tests all NIC #1s, then all NIC #2s, etc., to identify underperforming switches.
