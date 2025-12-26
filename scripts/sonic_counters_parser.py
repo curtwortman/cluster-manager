@@ -20,9 +20,13 @@ def parse_counters(input_file, output_file):
     # Skip empty lines at start
     start_idx = 0
     for i, line in enumerate(lines):
-        if line.strip() and not line.startswith("Command") and not line.startswith("show"):
-             # Heuristic: headers usually contain "Port" or "Interface" or "Rx"
-             if "Port" in line or "Interface" in line or "Rx" in line:
+        line_strip = line.strip()
+        if not line_strip: continue
+        if line_strip.startswith("Command") or line_strip.startswith("show"): continue
+        if line_strip.startswith("Last cached"): continue
+
+        # Heuristic: headers usually contain "Port" or "Interface" or "Rx"
+        if "Port" in line or "Interface" in line or "Rx" in line or "IFACE" in line:
                  start_idx = i
                  break
 
@@ -47,23 +51,54 @@ def parse_counters(input_file, output_file):
         if not line or line.startswith("-"): # Skip separator lines
             continue
 
-        # SONiC output can be tricky with spaces in values, but usually counters are numbers.
-        # Let's try simple split first.
-        parts = line.split()
+        # Strip ANSI escape codes (colors, etc.) which might interfere with parsing
+        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+        line = ansi_escape.sub('', line)
+
+        # Clean specific units that might cause split issues
+        # Remove B/s, KB/s, MB/s, GB/s and % characters
+        # Matches space + unit to avoid merging numbers if spacing was tight
+        line_clean = re.sub(r'\s+[KMGT]?B/s', '', line, flags=re.IGNORECASE)
+        line_clean = re.sub(r'%', '', line_clean)
+        # Also clean commas in numbers just in case (e.g. 1,000)
+        line_clean = re.sub(r',', '', line_clean)
+
+        # SONiC output can be tricky with spaces in values.
+        parts = line_clean.split()
 
         # If parts count matches headers, great.
-        # If not, we might need a more sophisticated parser, but for now typical SONiC output is well-aligned.
-        # We will map whatever we find.
-
         row_dict = {}
         for i, header in enumerate(headers):
-            if i < len(parts):
-                row_dict[header] = parts[i]
-            else:
-                row_dict[header] = "N/A"
+            key = header
+            # Normalize keys for consistency
+            # Map common variations to standard keys
+            key_upper = key.upper().replace('/', '_').replace('-', '_').replace('.', '')
+            if 'RX' in key_upper and ('ERR' in key_upper or 'ERROR' in key_upper):
+                key = 'RX_ERR'
+            elif 'TX' in key_upper and ('ERR' in key_upper or 'ERROR' in key_upper):
+                key = 'TX_ERR'
+            elif 'RX' in key_upper and ('DRP' in key_upper or 'DROP' in key_upper):
+                key = 'RX_DRP'
+            elif 'TX' in key_upper and ('DRP' in key_upper or 'DROP' in key_upper):
+                key = 'TX_DRP'
+            elif 'RX' in key_upper and ('OVR' in key_upper or 'OVER' in key_upper):
+                key = 'RX_OVR'
+            elif 'TX' in key_upper and ('OVR' in key_upper or 'OVER' in key_upper):
+                key = 'TX_OVR'
 
-        # Handling the case where parts > headers (unexpected columns or spacing issues)
-        # For counters, usually we just want the numbers.
+            if i < len(parts):
+                row_dict[key] = parts[i]
+            else:
+                row_dict[key] = "0"
+
+        # Ensure we have our required keys, default to 0 if missing
+        for req_key in ['RX_ERR','TX_ERR','RX_DRP','TX_DRP','RX_OVR','TX_OVR']:
+            if req_key not in row_dict:
+                 row_dict[req_key] = "0"
+            else:
+                 # Sanitize value to only numbers/dot
+                 row_dict[req_key] = re.sub(r'[^\d\.]', '', row_dict[req_key])
+                 if not row_dict[req_key]: row_dict[req_key] = "0"
 
         data.append(row_dict)
 

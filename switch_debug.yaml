@@ -10,6 +10,13 @@
 # Usage:
 #   ansible-playbook switch_debug.yaml
 #
+# Tags:
+#   always            : Runs mandatory setup and teardown tasks (logging, facts)
+#   clear             : Clears interface counters (Optional, use --tags clear)
+#   phase1, physical  : Checks physical link status, speed, and zombie links
+#   phase2, routing   : Checks BGP sessions and ECMP routing
+#   phase3, congestion: Checks interface counters and PFC for congestion
+#   phase4, si        : Detailed signal analysis (FEC, transceivers, error counters)
 
 - name: Switch Network Root Cause & Debug
   hosts: switch_servers
@@ -59,6 +66,12 @@
       shell: "echo '======= SW DEBUG LOG START ({{ datetime }}) =======' > {{ detail_log }}"
       tags: [always]
 
+    - name: Clear Interface Counters (Optional)
+      shell: "show interface counters --clear 2>/dev/null || sonic-clear counters 2>/dev/null || clear counters 2>/dev/null"
+      tags: [never, clear]
+      when: ansible_run_tags is defined and 'clear' in ansible_run_tags
+      ignore_errors: yes
+
   tasks:
     # ==========================================
     # Phase 1: Physical & Data Link Health
@@ -66,8 +79,10 @@
     - name: "[Phase 1] Analyze Interface Status"
       shell: |
         echo -e "\n--- [Phase 1] show interfaces status ---" >> {{ detail_log }}
-        show interfaces status >> {{ detail_log }}
-        show interfaces status | awk '$7 == "down" && $8 == "up" {print $0}'
+        CMD="show interfaces status"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD" | awk '$7 == "down" && $8 == "up" {print $0}'
       register: zombie_links
       tags: [phase1, physical]
       changed_when: false
@@ -81,7 +96,9 @@
     - name: "[Phase 1] Analyze Port Speeds"
       shell: |
         echo -e "\n--- [Phase 1] Port Speed Check (Expected {{ expected_speed }} on {{ port_name }}) ---" >> {{ detail_log }}
-        show interfaces status | grep 'up' | grep -v {{ port_name }} | grep -v '{{ expected_speed }}' | tee -a {{ detail_log }}
+        CMD="show interfaces status | grep 'up' | grep -v {{ port_name }} | grep -v '{{ expected_speed }}'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" | tee -a {{ detail_log }}
       register: slow_ports
       tags: [phase1, physical]
       changed_when: false
@@ -98,8 +115,10 @@
     - name: "[Phase 2] Analyze BGP Sessions"
       shell: |
         echo -e "\n--- [Phase 2] vtysh show ip bgp summary ---" >> {{ detail_log }}
-        vtysh -c 'show ip bgp summary' >> {{ detail_log }}
-        vtysh -c 'show ip bgp summary' | grep -E 'Active|Connect|Idle' | grep -v '0      0'
+        CMD="vtysh -c 'show ip bgp summary'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD" | grep -E 'Active|Connect|Idle' | grep -v '0      0'
       register: bad_bgp
       tags: [phase2, routing]
       changed_when: false
@@ -113,7 +132,9 @@
     - name: "[Phase 2] Analyze Route Table"
       shell: |
         echo -e "\n--- [Phase 2] ip route show ---" >> {{ detail_log }}
-        ip route show >> {{ detail_log }}
+        CMD="ip route show"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
       register: ip_routes
       tags: [phase2, routing]
       changed_when: false
@@ -130,8 +151,10 @@
     - name: "[Phase 3] Analyze Interface Counters"
       shell: |
         echo -e "\n--- [Phase 3] show interfaces counters ---" >> {{ detail_log }}
-        show interfaces counters >> {{ detail_log }}
-        show interfaces counters | grep -E '\s[1-9][0-9]*\s'
+        CMD="show interfaces counters"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD" | grep -E '\s[1-9][0-9]*\s'
       register: int_errors
       tags: [phase3, congestion]
       changed_when: false
@@ -142,20 +165,169 @@
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL' if int_errors.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
-    - name: "[Phase 3] Analyze PFC Counters"
-      shell: |
-        echo -e "\n--- [Phase 3] show pfc counters ---" >> {{ detail_log }}
-        show pfc counters >> {{ detail_log }}
-        show pfc counters | grep -E '\s[1-9][0-9]*\s'
-      register: pfc_stats
+    - name: "[Phase 3] Copy PFC Parser Script"
+      copy:
+        src: scripts/sonic_pfc_parser.py
+        dest: "{{ remote_results_dir }}/sonic_pfc_parser.py"
+        mode: "0755"
       tags: [phase3, congestion]
+
+    - name: "[Phase 3] Collect PFC Counters (JSON)"
+      shell: |
+        echo -e "\n--- [Phase 3] Collect PFC Counters ---" >> {{ detail_log }}
+        CMD="show pfc counters"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" > {{ remote_results_dir }}/raw_pfc.txt
+        cat {{ remote_results_dir }}/raw_pfc.txt >> {{ detail_log }}
+        python3 {{ remote_results_dir }}/sonic_pfc_parser.py {{ remote_results_dir }}/raw_pfc.txt {{ remote_results_dir }}/pfc_counters.json
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Read Parsed PFC JSON"
+      slurp:
+        src: "{{ remote_results_dir }}/pfc_counters.json"
+      register: pfc_json_slurp
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Calculate PFC Totals"
+      set_fact:
+        pfc_data: "{{ pfc_json_slurp['content'] | b64decode | from_json }}"
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Sum PFC Counters"
+      set_fact:
+        pfc_rx: "{{ (pfc_data | map(attribute='PFC_RX') | map('int') | sum) | string }}"
+        pfc_tx: "{{ (pfc_data | map(attribute='PFC_TX') | map('int') | sum) | string }}"
+      when: pfc_data is defined and pfc_data | length > 0
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Set Default PFC Counters"
+      set_fact:
+        pfc_rx: "0"
+        pfc_tx: "0"
+      when: pfc_data is not defined or pfc_data | length == 0
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Update Summary (PFC Activity)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: PFC Activity (RX: ' + pfc_rx + ', TX: ' + pfc_tx + '): ' + ('FAIL' if (pfc_rx|int > 0 or pfc_tx|int > 0) else 'PASS')] }}"
+      tags: [phase3, congestion]
+
+    # ==========================================
+    # Phase 4: Signal Integrity & Error Analysis
+    # ==========================================
+    - name: "[Phase 4] Copy Counters Parser Script"
+      copy:
+        src: scripts/sonic_counters_parser.py
+        dest: "{{ remote_results_dir }}/sonic_counters_parser.py"
+        mode: "0755"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Collect Interface Counters (JSON)"
+      shell: |
+        echo -e "\n--- [Phase 4] Signal Integrity Analysis ---" >> {{ detail_log }}
+        # Save raw output
+        CMD="show interfaces counters"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" > {{ remote_results_dir }}/raw_counters.txt
+        # Append to detail log
+        cat {{ remote_results_dir }}/raw_counters.txt >> {{ detail_log }}
+        # Parse to JSON
+        python3 {{ remote_results_dir }}/sonic_counters_parser.py {{ remote_results_dir }}/raw_counters.txt {{ remote_results_dir }}/counters.json
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Check FEC Mode and Status"
+      shell: |
+        echo -e "\n--- [Phase 4] FEC Configuration ---" >> {{ detail_log }}
+        CMD="show interfaces status"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" | awk 'NR<2 || $0 ~ /Ethernet/ {print $0}' >> {{ detail_log }}
+
+        # Check for interfaces without FEC or with FEC issues
+        eval "$CMD" 2>/dev/null | grep -i 'Ethernet' | grep -v 'rs' | wc -l
+      register: no_fec_count
+      tags: [phase4, si]
       changed_when: false
       ignore_errors: yes
 
-    - name: "[Phase 3] Update Summary (PFC)"
+    - name: "[Phase 4] Check Transceiver Health"
+      shell: |
+        echo -e "\n--- [Phase 4] Transceiver DOM (Optical Health) ---" >> {{ detail_log }}
+        CMD="show interfaces transceiver dom"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" 2>/dev/null >> {{ detail_log }} || echo "DOM not available" >> {{ detail_log }}
+      register: dom_check
+      tags: [phase4, si]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 4] Read Parsed Counters JSON"
+      slurp:
+        src: "{{ remote_results_dir }}/counters.json"
+      register: counters_json_slurp
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Calculate Error Totals"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: PFC Activity detected: ' + ('FAIL' if pfc_stats.stdout != '' else 'PASS')] }}"
-      tags: [phase3, congestion]
+        counters_data: "{{ counters_json_slurp['content'] | b64decode | from_json }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Sum Error Counters"
+      set_fact:
+        rx_err: "{{ (counters_data | map(attribute='RX_ERR') | map('float') | sum | int) | string }}"
+        tx_err: "{{ (counters_data | map(attribute='TX_ERR') | map('float') | sum | int) | string }}"
+        rx_drp: "{{ (counters_data | map(attribute='RX_DRP') | map('float') | sum | int) | string }}"
+        tx_drp: "{{ (counters_data | map(attribute='TX_DRP') | map('float') | sum | int) | string }}"
+        rx_ovr: "{{ (counters_data | map(attribute='RX_OVR') | map('float') | sum | int) | string }}"
+        tx_ovr: "{{ (counters_data | map(attribute='TX_OVR') | map('float') | sum | int) | string }}"
+      when: counters_data is defined and counters_data | length > 0
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Set Default Error Counters (If Empty)"
+      set_fact:
+        rx_err: "0"
+        tx_err: "0"
+        rx_drp: "0"
+        tx_drp: "0"
+        rx_ovr: "0"
+        tx_ovr: "0"
+      when: counters_data is not defined or counters_data | length == 0
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (RX ERR Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX ERR Count (' + rx_err + '): ' + ('FAIL' if rx_err|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (TX ERR Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX ERR Count (' + tx_err + '): ' + ('FAIL' if tx_err|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (RX DRP Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX DRP Count (' + rx_drp + '): ' + ('FAIL' if rx_drp|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (TX DRP Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX DRP Count (' + tx_drp + '): ' + ('FAIL' if tx_drp|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (RX OVR Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX OVR Count (' + rx_ovr + '): ' + ('FAIL' if rx_ovr|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (TX OVR Result)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX OVR Count (' + tx_ovr + '): ' + ('FAIL' if tx_ovr|int > 0 else 'PASS')] }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (FEC Mode)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: FEC Enabled on Ports: ' + ('WARN' if no_fec_count.stdout|int > 0 else 'PASS')] }}"
+      when: no_fec_count.stdout is defined
+      tags: [phase4, si]
 
   post_tasks:
     - name: Fetch detailed log to control node

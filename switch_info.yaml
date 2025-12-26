@@ -26,6 +26,11 @@
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       tags: [always]
 
+    - name: Initialize summary list
+      set_fact:
+        switch_info_summary: []
+      tags: [always]
+
     - name: Ensure results directory exists on local host controller
       delegate_to: localhost
       file:
@@ -47,7 +52,9 @@
     local_results_dir: "./results/{{ playname }}"
     combined_log: "{{ remote_results_dir }}/switch_diag.{{ datetime }}.txt"
     counters_log: "{{ remote_results_dir }}/interface_counters.{{ datetime }}.txt"
+    pfc_log: "{{ remote_results_dir }}/pfc_counters.{{ datetime }}.txt"
     counters_json: "{{ local_results_dir }}/{{ ansible_hostname }}/interface_counters.{{ datetime }}.json"
+    pfc_json: "{{ local_results_dir }}/{{ ansible_hostname }}/pfc_counters.{{ datetime }}.json"
     status_log: "{{ remote_results_dir }}/interface_status.{{ datetime }}.txt"
 
   tasks:
@@ -88,6 +95,11 @@
         } 2>&1 | tee {{ remote_results_dir }}/basic_summary_temp.txt
       register: basic_info
       changed_when: false
+      tags: [always]
+
+    - name: Add Basic Info to Summary
+      set_fact:
+        switch_info_summary: "{{ switch_info_summary + basic_info.stdout_lines }}"
       tags: [always]
 
     # ---------------------
@@ -170,20 +182,36 @@
         log_run "Interface Stats (Linux)" "ip -s link"
         log_run "Ethtool Stats (Summary)" "for i in \$(ip -br l | awk '{print \$1}'); do ethtool -S \$i 2>/dev/null | head -5; done"
 
-        if command -v show >/dev/null; then
-            log_run "SONiC Int Errors" "show interface counters errors"
-            log_run "SONiC Queue Counters" "show queue counters"
-            log_run "PFC Counters" "show priority-flow-control counters"
-            log_run "PFC Watch" "show priority-flow-control watch"
+        if command -v show > /dev/null; then
+            # Interface counters - Try multiple command variations
+            log_run "SONiC Interface Counters" "show interfaces counters 2>/dev/null || show interface counters 2>/dev/null || echo 'Interface counters command not available'"
+            log_run "SONiC Queue Counters" "show queue counters 2>/dev/null || echo 'Queue counters not available'"
+
+            # PFC Counters - Try multiple alternatives (vendor-specific)
+            log_run "PFC Counters" "show pfc counters 2>/dev/null || show pfc 2>/dev/null || show priority-flow-control counters 2>/dev/null || echo 'PFC commands not available'"
+
+            # PFC Watchdog status (if available)
+            log_run "PFC Watchdog Config" "show pfcwd config 2>/dev/null || echo 'PFC Watchdog not configured'"
+            log_run "PFC Watchdog Stats" "show pfcwd stats 2>/dev/null || echo 'PFC Watchdog stats not available'"
+
+            # Interface Status - includes FEC mode column (standard across vendors)
+            log_run "Interface Status (with FEC)" "show interfaces status"
+
+            # Transceiver/Optics info - includes FEC-related data
+            log_run "Transceiver Info" "show interfaces transceiver info 2>/dev/null || show interfaces transceiver eeprom 2>/dev/null || echo 'Transceiver info not available'"
+            log_run "Transceiver DOM" "show interfaces transceiver dom 2>/dev/null || echo 'DOM not available'"
+
+            # Port channel information
+            log_run "Port Channel Summary" "show interfaces portchannel 2>/dev/null || echo 'No port channels configured'"
         fi
 
         # --- Detailed Generic Output ---
         echo -e "\n===== FULL INTERFACE STATS (Linux) =====\n" >> "$tmp_detail"
-        echo "Command: ip -s link" >> "$tmp_detail"
+        echo "CMD: ip -s link" >> "$tmp_detail"
         ip -s link >> "$tmp_detail"
 
         echo -e "\n===== ETHTOOL STATS =====\n" >> "$tmp_detail"
-        echo "Command: ethtool -S <interface>" >> "$tmp_detail"
+        echo "CMD: ethtool -S <interface>" >> "$tmp_detail"
         for i in $(ip -br l | grep UP | awk '{print $1}'); do
             echo "--- $i ---" >> "$tmp_detail"
             ethtool -S $i 2>/dev/null >> "$tmp_detail"
@@ -215,7 +243,16 @@
         else
             echo "Error: show command not found" > {{ counters_log }}
         fi
-      tags: detailed
+      tags: [detailed, basic]
+
+    - name: Collect PFC Counters (Text)
+      shell: |
+         if command -v show >/dev/null; then
+             show pfc counters > {{ pfc_log }}
+         else
+             echo "Error: show command not found" > {{ pfc_log }}
+         fi
+      tags: [detailed, basic]
 
     - name: Collect Interface Status (Text)
       shell: "ip -br address show > {{ status_log }}"
@@ -240,7 +277,14 @@
         src: "{{ counters_log }}"
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
         flat: yes
-      tags: detailed
+      tags: [detailed, basic]
+
+    - name: Fetch PFC counters text to control node
+      fetch:
+        src: "{{ pfc_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [detailed, basic]
 
     - name: Copy Port Info Generation Script
       copy:
@@ -263,7 +307,54 @@
     - name: Convert counters text to JSON locally
       delegate_to: localhost
       shell: "python3 ./scripts/sonic_counters_parser.py {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
-      tags: detailed
+      tags: [detailed, basic]
+
+    - name: Read generated counters JSON (Local)
+      delegate_to: localhost
+      slurp:
+        src: "{{ counters_json }}"
+      register: counters_json_slurp
+      tags: [detailed, basic]
+
+    - name: Convert PFC counters text to JSON locally
+      delegate_to: localhost
+      shell: "python3 ./scripts/sonic_pfc_parser.py {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ pfc_log }}) {{ pfc_json }}"
+      tags: [detailed, basic]
+
+    - name: Read generated PFC JSON (Local)
+      delegate_to: localhost
+      slurp:
+        src: "{{ pfc_json }}"
+      register: pfc_json_slurp
+      tags: [detailed, basic]
+
+    - name: Calculate Error Totals
+      set_fact:
+        counters_data: "{{ counters_json_slurp['content'] | b64decode | from_json }}"
+      tags: [detailed, basic]
+
+    - name: Sum Error Counters
+      set_fact:
+        rx_err: "{{ (counters_data | map(attribute='RX_ERR') | map('float') | sum | int) | string }}"
+        tx_err: "{{ (counters_data | map(attribute='TX_ERR') | map('float') | sum | int) | string }}"
+        rx_drp: "{{ (counters_data | map(attribute='RX_DRP') | map('float') | sum | int) | string }}"
+        tx_drp: "{{ (counters_data | map(attribute='TX_DRP') | map('float') | sum | int) | string }}"
+        rx_ovr: "{{ (counters_data | map(attribute='RX_OVR') | map('float') | sum | int) | string }}"
+        tx_ovr: "{{ (counters_data | map(attribute='TX_OVR') | map('float') | sum | int) | string }}"
+      when: counters_data is defined and counters_data | length > 0
+      tags: [detailed, basic]
+
+    - name: Calculate PFC Totals
+      set_fact:
+        pfc_data: "{{ pfc_json_slurp['content'] | b64decode | from_json }}"
+      tags: [detailed, basic]
+
+    - name: Sum PFC Counters
+      set_fact:
+        pfc_rx: "{{ (pfc_data | map(attribute='PFC_RX') | map('int') | sum) | string }}"
+        pfc_tx: "{{ (pfc_data | map(attribute='PFC_TX') | map('int') | sum) | string }}"
+      when: pfc_data is defined and pfc_data | length > 0
+      tags: [detailed, basic]
 
     # ==========================================
     # JSON Capture
@@ -304,10 +395,28 @@
         flat: yes
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
+
   post_tasks:
+    - name: Add Error Counters to Summary
+      set_fact:
+        switch_info_summary: "{{ switch_info_summary + [
+            '======= COUNTERS SUMMARY =======',
+            'RX ERR Count: ' ~ (rx_err|default('0')),
+            'TX ERR Count: ' ~ (tx_err|default('0')),
+            'RX DRP Count: ' ~ (rx_drp|default('0')),
+            'TX DRP Count: ' ~ (tx_drp|default('0')),
+            'RX OVR Count: ' ~ (rx_ovr|default('0')),
+            'TX OVR Count: ' ~ (tx_ovr|default('0')),
+            'PFC RX Count: ' ~ (pfc_rx|default('0')),
+            'PFC TX Count: ' ~ (pfc_tx|default('0'))
+          ] }}"
+      when: (ansible_run_tags is defined and 'detailed' in ansible_run_tags) or counters_data is defined
+      tags: [detailed, basic]
+
+
     - name: "========= SWITCH SUMMARY: {{ inventory_hostname }} ========="
       debug:
-        msg: "{{ basic_info.stdout_lines }}"
+        msg: "{{ switch_info_summary }}"
       tags: [always]
 
     - name: "Summary Location"

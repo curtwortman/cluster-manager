@@ -165,6 +165,8 @@ The following playbooks map to the debugging phases above:
 | **2. Routing** | `switch_info.yaml` | BGP Neighbors, Route Counts. |
 | **3. Congestion** | `switch_info.yaml` | `show pfc counters`, Queue Drops. |
 | **4. Workload** | Manual / Script | `ib_write_bw`, `rping`. |
+| **Configuration Backup** | `switch_config.yaml` (default) | Save running ConfigDB to JSON for backup/version control. |
+| **Configuration Restore** | `switch_config.yaml --tags load` | Load configs with merge (safe) or replace (full reload) modes. |
 
 ### Feature Matrix (Implemented)
 
