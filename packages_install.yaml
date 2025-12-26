@@ -72,6 +72,7 @@
       - dpkg-dev
       - libtool
       - make-guile
+      - libgtest-dev
     system_packages:
       - lm-sensors
       - smartmontools

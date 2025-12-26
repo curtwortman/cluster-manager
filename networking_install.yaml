@@ -78,6 +78,7 @@
           - libpci-dev
           - libboost-all-dev
           - libopenmpi-dev
+          - libgtest-dev
           - libfmt-dev
           - policycoreutils
         state: present
@@ -124,21 +125,42 @@
     # ----------------------------------------
     # RCCL
     # ----------------------------------------
-    - name: Build RCCL
-      shell: |
-        set -ex
-        cd {{ common_build }}
-        rm -rf rccl-{{ rccl_tag }}
-        git clone https://github.com/ROCm/rccl.git rccl-{{ rccl_tag }}
-        cd rccl-{{ rccl_tag }}
-        git checkout {{ rccl_tag }}
-        if [ "{{ rccl_tag }}" = "rocm-7.1.1" ]; then
-          ./install.sh -l --prefix build/ --disable-msccl-kernel
-        else
-          ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel
-        fi
-      changed_when: false
+    - name: RCCL Build Block
       tags: [all, rccl]
+      block:
+        - name: Build RCCL
+          shell: |
+            set -ex
+            cd {{ common_build }}
+            # Sanitize directory name
+            DIR_NAME="rccl-{{ rccl_tag | replace('/', '_') }}"
+            rm -rf "$DIR_NAME"
+            git clone https://github.com/ROCm/rccl.git "$DIR_NAME"
+            cd "$DIR_NAME"
+            git checkout {{ rccl_tag }}
+
+            # Define build command based on version
+            export ROCM_PATH={{ rocm_path }}
+            export CMAKE_PREFIX_PATH=$ROCM_PATH
+
+            if [ "{{ rccl_tag }}" = "rocm-7.1.1" ]; then
+              ./install.sh -l --prefix build/ --disable-msccl-kernel > /tmp/rccl_build.log 2>&1
+            else
+              ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel > /tmp/rccl_build.log 2>&1
+            fi
+          changed_when: false
+
+      rescue:
+        - name: Fetch Build Log
+          fetch:
+            src: "/tmp/rccl_build.log"
+            dest: "./debug_logs/rccl_build.log"
+            flat: yes
+          ignore_errors: yes
+
+        - name: Fail task
+          fail:
+            msg: "RCCL Build Failed. Build log fetched to ./debug_logs/rccl_build.log"
 
     # ----------------------------------------
     # RCCL-Tests
@@ -151,8 +173,16 @@
         git clone https://github.com/ROCm/rccl-tests
         cd rccl-tests
         rm -rf build
+
+        # Define Environment
+        export ROCM_PATH={{ rocm_path }}
+        export CMAKE_PREFIX_PATH=$ROCM_PATH
+
         OMPI_INSTALL_DIR={{ common_build }}/ompi-{{ mpi_version }}/install
-        RCCL_INSTALL_DIR={{ common_build }}/rccl-{{ rccl_tag }}/build/release
+        # Point to the actual install location inside the build
+        # Structure found: rccl-<tag>/build/release/build/{include,lib}
+        RCCL_INSTALL_DIR={{ common_build }}/rccl-{{ rccl_tag | replace('/', '_') }}/build/release/build
+
         make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j
       changed_when: false
       tags: [all, rccltest]
@@ -168,7 +198,13 @@
         git clone https://github.com/rocm/amd-anp.git amd-anp-{{ anp_tag }}
         cd amd-anp-{{ anp_tag }}
         git checkout tags/{{ anp_tag }}
-        RCCL_HOME={{ common_build }}/rccl-{{ rccl_tag }}
+
+        # Point to sanitized RCCL path
+        # ANP usually needs headers, often found in the install dir.
+        # Switching to install dir to be safe, or staying with repo root if that's what Makefile expects?
+        # Original was repo root. Let's try repo root but sanitized first.
+        RCCL_HOME={{ common_build }}/rccl-{{ rccl_tag | replace('/', '_') }}
+
         ROCM_PATH={{ rocm_path }}
         MPI_LIB_PATH={{ common_build }}/ompi-{{ mpi_version }}/build/ompi/.libs/
         MPI_INCLUDE={{ common_build }}/ompi-{{ mpi_version }}/install/include
@@ -214,8 +250,9 @@
     - name: Build and install TransferBench
       shell: |
         cd {{ transferbench_src_dir }}
+        export ROCM_PATH={{ rocm_path }}
         make clean
-        make -j$(nproc)
+        make -j$(nproc) ROCM_PATH=$ROCM_PATH
         mkdir -p {{ transferbench_install_dir }}/bin
         cp {{ transferbench_src_dir }}/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
       tags: [all, tb]
