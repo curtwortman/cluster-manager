@@ -79,9 +79,29 @@
       tags: [phase1, env]
       changed_when: false
 
+    - name: "[Phase 1] Log Software Stack Diagnostics"
+      shell: |
+        if [[ "{{ stack_check.stdout }}" == *"MISSING"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Software Stack Missing ==="
+            echo "Expected: RCCL library at /opt/rocm/lib/librccl.so"
+            echo "Found: RCCL library not found"
+            echo "Problem: ROCm or RCCL not installed properly"
+            echo "Impact: Unable to run RCCL collective operations"
+            echo "Recommended Actions:"
+            echo "  1. Install ROCm: sudo apt install rocm"
+            echo "  2. Verify ROCm path: ls -l /opt/rocm/"
+            echo "  3. Check RCCL installation: dpkg -l | grep rccl"
+            echo "  4. Set environment: export LD_LIBRARY_PATH=/opt/rocm/lib"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, env]
+      when: stack_check.stdout is defined
+
     - name: "[Phase 1] Update Summary (Stack)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + ('FAIL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + ('FAIL - RCCL missing, install ROCm/RCCL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
       tags: [phase1, env]
 
     - name: "[Phase 1] Analyze Ionic Driver"
@@ -102,9 +122,30 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 1] Log Ionic Driver Diagnostics"
+      shell: |
+        if [[ "{{ ionic_check.stdout }}" == *"IONIC_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Ionic Driver Not Loaded ==="
+            echo "Expected: Ionic kernel module loaded"
+            echo "Found: Module not present in lsmod output"
+            echo "Problem: AMD/Pensando Ionic driver not loaded"
+            echo "Impact: NICs not accessible, RDMA unavailable"
+            echo "Recommended Actions:"
+            echo "  1. Check module available: modinfo ionic"
+            echo "  2. Load module: sudo modprobe ionic"
+            echo "  3. Check dmesg for errors: dmesg | grep ionic"
+            echo "  4. Verify NIC present: lspci -d 1dd8:"
+            echo "  5. Reinstall driver if needed"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, modules]
+      when: ionic_check.stdout is defined
+
     - name: "[Phase 1] Update Summary (Ionic)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + ('FAIL' if 'IONIC_FAIL' in ionic_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + ('FAIL - driver not loaded, check installation' if 'IONIC_FAIL' in ionic_check.stdout else 'PASS')] }}"
       tags: [phase1, modules]
 
     - name: "[Phase 1] Analyze TAWK-IPC Module"
@@ -125,9 +166,31 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 1] Log TAWK-IPC Diagnostics"
+      shell: |
+        if [[ "{{ tawk_check.stdout }}" == *"TAWK_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: TAWK-IPC DKMS Not Installed ==="
+            echo "Expected: tawk-ipc module installed via DKMS"
+            echo "Found: Module not shown in dkms status"
+            echo "Problem: TAWK IPC kernel module missing"
+            echo "Impact: GPU-NIC communication may be degraded"
+            echo "DKMS Status:"
+            dkms status 2>/dev/null || echo "  (dkms not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check package: dpkg -l | grep tawk"
+            echo "  2. Install DKMS: sudo apt install dkms"
+            echo "  3. Install tawk-ipc package"
+            echo "  4. Build module: sudo dkms install tawk-ipc/<version>"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, modules]
+      when: tawk_check.stdout is defined
+
     - name: "[Phase 1] Update Summary (TAWK-IPC)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + ('FAIL' if 'TAWK_FAIL' in tawk_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + ('FAIL - DKMS not installed, check tawk-ipc package' if 'TAWK_FAIL' in tawk_check.stdout else 'PASS')] }}"
       tags: [phase1, modules]
 
     - name: "[Phase 1] Analyze System Ulimits"
@@ -181,9 +244,38 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 1] Log Ulimits Diagnostics"
+      shell: |
+        if [ {{ ulimit_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: System Ulimits Incorrect ==="
+            echo "Expected Configuration:"
+            echo "  - Soft/Hard Open Files (nofile): 1048576"
+            echo "  - Soft/Hard Memlock: unlimited"
+            echo "Current Configuration:"
+            echo "  - Soft Open Files: $(ulimit -Sn)"
+            echo "  - Hard Open Files: $(ulimit -Hn)"
+            echo "  - Soft Memlock: $(ulimit -Sl)"
+            echo "  - Hard Memlock: $(ulimit -Hl)"
+            echo "Problem: System limits too restrictive for RDMA operations"
+            echo "Impact: RDMA registration failures, connection errors"
+            echo "Recommended Actions:"
+            echo "  1. Edit /etc/security/limits.conf:"
+            echo "     * soft memlock unlimited"
+            echo "     * hard memlock unlimited"
+            echo "     * soft nofile 1048576"
+            echo "     * hard nofile 1048576"
+            echo "  2. Reboot or re-login to apply changes"
+            echo "  3. Verify: ulimit -a"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, system]
+      when: ulimit_check.rc is defined
+
     - name: "[Phase 1] Update Summary (Ulimits)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL' if ulimit_check.rc != 0 else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL - incorrect limits, check /etc/security/limits.conf' if ulimit_check.rc != 0 else 'PASS')] }}"
       tags: [phase1, system]
 
     # ==========================================
@@ -212,9 +304,32 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log PCIe Link Diagnostics"
+      shell: |
+        if [ -n "{{ pcie_check.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: PCIe Link Speed/Width Mismatch ==="
+            echo "Expected: All Pollara NICs at Gen4 (16GT/s) x16"
+            echo "Found: Some NICs not meeting requirements"
+            echo "Problem: PCIe not running at full Gen4 x16"
+            echo "Impact: Reduced bandwidth, degraded RDMA performance"
+            echo "Detailed PCIe Status:"
+            lspci -d 1dd8: -vvv | grep -E "LnkSta|LnkCap"
+            echo "Recommended Actions:"
+            echo "  1. Verify PCIe slot is x16 physical"
+            echo "  2. Check BIOS PCIe bifurcation settings"
+            echo "  3. Ensure no other devices sharing lanes"
+            echo "  4. Verify lspci -vvv | grep 'LnkSta.*16GT.*x16'"
+            echo "  5. Try reseating the NIC"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, pcie]
+      when: pcie_check.stdout is defined
+
     - name: "[Phase 2] Update Summary (PCIe)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Link (Gen4 x16): ' + ('FAIL' if pcie_check.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Link (Gen4 x16): ' + ('FAIL - not Gen4 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
       tags: [phase2, pcie]
 
     - name: "[Phase 2] Analyze NUMA Balancing"
@@ -231,9 +346,30 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log NUMA Balancing Diagnostics"
+      shell: |
+        if [[ "{{ numa_check.stdout }}" == *"NUMA_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: NUMA Balancing Enabled ==="
+            echo "Expected: NUMA balancing disabled (0)"
+            echo "Found: NUMA balancing enabled (1)"
+            echo "Problem: Kernel automatically migrating pages across NUMA nodes"
+            echo "Impact: Performance degradation, increased latency jitter"
+            echo "Recommended Actions:"
+            echo "  1. Disable immediately: echo 0 | sudo tee /proc/sys/kernel/numa_balancing"
+            echo "  2. Persistent fix - add to /etc/sysctl.conf:"
+            echo "     kernel.numa_balancing=0"
+            echo "  3. Or add to kernel command line: numa_balancing=disable"
+            echo "  4. Reboot or: sudo sysctl -p"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, system]
+      when: numa_check.stdout is defined
+
     - name: "[Phase 2] Update Summary (NUMA)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + ('FAIL' if 'NUMA_FAIL' in numa_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled, disable in kernel params' if 'NUMA_FAIL' in numa_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
 
     - name: "[Phase 2] Analyze PCIe ACS Status"
@@ -252,9 +388,32 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log PCIe ACS Diagnostics"
+      shell: |
+        if [ {{ acs_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: PCIe ACS Enabled ==="
+            echo "Expected: ACS (Access Control Services) disabled"
+            echo "Found: ACS control bits enabled (+)"
+            echo "Problem: PCIe ACS blocking peer-to-peer DMA"
+            echo "Impact: GPU direct RDMA (GDR) not working, reduced performance"
+            echo "ACS Status:"
+            lspci -vvv -d 1dd8: | grep -A 5 'ACSctl'
+            echo "Recommended Actions:"
+            echo "  1. Add kernel parameter: pcie_acs_override=downstream,multifunction"
+            echo "  2. Edit /etc/default/grub:"
+            echo "     GRUB_CMDLINE_LINUX_DEFAULT=\"... pcie_acs_override=downstream,multifunction\""
+            echo "  3. Update grub: sudo update-grub"
+            echo "  4. Reboot to apply"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, pcie]
+      when: acs_check.rc is defined
+
     - name: "[Phase 2] Update Summary (ACS)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + ('FAIL' if acs_check.rc != 0 else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + ('FAIL - ACS enabled, disable with kernel param' if acs_check.rc != 0 else 'PASS')] }}"
       tags: [phase2, pcie]
 
     - name: "[Phase 2] Analyze CPU Governor"
@@ -269,9 +428,35 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log CPU Governor Diagnostics"
+      shell: |
+        if [ -n "{{ governor_check.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: CPU Governor Not Performance ==="
+            echo "Expected: All CPUs in 'performance' governor mode"
+            echo "Found: Some CPUs not in performance mode"
+            echo "Problem: CPU frequency scaling reducing performance"
+            echo "Impact: Inconsistent latency, reduced throughput"
+            echo "Current Governors:"
+            cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c
+            echo "Recommended Actions:"
+            echo "  1. Set all CPUs to performance:"
+            echo "     for cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do"
+            echo "       echo performance | sudo tee \$cpu"
+            echo "     done"
+            echo "  2. Persistent fix - install cpufrequtils:"
+            echo "     sudo apt install cpufrequtils"
+            echo "     echo 'GOVERNOR=\"performance\"' | sudo tee /etc/default/cpufrequtils"
+            echo "  3. Or add to kernel: intel_pstate=disable"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, system]
+      when: governor_check.stdout is defined
+
     - name: "[Phase 2] Update Summary (Governor)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL' if governor_check.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL - not performance mode, set governor=performance' if governor_check.stdout != '' else 'PASS')] }}"
       tags: [phase2, system]
 
     - name: "[Phase 2] Analyze Transparent Huge Pages (THP)"
@@ -288,9 +473,29 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log THP Warning Diagnostics"
+      shell: |
+        if [[ "{{ thp_check.stdout }}" == *"THP_WARN"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: Transparent Huge Pages Enabled ==="
+            echo "Recommended: THP disabled ([never])"
+            echo "Current Status: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+            echo "Warning: THP can cause memory fragmentation and latency spikes"
+            echo "Impact: Unpredictable RDMA performance, occasional jitter"
+            echo "Recommended Actions:"
+            echo "  1. Disable immediately: echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled"
+            echo "  2. Persistent fix - add to kernel cmdline: transparent_hugepage=never"
+            echo "  3. Edit /etc/default/grub and update-grub"
+            echo "  4. Reboot to apply"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, system]
+      when: thp_check.stdout is defined
+
     - name: "[Phase 2] Update Summary (THP)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + ('WARN' if 'THP_WARN' in thp_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + ('WARN - THP enabled, recommend disabling for RDMA' if 'THP_WARN' in thp_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
 
     - name: "[Phase 2] Analyze PCIe Advanced (RO/MPS/MRRS)"
@@ -337,9 +542,39 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log PCIe Advanced Diagnostics"
+      shell: |
+        if [ {{ pcie_adv_check.rc }} -ne 0 ] || [[ "{{ pcie_adv_check.stdout }}" == *"PCIE_WARN"* ]]; then
+          {
+            echo ""
+            if [ {{ pcie_adv_check.rc }} -ne 0 ]; then
+              echo "=== FAIL DIAGNOSTIC: PCIe Relaxed Ordering Disabled ==="
+              echo "Expected: RlxdOrd+ (Relaxed Ordering enabled)"
+              echo "Found: RlxdOrd- on some NICs"
+              echo "Problem: Relaxed ordering disabled reduces PCIe efficiency"
+              echo "Impact: Lower throughput, higher CPU usage"
+            fi
+            if [[ "{{ pcie_adv_check.stdout }}" == *"PCIE_WARN"* ]]; then
+              echo "=== WARN DIAGNOSTIC: Suboptimal MPS/MRRS Settings ==="
+              echo "Recommended: MPS >= 256, MRRS >= 512"
+              echo "Warning: Low MaxPayload (128) or MaxReadReq (<512) detected"
+              echo "Impact: Reduced PCIe efficiency, lower bandwidth"
+            fi
+            echo "Current PCIe Settings:"
+            lspci -vvv -d 1dd8: | grep -E "RlxdOrd|MaxPayload|MaxReadReq"
+            echo "Recommended Actions:"
+            echo "  1. Check BIOS PCIe settings"
+            echo "  2. Verify setpci can modify:"
+            echo "     setpci -s <bus>:<dev>.<func> CAP_EXP+8.w"
+            echo "  3. Consult NIC documentation for optimal MPS/MRRS"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, pcie]
+      when: pcie_adv_check is defined
+
     - name: "[Phase 2] Update Summary (PCIe Advanced)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' ~ ('FAIL' if pcie_adv_check.rc != 0 else ('WARN' if 'PCIE_WARN' in pcie_adv_check.stdout else 'PASS'))] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' ~ ('FAIL - relaxed ordering disabled, check BIOS' if pcie_adv_check.rc != 0 else ('WARN - MPS/MRRS suboptimal, check PCIe tuning' if 'PCIE_WARN' in pcie_adv_check.stdout else 'PASS'))] }}"
       tags: [phase2, pcie]
 
     - name: "[Phase 2] Analyze PCIe ASPM"
@@ -384,14 +619,58 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 2] Log ASPM Diagnostics"
+      shell: |
+        if [[ "{{ aspm_check.stdout }}" == *"ASPM_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: PCIe ASPM Enabled ==="
+            echo "Expected: ASPM (Active State Power Management) disabled"
+            echo "Found: ASPM enabled"
+            echo "Problem: ASPM causes link to enter low-power states"
+            echo "Impact: Increased latency, reduced bandwidth"
+            echo "ASPM Status:"
+            lspci -vvv | grep -E "ASPM|LnkCtl" | head -10
+            echo "Recommended Actions:"
+            echo "  1. Add kernel parameter: pcie_aspm=off"
+            echo "  2. Edit /etc/default/grub:"
+            echo "     GRUB_CMDLINE_LINUX_DEFAULT=\"... pcie_aspm=off\""
+            echo "  3. Update grub: sudo update-grub"
+            echo "  4. Reboot to apply"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, pcie]
+      when: aspm_check.stdout is defined
+
+    - name: "[Phase 2] Log SMT Warning Diagnostics"
+      shell: |
+        if [[ "{{ smt_check.stdout }}" == *"SMT_WARN"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: CPU SMT Enabled ==="
+            echo "Recommended for HPC: SMT disabled"
+            echo "Current Status: SMT on"
+            echo "Warning: Simultaneous multithreading can cause resource contention"
+            echo "Impact: Slightly reduced per-core performance for HPC workloads"
+            echo "Recommended Actions:"
+            echo "  1. Disable in BIOS (preferred)"
+            echo "  2. Or add kernel parameter: nosmt"
+            echo "  3. Edit /etc/default/grub and update-grub"
+            echo "  4. Reboot to apply"
+            echo "Note: Only disable if you need maximum single-thread performance"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, system]
+      when: smt_check.stdout is defined
+
     - name: "[Phase 2] Update Summary (ASPM)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + ('FAIL' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + ('FAIL - ASPM enabled, causes latency, disable' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] }}"
       tags: [phase2, pcie]
 
     - name: "[Phase 2] Update Summary (SMT)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + ('WARN' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + ('WARN - SMT enabled, disable for HPC workloads' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
 
     # ==========================================
@@ -409,9 +688,32 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log NIC Port Status Diagnostics"
+      shell: |
+        if [ -n "{{ port_status.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: NIC Ports Not UP ==="
+            echo "Expected: All NIC ports with Link status: UP"
+            echo "Found: Some ports down"
+            echo "Problem: Physical link failure or cable issue"
+            echo "Impact: NICs not usable for RDMA traffic"
+            echo "Port Status:"
+            nicctl show port 2>/dev/null || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check cable seating on both ends"
+            echo "  2. Verify switch port is UP"
+            echo "  3. Test with different cable"
+            echo "  4. Check nicctl show port for error details"
+            echo "  5. Verify transceiver: nicctl show sfp"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: port_status.stdout is defined
+
     - name: "[Phase 3] Update Summary (NIC Link)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Links (UP): ' + ('FAIL' if port_status.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Links (UP): ' + ('FAIL - ports down, check cables/transceivers' if port_status.stdout != '' else 'PASS')] }}"
       tags: [phase3, nic]
 
     - name: "[Phase 3] Analyze NIC Port Speed"
@@ -433,9 +735,31 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log NIC Speed Diagnostics"
+      shell: |
+        if [ -n "{{ speed_check.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: NIC Port Speed Mismatch ==="
+            echo "Expected: All ports at {{ expected_speed }}"
+            echo "Found: Some ports at different speeds"
+            echo "Problem: Link negotiation issue or misconfiguration"
+            echo "Impact: Reduced bandwidth availability"
+            echo "Port Speeds:"
+            nicctl show port 2>/dev/null | grep -E "Port|Speed" || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Verify switch port speed configuration"
+            echo "  2. Check cable rating (Cat7/8 for 400G)"
+            echo "  3. Force speed if needed: nicctl set port speed {{ expected_speed }}"
+            echo "  4. Verify transceiver supports {{ expected_speed }}"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: speed_check.stdout is defined
+
     - name: "[Phase 3] Update Summary (NIC Speed)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL' if speed_check.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL - speed mismatch, check link negotiation' if speed_check.stdout != '' else 'PASS')] }}"
       tags: [phase3, nic]
 
     - name: "[Phase 3] Analyze Ethernet MTU"
@@ -460,9 +784,34 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log Ethernet MTU Diagnostics"
+      shell: |
+        if [ {{ eth_mtu_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Ethernet MTU Too Low ==="
+            echo "Expected: MTU >= 9000 (Jumbo Frames)"
+            echo "Found: One or more interfaces with MTU < 9000"
+            echo "Problem: Standard MTU (1500) insufficient for RDMA"
+            echo "Impact: Packet fragmentation, reduced performance"
+            echo "Interface MTUs:"
+            for iface in $(ls -l /sys/class/net/*/device 2>/dev/null | grep '1dd8' | awk -F'/' '{print $(NF-1)}'); do
+              mtu=$(cat /sys/class/net/$iface/mtu 2>/dev/null || echo "N/A")
+              echo "  $iface: $mtu"
+            done
+            echo "Recommended Actions:"
+            echo "  1. Set MTU to 9000: sudo ip link set <iface> mtu 9000"
+            echo "  2. Persistent configuration in /etc/network/interfaces or netplan"
+            echo "  3. Verify switch port supports jumbo frames"
+            echo "  4. Test: ping -M do -s 8972 <peer-ip>"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: eth_mtu_check.rc is defined
+
     - name: "[Phase 3] Update Summary (Ethernet MTU)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ ('FAIL' if eth_mtu_check.rc != 0 else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ ('FAIL - MTU < 9000, set jumbo frames' if eth_mtu_check.rc != 0 else 'PASS')] }}"
       tags: [phase3, nic]
 
     - name: "[Phase 3] Analyze RDMA Active MTU"
@@ -493,9 +842,31 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log RDMA MTU Diagnostics"
+      shell: |
+        if [ {{ mtu_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: RDMA Active MTU Too Low ==="
+            echo "Expected: active_mtu >= 4096 (MTU size 5)"
+            echo "Found: Some ports with active_mtu < 4096"
+            echo "Problem: RDMA MTU not optimized"
+            echo "Impact: Smaller packets, more overhead, lower efficiency"
+            echo "RDMA Device Info:"
+            ibv_devinfo 2>/dev/null | grep -A 2 "active_mtu" || echo "  (ibv_devinfo not available)"
+            echo "Recommended Actions:"
+            echo "  1. Increase Ethernet MTU first (see above)"
+            echo "  2. Restart RDMA services: sudo systemctl restart rdma-core"
+            echo "  3. Verify with: ibv_devinfo | grep active_mtu"
+            echo "  4. Check subnet manager settings if using IB"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: mtu_check.rc is defined
+
     - name: "[Phase 3] Update Summary (MTU)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' ~ ('FAIL' if mtu_check.rc != 0 else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' ~ ('FAIL - active_mtu < 4096, check RDMA config' if mtu_check.rc != 0 else 'PASS')] }}"
       tags: [phase3, nic]
 
     - name: "[Phase 3] Analyze Auto-Negotiation"
@@ -533,9 +904,29 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log Auto-Negotiation Warning Diagnostics"
+      shell: |
+        if [[ "{{ an_check.stdout }}" == *"AN_WARN"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: Auto-Negotiation Enabled ==="
+            echo "Recommended: Auto-negotiation disabled for stability"
+            echo "Found: Auto-negotiation enabled on some interfaces"
+            echo "Warning: Autoneg can cause link instability in data center"
+            echo "Impact: Potential link flaps, inconsistent speeds"
+            echo "Recommended Actions:"
+            echo "  1. Disable autoneg on both NIC and switch"
+            echo "  2. Force speed/duplex: ethtool -s <iface> autoneg off speed 400000 duplex full"
+            echo "  3. Make persistent in /etc/network/interfaces or netplan"
+            echo "  4. Verify: ethtool <iface> | grep Auto-negotiation"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: an_check.stdout is defined
+
     - name: "[Phase 3] Update Summary (Auto-Negotiation)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' ~ ('WARN' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' ~ ('WARN - autoneg enabled, disable for stability' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
       tags: [phase3, nic]
 
     - name: "[Phase 3] Analyze RDMA Device Status"
@@ -550,9 +941,32 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 3] Log RDMA State Diagnostics"
+      shell: |
+        if [ -n "{{ rdma_status.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: RDMA Devices Not Active ==="
+            echo "Expected: All RDMA devices in 'Active' state"
+            echo "Found: Some devices not active"
+            echo "Problem: RDMA ports not established or link down"
+            echo "Impact: RDMA operations will fail"
+            echo "RDMA Device States:"
+            ibstat 2>/dev/null || echo "  (ibstat not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check physical link: ibstat"
+            echo "  2. Verify Ethernet link is UP: ip link show"
+            echo "  3. Restart RDMA services: sudo systemctl restart rdma-core"
+            echo "  4. Check driver loaded: lsmod | grep ionic"
+            echo "  5. Review dmesg for errors: dmesg | grep -i rdma"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, rdma]
+      when: rdma_status.stdout is defined
+
     - name: "[Phase 3] Update Summary (RDMA Status)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Device State (Active): ' + ('FAIL' if rdma_status.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Device State (Active): ' + ('FAIL - RDMA not active, check ibstat/drivers' if rdma_status.stdout != '' else 'PASS')] }}"
       tags: [phase3, rdma]
 
     - name: "[Phase 3] Analyze Firmware Consistency"
@@ -566,9 +980,32 @@
       tags: [phase3, nic]
       changed_when: false
 
+    - name: "[Phase 3] Log Firmware Consistency Diagnostics"
+      shell: |
+        if [ "{{ fw_count.stdout }}" != "1" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Firmware Version Mismatch ==="
+            echo "Expected: All NICs running same firmware version"
+            echo "Found: {{ fw_count.stdout }} different firmware versions detected"
+            echo "Problem: Inconsistent firmware across NICs"
+            echo "Impact: Unpredictable behavior, potential compatibility issues"
+            echo "Firmware Versions:"
+            nicctl show version firmware 2>/dev/null || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Identify target firmware version"
+            echo "  2. Update all NICs to same version"
+            echo "  3. Use nicctl to update firmware"
+            echo "  4. Reboot after firmware update"
+            echo "  5. Verify: nicctl show version firmware"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: fw_count.stdout is defined
+
     - name: "[Phase 3] Update Summary (Firmware)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Firmware Consistency: ' + ('PASS' if fw_count.stdout == '1' else 'FAIL')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Firmware Consistency: ' + ('FAIL - firmware mismatch, upgrade all NICs' if fw_count.stdout != '1' else 'PASS')] }}"
       tags: [phase3, nic]
 
     # ==========================================
@@ -586,9 +1023,32 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 4] Log Port Errors Diagnostics"
+      shell: |
+        if [ -n "{{ port_errors.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Port Errors/Drops/Pause Detected ==="
+            echo "Expected: Zero errors, drops, and pause frames"
+            echo "Found: Non-zero error/drop/pause counters"
+            echo "Problem: Signal integrity issues or congestion"
+            echo "Impact: Packet loss, reduced throughput"
+            echo "Error Counters:"
+            nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '\$NF != "0x0" && \$NF != "0"' || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check cables and transceivers"
+            echo "  2. Verify FEC is enabled"
+            echo "  3. Check for congestion: nicctl show port statistics | grep -i pause"
+            echo "  4. Review full stats: nicctl show port statistics"
+            echo "  5. Consider replacing cable if persistent"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, performance]
+      when: port_errors.stdout is defined
+
     - name: "[Phase 4] Update Summary (Errors)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Port Errors/Drops/Pause: ' + ('FAIL' if port_errors.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Port Errors/Drops/Pause: ' + ('FAIL - errors/drops detected, check signal integrity' if port_errors.stdout != '' else 'PASS')] }}"
       tags: [phase4, performance]
 
     - name: "[Phase 4] Analyze Signal Integrity (FEC)"
@@ -616,9 +1076,33 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 4] Log FEC Signal Integrity Diagnostics"
+      shell: |
+        if [[ "{{ fec_check.stdout }}" == *"FEC_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: FEC Uncorrectable Errors ==="
+            echo "Expected: Zero uncorrectable FEC words"
+            echo "Found: Non-zero RSFEC_UNCORRECTABLE_WORD count"
+            echo "Problem: Severe signal integrity issues"
+            echo "Impact: Data corruption, packet loss"
+            echo "FEC Status:"
+            nicctl show port statistics 2>/dev/null | grep -E "RSFEC" || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check cable quality and seating"
+            echo "  2. Clean fiber optic connectors"
+            echo "  3. Verify transceiver is compatible"
+            echo "  4. Test with known-good cable"
+            echo "  5. Check switch port for errors"
+            echo "  6. Replace cable/transceiver if persistent"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, signal]
+      when: fec_check.stdout is defined
+
     - name: "[Phase 4] Update Summary (Signal Integrity)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL - uncorrectable FEC errors, check cables' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
       tags: [phase4, signal]
 
     - name: "[Phase 4] Analyze PCIe Kernel Errors (dmesg)"
@@ -663,11 +1147,55 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 4] Log dmesg/ECN Warning Diagnostics"
+      shell: |
+        # Log dmesg warnings
+        if [[ "{{ dmesg_check.stdout }}" == *"DMESG_FAIL"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: PCIe Uncorrectable Errors in dmesg ==="
+            echo "Expected: No PCIe uncorrectable errors"
+            echo "Found: Uncorrectable errors in kernel log"
+            echo "Warning: Hardware-level PCIe errors detected"
+            echo "Impact: Potential data corruption, system instability"
+            echo "Recent Errors:"
+            dmesg | grep -i uncorrectable | tail -20
+            echo "Recommended Actions:"
+            echo "  1. Check for BIOS/firmware updates"
+            echo "  2. Verify PCIe slot health"
+            echo "  3. Test NIC in different slot"
+            echo "  4. Check for IOMMU/ACS issues"
+            echo "  5. Contact hardware vendor if persistent"
+          } >> {{ detail_log }}
+        fi
+
+        # Log ECN warnings
+        if [[ "{{ ecn_check.stdout }}" == *"ECN_WARN"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: ECN Activity Detected ==="
+            echo "Expected: Minimal ECN marks on active QPs"
+            echo "Found: ECN marks present on active queue pairs"
+            echo "Warning: Network congestion occurring"
+            echo "Impact: RDMA performance may be degraded"
+            echo "ECN Marked QPs:"
+            nicctl show rdma queue-pair --state active 2>/dev/null | grep -i ecn | grep -v "0x0" || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check switch queue depths and congestion"
+            echo "  2. Verify WRED/ECN thresholds on switches"
+            echo "  3. Review traffic patterns for hotspots"
+            echo "  4. Consider QoS tuning"
+            echo "  5. Monitor with: watch nicctl show rdma queue-pair"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, pcie, performance]
+      when: dmesg_check.stdout is defined or ecn_check.stdout is defined
+
     - name: "[Phase 4] Update Summary (dmesg/ECN)"
       set_fact:
         net_debug_summary: "{{ net_debug_summary +
-          ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] +
-          ['Phase 4: ECN Activity (Active QPs): ' ~ ('WARN' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
+          ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN - PCIe errors in dmesg, check hardware' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] +
+          ['Phase 4: ECN Activity (Active QPs): ' ~ ('WARN - ECN marks detected, check congestion' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
       tags: [phase4, pcie, performance]
 
     # ==========================================
@@ -718,9 +1246,49 @@
       changed_when: false
       failed_when: false
 
+    - name: "[Phase 5] Log Resource Health Diagnostics"
+      shell: |
+        if [ {{ resource_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Resource Health Issues ==="
+
+            # Get QP stats
+            total_qps=$(rdma res show qp -d 2>/dev/null | grep -c 'qpn' || echo "0")
+            active_qps=$(rdma res show qp -d 2>/dev/null | grep -E 'state RTS|state RTR' | grep -c 'qpn' || echo "0")
+            rst_qps=$(rdma res show qp -d 2>/dev/null | grep -E 'state RST|state RESET' | grep -c 'qpn' || echo "0")
+
+            echo "Expected: Low QP count (<100 active), no orphaned processes"
+            echo "Found: Total QPs=$total_qps, Active=$active_qps, Reset=$rst_qps"
+
+            if [ "$active_qps" -gt 100 ]; then
+              echo "Problem: High number of active queue pairs detected"
+              echo "Impact: Resource exhaustion, potential memory leaks"
+            fi
+
+            # Check for orphaned processes
+            orphans=$(ps aux | grep -E 'ib_write|rccl_perf|all_reduce' | grep -v grep || true)
+            if [ -n "$orphans" ]; then
+              echo "Problem: Orphaned benchmark/test processes detected"
+              echo "Impact: Resources not properly released"
+              echo "Orphaned Processes:"
+              echo "$orphans"
+            fi
+
+            echo "Recommended Actions:"
+            echo "  1. Kill orphaned processes: pkill -9 ib_write_bw"
+            echo "  2. Check for stuck RDMA connections"
+            echo "  3. Review: rdma res show qp -d"
+            echo "  4. Consider restarting RDMA services if excessive QPs"
+            echo "  5. Investigate application cleanup logic"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, health]
+      when: resource_check.rc is defined
+
     - name: "[Phase 5] Update Summary (Resource Health)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL' if resource_check.rc != 0 else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL - high QPs or orphaned procs, clean up' if resource_check.rc != 0 else 'PASS')] }}"
       tags: [phase5, health]
 
   post_tasks:

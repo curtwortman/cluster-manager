@@ -7,3 +7,5 @@ config/
 *.log
 *.png
 *.txt
+.agent
+__pycache__

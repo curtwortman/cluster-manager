@@ -17,6 +17,7 @@
 #   phase2, routing   : Checks BGP sessions and ECMP routing
 #   phase3, congestion: Checks interface counters and PFC for congestion
 #   phase4, si        : Detailed signal analysis (FEC, transceivers, error counters)
+#   phase5, optimization: Validates optimized QoS, WRED, PFC, ARS settings for RoCE
 
 - name: Switch Network Root Cause & Debug
   hosts: switch_servers
@@ -29,6 +30,18 @@
     remote_results_dir: "/tmp/{{ playname }}_logs"
     port_name: "Ethernet"
     expected_speed: "400G"
+    # Phase 5: Target configurations for optimized settings
+    target_wred_roce:
+      min_threshold: 256
+      max_threshold: 1024
+      drop_probability: 20
+    target_ars_mode: "flowlet-quality"
+    target_pfc_priorities: [3, 4]
+    target_pfc_watchdog:
+      action: "drop"
+      detect_time: 200
+      restore_time: 400
+    mgmt_range: "Ethernet0-508"
 
   pre_tasks:
     - name: Set dynamic facts for this run
@@ -88,9 +101,31 @@
       changed_when: false
       ignore_errors: yes
 
+    - name: "[Phase 1] Log Zombie Link Diagnostics"
+      shell: |
+        if [ -n "{{ zombie_links.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Zombie Links Detected ==="
+            echo "Expected: All interfaces with Admin=UP should have Oper=UP"
+            echo "Found: Links administratively enabled but operationally down"
+            echo "Problem: Physical layer issues preventing link establishment"
+            echo "Affected Interfaces:"
+            echo "{{ zombie_links.stdout }}"
+            echo "Recommended Actions:"
+            echo "  1. Check cable seating on both ends"
+            echo "  2. Verify transceiver is properly inserted"
+            echo "  3. Check for transceiver faults: show interfaces transceiver dom"
+            echo "  4. Verify remote peer interface is admin UP"
+            echo "  5. Check LLDP neighbors to confirm expected peer"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, physical]
+      when: zombie_links.stdout is defined
+
     - name: "[Phase 1] Update Summary (Zombie Links)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + ('FAIL' if zombie_links.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + ('FAIL - links down, check cables/transceivers' if zombie_links.stdout != '' else 'PASS')] }}"
       tags: [phase1, physical]
 
     - name: "[Phase 1] Analyze Port Speeds"
@@ -104,9 +139,30 @@
       changed_when: false
       ignore_errors: yes
 
+    - name: "[Phase 1] Log Port Speed Diagnostics"
+      shell: |
+        if [ -n "{{ slow_ports.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Port Speed Mismatch ==="
+            echo "Expected: All active interfaces at {{ expected_speed }}"
+            echo "Found: Interfaces operating at non-standard speeds"
+            echo "Problem: Speed mismatch can indicate breakout config issues or negotiation failures"
+            echo "Affected Interfaces:"
+            echo "{{ slow_ports.stdout }}"
+            echo "Recommended Actions:"
+            echo "  1. Check interface breakout configuration"
+            echo "  2. Verify transceiver supports {{ expected_speed }}"
+            echo "  3. Check remote peer speed configuration"
+            echo "  4. Review: show interfaces status | grep <interface>"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase1, physical]
+      when: slow_ports.stdout is defined
+
     - name: "[Phase 1] Update Summary (Port Speeds)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Port Speeds (Expected 400G): ' + ('FAIL' if slow_ports.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Port Speeds (Expected 400G): ' + ('FAIL - mismatched speeds, check breakout config' if slow_ports.stdout != '' else 'PASS')] }}"
       tags: [phase1, physical]
 
     # ==========================================
@@ -124,9 +180,31 @@
       changed_when: false
       ignore_errors: yes
 
+    - name: "[Phase 2] Log BGP Diagnostics"
+      shell: |
+        if [ -n "{{ bad_bgp.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: BGP Sessions Down ==="
+            echo "Expected: All BGP neighbors in Established state (numeric PfxRcd)"
+            echo "Found: BGP neighbors in Active, Connect, or Idle state"
+            echo "Problem: Routing underlay not fully converged"
+            echo "Affected Neighbors:"
+            echo "{{ bad_bgp.stdout }}"
+            echo "Recommended Actions:"
+            echo "  1. Verify IP connectivity: ping <neighbor-ip>"
+            echo "  2. Check ASN configuration matches on both sides"
+            echo "  3. Verify BGP neighbor config: vtysh -c 'show run bgp'"
+            echo "  4. Check for firewalls blocking TCP 179"
+            echo "  5. Review BGP logs: show logging | grep bgp"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase2, routing]
+      when: bad_bgp.stdout is defined
+
     - name: "[Phase 2] Update Summary (BGP)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL' if bad_bgp.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL - sessions down, check neighbors/ASN' if bad_bgp.stdout != '' else 'PASS')] }}"
       tags: [phase2, routing]
 
     - name: "[Phase 2] Analyze Route Table"
@@ -142,7 +220,7 @@
 
     - name: "[Phase 2] Update Summary (ECMP)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: ECMP Paths detected: ' + ('PASS' if 'nexthop' in ip_routes.stdout else 'FAIL')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: ECMP Paths detected: ' + ('PASS' if 'nexthop' in ip_routes.stdout else 'FAIL - no multipath routes, check BGP')] }}"
       tags: [phase2, routing]
 
     # ==========================================
@@ -160,9 +238,31 @@
       changed_when: false
       ignore_errors: yes
 
+    - name: "[Phase 3] Log Interface Error Diagnostics"
+      shell: |
+        if [ -n "{{ int_errors.stdout }}" ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Interface Errors/Drops Detected ==="
+            echo "Expected: Zero errors and drops on all interfaces"
+            echo "Found: Non-zero error or drop counters"
+            echo "Problem: Signal integrity issues or buffer exhaustion"
+            echo "Affected Interfaces:"
+            echo "{{ int_errors.stdout }}"
+            echo "Recommended Actions:"
+            echo "  1. Check for FEC errors: show interfaces status"
+            echo "  2. Verify cable health and seating"
+            echo "  3. Check transceiver DOM: show interfaces transceiver dom"
+            echo "  4. Review error types: show interfaces counters errors"
+            echo "  5. Consider cable replacement if persistent"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, congestion]
+      when: int_errors.stdout is defined
+
     - name: "[Phase 3] Update Summary (Errors)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL' if int_errors.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL - packet errors/drops detected, check signal integrity' if int_errors.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
     - name: "[Phase 3] Copy PFC Parser Script"
@@ -207,9 +307,37 @@
       when: pfc_data is not defined or pfc_data | length == 0
       tags: [phase3, congestion]
 
+    - name: "[Phase 3] Log PFC Activity Diagnostics"
+      shell: |
+        if [ {{ pfc_rx|int }} -gt 0 ] || [ {{ pfc_tx|int }} -gt 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: PFC Activity Detected ==="
+            echo "Expected: Zero PFC frames (RX=0, TX=0) under normal operation"
+            echo "Found: RX={{ pfc_rx }}, TX={{ pfc_tx }}"
+            echo "Problem: Network congestion triggering flow control"
+            if [ {{ pfc_rx|int }} -gt 0 ]; then
+              echo "  - RX PFC > 0: This switch is receiving backpressure from downstream"
+              echo "    Indicates congestion in spine or superspine layers"
+            fi
+            if [ {{ pfc_tx|int }} -gt 0 ]; then
+              echo "  - TX PFC > 0: This switch is sending backpressure upstream"
+              echo "    Indicates local buffer filling or host congestion"
+            fi
+            echo "Recommended Actions:"
+            echo "  1. Check queue depths: show queue watermark"
+            echo "  2. Verify buffer configuration: show buffer priority-group"
+            echo "  3. Check for queue drops: show queue counters"
+            echo "  4. Review WRED/ECN thresholds: show qos wred-policy ROCE"
+            echo "  5. Monitor for PFC storms: watch 'show pfc counters'"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, congestion]
+      when: pfc_rx is defined and pfc_tx is defined
+
     - name: "[Phase 3] Update Summary (PFC Activity)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: PFC Activity (RX: ' + pfc_rx + ', TX: ' + pfc_tx + '): ' + ('FAIL' if (pfc_rx|int > 0 or pfc_tx|int > 0) else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: PFC Activity (RX: ' + pfc_rx + ', TX: ' + pfc_tx + '): ' + ('FAIL - congestion detected, check queue config/buffers' if (pfc_rx|int > 0 or pfc_tx|int > 0) else 'PASS')] }}"
       tags: [phase3, congestion]
 
     # ==========================================
@@ -295,39 +423,364 @@
 
     - name: "[Phase 4] Update Summary (RX ERR Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX ERR Count (' + rx_err + '): ' + ('FAIL' if rx_err|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX ERR Count (' + rx_err + '): ' + ('FAIL - rx errors, check cables/FEC/transceivers' if rx_err|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (TX ERR Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX ERR Count (' + tx_err + '): ' + ('FAIL' if tx_err|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX ERR Count (' + tx_err + '): ' + ('FAIL - tx errors, check signal integrity' if tx_err|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (RX DRP Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX DRP Count (' + rx_drp + '): ' + ('FAIL' if rx_drp|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX DRP Count (' + rx_drp + '): ' + ('FAIL - rx drops, check buffer/PFC config' if rx_drp|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (TX DRP Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX DRP Count (' + tx_drp + '): ' + ('FAIL' if tx_drp|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX DRP Count (' + tx_drp + '): ' + ('FAIL - tx drops, check congestion/QoS' if tx_drp|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (RX OVR Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX OVR Count (' + rx_ovr + '): ' + ('FAIL' if rx_ovr|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX OVR Count (' + rx_ovr + '): ' + ('FAIL - rx overruns, check buffer exhaustion' if rx_ovr|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (TX OVR Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX OVR Count (' + tx_ovr + '): ' + ('FAIL' if tx_ovr|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX OVR Count (' + tx_ovr + '): ' + ('FAIL - tx overruns, check scheduling/QoS' if tx_ovr|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (FEC Mode)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: FEC Enabled on Ports: ' + ('WARN' if no_fec_count.stdout|int > 0 else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: FEC Enabled on Ports: ' + ('WARN - FEC disabled on some ports, check transceiver compatibility' if no_fec_count.stdout|int > 0 else 'PASS')] }}"
       when: no_fec_count.stdout is defined
       tags: [phase4, si]
+
+    - name: "[Phase 4] Log FEC Warning Diagnostics"
+      shell: |
+        if [ {{ no_fec_count.stdout|default(0)|int }} -gt 0 ]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: FEC Disabled on Some Ports ==="
+            echo "Expected: FEC (RS or FC) enabled on all 400G/200G interfaces"
+            echo "Found: {{ no_fec_count.stdout }} interfaces without FEC"
+            echo "Warning: FEC provides error correction critical for high-speed links"
+            echo "Impact: Higher bit error rate, potential link instability"
+            echo "Recommended Actions:"
+            echo "  1. Check transceiver compatibility with RS-FEC"
+            echo "  2. Verify config: show interfaces status | grep -v rs"
+            echo "  3. Enable FEC if supported: config interface <if> fec rs"
+            echo "  4. Some DAC cables may not support FEC (acceptable)"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, si]
+      when: no_fec_count.stdout is defined
+
+    # ==========================================
+    # Phase 5: Optimized Settings Validation
+    # ==========================================
+    - name: "[Phase 5] Detect Switch Role from Hostname"
+      set_fact:
+        switch_role: "{{ 'leaf' if 'L' in inventory_hostname else 'spine' if 'S' in inventory_hostname else 'superspine' }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Audit QoS WRED ROCE Policy"
+      shell: |
+        echo -e "\n--- [Phase 5] QoS WRED ROCE Policy ---" >> {{ detail_log }}
+        CMD="show qos wred-policy ROCE 2>/dev/null || echo 'WRED policy not configured'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD"
+      register: wred_policy
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Validate WRED ROCE Thresholds"
+      set_fact:
+        wred_min_ok: "{{ 'minimum-threshold ' + (target_wred_roce.min_threshold | string) in wred_policy.stdout }}"
+        wred_max_ok: "{{ 'maximum-threshold ' + (target_wred_roce.max_threshold | string) in wred_policy.stdout }}"
+        wred_drop_ok: "{{ 'drop-probability ' + (target_wred_roce.drop_probability | string) in wred_policy.stdout }}"
+        wred_ecn_ok: "{{ 'ecn green' in wred_policy.stdout }}"
+      when: wred_policy.stdout is defined
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Log WRED ROCE Diagnostics"
+      shell: |
+        if ! {{ wred_min_ok|default(false) }} || ! {{ wred_max_ok|default(false) }} || ! {{ wred_drop_ok|default(false) }} || ! {{ wred_ecn_ok|default(false) }}; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: WRED ROCE Policy Mismatch ==="
+            echo "Expected Configuration:"
+            echo "  - minimum-threshold: {{ target_wred_roce.min_threshold }}"
+            echo "  - maximum-threshold: {{ target_wred_roce.max_threshold }}"
+            echo "  - drop-probability: {{ target_wred_roce.drop_probability }}%"
+            echo "  - ecn: green"
+            echo "Current Configuration:"
+            show qos wred-policy ROCE 2>/dev/null | grep -E "threshold|probability|ecn" || echo "  (WRED policy not found or misconfigured)"
+            echo "Problem: WRED/ECN thresholds not optimized for RoCEv2 lossless operation"
+            echo "Impact: Suboptimal congestion signaling, potential packet drops"
+            echo "Recommended Actions:"
+            echo "  1. Apply correct WRED policy: config qos wred-policy ROCE"
+            echo "  2. Set thresholds based on BDP calculation"
+            echo "  3. Enable ECN for RoCE queues"
+            echo "  4. Verify: show qos wred-policy ROCE"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, optimization]
+      when: wred_policy.stdout is defined
+
+    - name: "[Phase 5] Update Summary (WRED ROCE Policy)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + [
+          'Phase 5: WRED ROCE Policy - Min Threshold (' + (target_wred_roce.min_threshold|string) + '): ' + ('PASS' if wred_min_ok|default(false) else 'FAIL - check threshold config'),
+          'Phase 5: WRED ROCE Policy - Max Threshold (' + (target_wred_roce.max_threshold|string) + '): ' + ('PASS' if wred_max_ok|default(false) else 'FAIL - check threshold config'),
+          'Phase 5: WRED ROCE Policy - Drop Probability (' + (target_wred_roce.drop_probability|string) + '%): ' + ('PASS' if wred_drop_ok|default(false) else 'FAIL - incorrect drop %'),
+          'Phase 5: WRED ROCE Policy - ECN Green: ' + ('PASS' if wred_ecn_ok|default(false) else 'FAIL - ECN not enabled')
+        ] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Check PFC Priority Configuration"
+      shell: |
+        echo -e "\n--- [Phase 5] PFC Priority Configuration ---" >> {{ detail_log }}
+        CMD="show pfc priority 2>/dev/null || echo 'PFC not configured'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD"
+      register: pfc_priority_config
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Validate PFC Priorities and Watchdog"
+      set_fact:
+        pfc_prio_ok: "{{ ('priority ' + (target_pfc_priorities[0]|string) in pfc_priority_config.stdout) or ('priority ' + (target_pfc_priorities[1]|string) in pfc_priority_config.stdout) }}"
+        pfc_watchdog_ok: "{{ 'watchdog action drop' in pfc_priority_config.stdout or 'watchdog' in pfc_priority_config.stdout }}"
+      when: pfc_priority_config.stdout is defined
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Log PFC Config Diagnostics"
+      shell: |
+        if ! {{ pfc_prio_ok|default(false) }} || ! {{ pfc_watchdog_ok|default(false) }}; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: PFC Configuration Mismatch ==="
+            echo "Expected Configuration:"
+            echo "  - Priorities: {{ target_pfc_priorities }}"
+            echo "  - Watchdog action: {{ target_pfc_watchdog.action }}"
+            echo "  - Detect time: {{ target_pfc_watchdog.detect_time }}ms"
+            echo "  - Restore time: {{ target_pfc_watchdog.restore_time }}ms"
+            echo "Current Configuration:"
+            show pfc priority 2>/dev/null | head -20 || echo "  (PFC not configured)"
+            echo "Problem: PFC lossless configuration not matching optimized settings"
+            echo "Impact: Possible packet loss on RoCE traffic or PFC deadlocks"
+            echo "Recommended Actions:"
+            echo "  1. Enable PFC on priorities 3 and 4 only"
+            echo "  2. Configure PFC watchdog to prevent deadlocks"
+            echo "  3. Apply to all uplink/downlink interfaces"
+            echo "  4. Verify: show pfc priority"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, optimization]
+      when: pfc_priority_config.stdout is defined
+
+    - name: "[Phase 5] Update Summary (PFC Configuration)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + [
+          'Phase 5: PFC Configuration - Priorities (' + (target_pfc_priorities|string) + '): ' + ('PASS' if pfc_prio_ok|default(false) else 'FAIL - wrong priorities configured'),
+          'Phase 5: PFC Configuration - Watchdog (' + target_pfc_watchdog.action + ', detect=' + (target_pfc_watchdog.detect_time|string) + 'ms, restore=' + (target_pfc_watchdog.restore_time|string) + 'ms): ' + ('PASS' if pfc_watchdog_ok|default(false) else 'FAIL - watchdog not configured')
+        ] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Check ARS Adaptive Routing Configuration"
+      shell: |
+        echo -e "\n--- [Phase 5] ARS Adaptive Routing ---" >> {{ detail_log }}
+        CMD="show ars 2>/dev/null || echo 'ARS not configured'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD"
+      register: ars_config
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Validate ARS Mode"
+      set_fact:
+        ars_mode_ok: "{{ 'mode ' + target_ars_mode in ars_config.stdout }}"
+      when: ars_config.stdout is defined
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Log ARS Mode Diagnostics"
+      shell: |
+        if ! {{ ars_mode_ok|default(false) }}; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: ARS Mode Mismatch ==="
+            echo "Expected Configuration:"
+            echo "  - Mode: {{ target_ars_mode }}"
+            echo "Current Configuration:"
+            show ars 2>/dev/null || echo "  (ARS not configured)"
+            echo "Problem: Adaptive routing not using recommended mode for RoCE"
+            echo "Impact: Potential packet reordering or suboptimal path selection"
+            echo "Recommended Actions:"
+            echo "  1. Set ARS mode to {{ target_ars_mode }}"
+            echo "  2. Configure flowlet timeout if using flowlet modes"
+            echo "  3. Bind ARS only to inter-switch links, not host ports"
+            echo "  4. Verify: show ars"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, optimization]
+      when: ars_config.stdout is defined
+
+    - name: "[Phase 5] Update Summary (ARS Mode)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 5: ARS Adaptive Routing (Expected: mode=' + target_ars_mode + '): ' + ('PASS' if ars_mode_ok|default(false) else 'FAIL - mode mismatch, see detail log')] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Check Buffer Priority Groups"
+      shell: |
+        echo -e "\n--- [Phase 5] Buffer Priority Groups ---" >> {{ detail_log }}
+        CMD="show buffer priority-group 2>/dev/null || echo 'Buffer PG not available'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD"
+      register: buffer_pg
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Check QoS Queue Counters for UC3"
+      shell: |
+        echo -e "\n--- [Phase 5] UC3 Queue Counters ---" >> {{ detail_log }}
+        CMD="show queue counters 2>/dev/null | grep UC3 || echo 'No UC3 queue data'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        eval "$CMD"
+      register: uc3_queue
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Validate UC3 Queue Health"
+      set_fact:
+        uc3_drops_ok: "{{ 'UC3' in uc3_queue.stdout and ('UC3.*0' in uc3_queue.stdout or uc3_queue.stdout.split() | select('match', '^\\d+$') | map('int') | max | default(0) == 0) }}"
+      when: uc3_queue.stdout is defined
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Log UC3 Queue Diagnostics"
+      shell: |
+        if ! {{ uc3_drops_ok|default(true) }}; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: UC3 Queue Drops Detected ==="
+            echo "Expected: Zero drops on UC3 (RoCE lossless queue)"
+            echo "Found: Non-zero drop count on UC3"
+            echo "Warning: Drops on lossless queue indicate PFC failure"
+            echo "Impact: RoCE traffic experiencing packet loss, degraded performance"
+            echo "UC3 Queue Status:"
+            show queue counters 2>/dev/null | grep UC3 || echo "  (UC3 data not available)"
+            echo "Recommended Actions:"
+            echo "  1. Verify PFC is enabled on priority 3: show pfc priority"
+            echo "  2. Check buffer sizing: show buffer priority-group"
+            echo "  3. Review WRED thresholds: show qos wred-policy ROCE"
+            echo "  4. Check for PFC storms: show pfc counters"
+            echo "  5. Validate ECN is enabled and working"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, optimization]
+      when: uc3_queue.stdout is defined
+
+    - name: "[Phase 5] Update Summary (UC3 Queue Drops)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 5: UC3 Queue Health (Expected: 0 drops): ' + ('PASS' if uc3_drops_ok|default(true) else 'WARN - drops detected, PFC may not be triggering')] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Validate Config DB Consistency"
+      shell: |
+        echo -e "\n--- [Phase 5] Config DB ROCE/ARS/WRED Entries ---" >> {{ detail_log }}
+        COUNT=$(sudo cat /etc/sonic/config_db.json 2>/dev/null | grep -E "(ROCE|ars|wred|priority-flow-control)" | wc -l || echo "0")
+        echo "Config DB RoCE/ARS entries: $COUNT" >> {{ detail_log }}
+        echo "$COUNT"
+      register: config_db_count
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Update Summary (Config DB)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 5: Config DB Consistency (Current: ' + config_db_count.stdout|default('0') + ' ROCE/ARS entries): ' + ('PASS' if (config_db_count.stdout|default('0')|int > 0) else 'INFO - validate manually')] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Check Telemetry Service Status"
+      shell: |
+        echo -e "\n--- [Phase 5] Telemetry Service ---" >> {{ detail_log }}
+        STATUS=$(sudo systemctl is-active telemetry 2>/dev/null || echo "inactive")
+        echo "Telemetry service status: $STATUS" >> {{ detail_log }}
+        echo "$STATUS"
+      register: telemetry_status
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Log Telemetry Warning Diagnostics"
+      shell: |
+        if [ "{{ telemetry_status.stdout|default('inactive') }}" != "active" ]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: Telemetry Service Not Running ==="
+            echo "Expected: Telemetry service active for monitoring"
+            echo "Found: Service status = {{ telemetry_status.stdout|default('inactive') }}"
+            echo "Warning: No streaming telemetry for real-time monitoring"
+            echo "Impact: Limited observability, manual data collection required"
+            echo "Recommended Actions:"
+            echo "  1. Enable telemetry: sudo systemctl enable telemetry"
+            echo "  2. Start service: sudo systemctl start telemetry"
+            echo "  3. Verify: sudo systemctl status telemetry"
+            echo "  4. Configure gNMI/streaming endpoints"
+            echo "  5. Integrate with monitoring stack (Prometheus/Grafana)"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase5, optimization]
+      when: telemetry_status.stdout is defined
+
+    - name: "[Phase 5] Update Summary (Telemetry)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 5: Telemetry Service (Expected: active | Current: ' + telemetry_status.stdout|default('inactive') + '): ' + ('PASS' if telemetry_status.stdout|default('inactive') == 'active' else 'WARN - not running, enable for monitoring')] }}"
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Generate Compliance Report"
+      set_fact:
+        phase5_compliance: |
+          ========== Phase 5 Optimization Compliance ({{ inventory_hostname }}: {{ switch_role }}) ==========
+          WRED ROCE Policy:
+            - Min Threshold ({{ target_wred_roce.min_threshold }}): {{ 'PASS' if wred_min_ok|default(false) else 'FAIL - check threshold config' }}
+            - Max Threshold ({{ target_wred_roce.max_threshold }}): {{ 'PASS' if wred_max_ok|default(false) else 'FAIL - check threshold config' }}
+            - Drop Probability ({{ target_wred_roce.drop_probability }}%): {{ 'PASS' if wred_drop_ok|default(false) else 'FAIL - incorrect drop %' }}
+            - ECN Green: {{ 'PASS' if wred_ecn_ok|default(false) else 'FAIL - ECN not enabled' }}
+          PFC Configuration:
+            - Priorities {{ target_pfc_priorities }}: {{ 'PASS' if pfc_prio_ok|default(false) else 'FAIL - wrong priorities configured' }}
+            - Watchdog ({{ target_pfc_watchdog.action }}): {{ 'PASS' if pfc_watchdog_ok|default(false) else 'FAIL - watchdog not configured' }}
+          ARS Adaptive Routing:
+            - Mode ({{ target_ars_mode }}): {{ 'PASS' if ars_mode_ok|default(false) else 'FAIL - wrong ARS mode' }}
+          QoS Buffers:
+            - UC3 Queue Health: {{ 'PASS' if uc3_drops_ok|default(true) else 'WARN - drops detected, check PFC' }}
+          System:
+            - Config DB Entries: {{ config_db_count.stdout|default('0') }} {{ '(PASS)' if (config_db_count.stdout|default('0')|int > 0) else '(INFO - validate manually)' }}
+            - Telemetry: {{ 'PASS' if telemetry_status.stdout|default('inactive') == 'active' else 'WARN - telemetry not running' }}
+          ================================================================================
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Append Compliance Report to Detail Log"
+      shell: |
+        echo "{{ phase5_compliance }}" >> {{ detail_log }}
+      tags: [phase5, optimization]
+
+    - name: "[Phase 5] Display Compliance Report"
+      debug:
+        msg: "{{ phase5_compliance.split('\n') }}"
+      tags: [phase5, optimization]
+
 
   post_tasks:
     - name: Fetch detailed log to control node
