@@ -1310,8 +1310,140 @@
       run_once: true
       tags: [always]
 
+    # Collect NIC details for failure reporting
+    - name: Gather NIC Interface Details
+      shell: |
+        # Get RSFEC errors from nicctl (all ports at once)
+        declare -A fec_map
+        port_idx=0
+        while IFS= read -r line; do
+          fec_count=$(echo "$line" | awk '{print $2}')
+          fec_map[$port_idx]=$fec_count
+          ((port_idx++))
+        done < <(nicctl show port statistics 2>/dev/null | grep "RSFEC_UNCORRECTABLE_WORD" || true)
+
+        # Track if we found any NICs
+        nic_count=0
+
+        # Get Pollara NIC device information (vendor ID 1dd8)
+        # Method 1: Try via lspci and map to network interfaces
+        for pci_dev in $(lspci -D -d 1dd8: 2>/dev/null | awk '{print $1}'); do
+          # Find network interface for this PCI device
+          iface=$(ls -1 /sys/bus/pci/devices/$pci_dev/net 2>/dev/null | head -1)
+          if [ -n "$iface" ]; then
+            ((nic_count++))
+            bdf=$pci_dev
+            mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
+            # Find RDMA device and extract port number
+            rdma_dev=$(ls -1 /sys/bus/pci/devices/$pci_dev/infiniband 2>/dev/null | head -1)
+            [ -z "$rdma_dev" ] && rdma_dev="N/A"
+            # Extract port index from ionic_N device name
+            if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
+              port_num="${BASH_REMATCH[1]}"
+              fec_errors="${fec_map[$port_num]:-0}"
+            else
+              port_num="N/A"
+              fec_errors="0"
+            fi
+            # Get link status and IP address
+            link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+            ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
+            # Get port UUID from RDMA device
+            if [ "$rdma_dev" != "N/A" ]; then
+              port_uuid=$(cat /sys/class/infiniband/$rdma_dev/ports/1/gids/0 2>/dev/null | sed 's/://g' | tail -c 17 || echo "N/A")
+            else
+              port_uuid="N/A"
+            fi
+            echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
+          fi
+        done
+
+        # Method 2: Fallback - check all network interfaces if Method 1 found nothing
+        if [ $nic_count -eq 0 ]; then
+          for iface in $(ls /sys/class/net 2>/dev/null); do
+            if [ -L "/sys/class/net/$iface/device" ]; then
+              vendor=$(cat /sys/class/net/$iface/device/vendor 2>/dev/null || echo "")
+              if [ "$vendor" = "0x1dd8" ]; then
+                bdf=$(readlink -f /sys/class/net/$iface/device | awk -F'/' '{print $NF}')
+                mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
+                rdma_dev=$(ls -1 /sys/class/net/$iface/device/infiniband 2>/dev/null | head -1)
+                [ -z "$rdma_dev" ] && rdma_dev="N/A"
+                # Extract port index from ionic_N device name
+                if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
+                  port_num="${BASH_REMATCH[1]}"
+                  fec_errors="${fec_map[$port_num]:-0}"
+                else
+                  port_num="N/A"
+                  fec_errors="0"
+                fi
+                # Get link status and IP address
+                link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+                ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
+                # Get port UUID from RDMA device
+                if [ "$rdma_dev" != "N/A" ]; then
+                  port_uuid=$(cat /sys/class/infiniband/$rdma_dev/ports/1/gids/0 2>/dev/null | sed 's/://g' | tail -c 17 || echo "N/A")
+                else
+                  port_uuid="N/A"
+                fi
+                echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
+              fi
+            fi
+          done
+        fi
+      register: nic_details
+      args:
+        executable: /bin/bash
+      changed_when: false
+      failed_when: false
+      tags: [always]
+
+    # Build failure data structure
+    - name: Build Failure Report Data
+      set_fact:
+        failure_report:
+          hostname: "{{ ansible_hostname }}"
+          fqdn: "{{ inventory_hostname }}"
+          timestamp: "{{ datetime }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
+          has_failures: "{{ 'FAIL' in (net_debug_summary | join(' ')) }}"
+          has_warnings: "{{ 'WARN' in (net_debug_summary | join(' ')) }}"
+          failed_checks: "{{ net_debug_summary | select('search', 'FAIL') | list }}"
+          warning_checks: "{{ net_debug_summary | select('search', 'WARN') | list }}"
+          nic_interfaces: "{{ nic_details.stdout_lines | default([]) }}"
+      tags: [always]
+
+    # Write failure report to JSON file (one per node)
+    - name: Write Failure Report to File
+      copy:
+        content: "{{ failure_report | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/failure_report.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [always]
+
+
+
+    # Generate consolidated failure summary (run once on localhost)
+    - name: Generate Consolidated Failure Summary Report
+      command: "{{ playbook_dir }}/scripts/net_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      register: failure_summary_report
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      tags: [always]
+
+    - name: Display Failure Summary Report Location
+      debug:
+        msg:
+          - "================================================================================"
+          - "  CONSOLIDATED FAILURE SUMMARY REPORT GENERATED:"
+          - "  {{ failure_summary_report.stdout }}"
+          - "================================================================================"
+      delegate_to: localhost
+      run_once: true
+      tags: [always]
+
     - name: Fail if any health checks returned FAIL
       fail:
-        msg: "One or more health check phases failed on {{ inventory_hostname }}. See summary above."
+        msg: "One or more health check phases failed on {{ inventory_hostname }}. See summary above and consolidated report: {{ failure_summary_report.stdout }}"
       when: "'FAIL' in (net_debug_summary | join(' '))"
       tags: [always]
