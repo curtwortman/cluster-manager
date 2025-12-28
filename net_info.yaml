@@ -55,7 +55,7 @@
     playname: "net_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "./results/{{ playname }}"
-    combined_log: "{{ remote_results_dir }}/rccl_diag.{{ datetime }}.txt"
+    combined_log: "{{ remote_results_dir }}/net_info.{{ datetime }}.log"
     local_netplan_dir: "./results/netplan"
 
   tasks:
@@ -233,6 +233,8 @@
         lspci -d 15b3: -vvv >> "$tmp_detail" 2>&1
         echo -e "\n===== NETWORK SYSCTL =====\n" >> "$tmp_detail"
         sysctl net.core >> "$tmp_detail"
+        echo -e "\n===== LSHW (Network) =====\n" >> "$tmp_detail"
+        lshw -c network -businfo >> "$tmp_detail" 2>&1
 
         border=$(printf '=%.0s' {1..119})
         {
@@ -251,7 +253,138 @@
         rm -f "$tmp_sum" "$tmp_detail" "{{ remote_results_dir }}/basic_summary_temp.txt"
       args:
         executable: /bin/bash
+      become: yes
       tags: detailed
+
+    # ==========================================
+    # JSON Summary (net_info_summary)
+    # ==========================================
+    - name: Capture lshw network businfo
+      shell: "lshw -c network -businfo"
+      become: yes
+      register: lshw_out
+      changed_when: false
+      failed_when: false
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Capture nicctl json
+      shell: "nicctl show port --json 2>/dev/null || echo '{}'"
+      become: yes
+      register: nicctl_json
+      changed_when: false
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Gather NIC Interface Details
+      shell: |
+        # Get RSFEC errors from nicctl (all ports at once)
+        declare -A fec_map
+        port_idx=0
+        while IFS= read -r line; do
+          fec_count=$(echo "$line" | awk '{print $2}')
+          fec_map[$port_idx]=$fec_count
+          ((port_idx++))
+        done < <(nicctl show port statistics 2>/dev/null | grep "RSFEC_UNCORRECTABLE_WORD" || true)
+
+        # Get Port UUIDs from nicctl (map MAC -> UUID) using Python to parse JSON
+        uuid_map_str=$(nicctl show port --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); [print(p["status"]["mac_address"].strip().lower()+" "+n["id"]) for n in d.get("nic",[]) for p in n.get("port",[]) if "status" in p and "mac_address" in p["status"]]' 2>/dev/null || true)
+
+        declare -A uuid_map
+        while read -r mapped_mac mapped_uuid; do
+            if [ -n "$mapped_mac" ]; then
+                uuid_map["$mapped_mac"]="$mapped_uuid"
+            fi
+        done <<< "$uuid_map_str"
+
+        # Track if we found any NICs
+        nic_count=0
+
+        # Get Pollara NIC device information (vendor ID 1dd8)
+        # Method 1: Try via lspci and map to network interfaces
+        for pci_dev in $(lspci -D -d 1dd8: 2>/dev/null | awk '{print $1}'); do
+          # Find network interface for this PCI device
+          iface=$(ls -1 /sys/bus/pci/devices/$pci_dev/net 2>/dev/null | head -1)
+          if [ -n "$iface" ]; then
+            ((nic_count++))
+            bdf=$pci_dev
+            mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
+            # Find RDMA device and extract port number
+            rdma_dev=$(ls -1 /sys/bus/pci/devices/$pci_dev/infiniband 2>/dev/null | head -1)
+            [ -z "$rdma_dev" ] && rdma_dev="N/A"
+            # Extract port index from ionic_N device name
+            if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
+              port_num="${BASH_REMATCH[1]}"
+              fec_errors="${fec_map[$port_num]:-0}"
+            else
+              port_num="N/A"
+              fec_errors="0"
+            fi
+            # Get link status and IP address
+            link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+            ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
+
+            # Get port UUID from map using MAC
+            port_uuid="${uuid_map[$mac]:-N/A}"
+
+            echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
+          fi
+        done
+
+        # Method 2: Fallback - check all network interfaces if Method 1 found nothing
+        if [ $nic_count -eq 0 ]; then
+          for iface in $(ls /sys/class/net 2>/dev/null); do
+            if [ -L "/sys/class/net/$iface/device" ]; then
+              vendor=$(cat /sys/class/net/$iface/device/vendor 2>/dev/null || echo "")
+              if [ "$vendor" = "0x1dd8" ]; then
+                bdf=$(readlink -f /sys/class/net/$iface/device | awk -F'/' '{print $NF}')
+                mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
+                rdma_dev=$(ls -1 /sys/class/net/$iface/device/infiniband 2>/dev/null | head -1)
+                [ -z "$rdma_dev" ] && rdma_dev="N/A"
+                # Extract port index from ionic_N device name
+                if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
+                  port_num="${BASH_REMATCH[1]}"
+                  fec_errors="${fec_map[$port_num]:-0}"
+                else
+                  port_num="N/A"
+                  fec_errors="0"
+                fi
+                # Get link status and IP address
+                link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+                ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
+
+                # Get port UUID from map using MAC
+                port_uuid="${uuid_map[$mac]:-N/A}"
+
+                echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
+              fi
+            fi
+          done
+        fi
+      register: nic_details
+      args:
+        executable: /bin/bash
+      changed_when: false
+      failed_when: false
+      become: yes
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Build Net Info Summary Data
+      set_fact:
+        node_info_summary:
+          hostname: "{{ ansible_hostname }}"
+          host: "{{ ansible_host | default(inventory_hostname) }}"
+          timestamp: "{{ datetime }}"
+          basic_summary: "{{ basic_info.stdout_lines | default([]) }}"
+          lshw_businfo: "{{ lshw_out.stdout_lines | default([]) }}"
+          nic_interfaces: "{{ nic_details.stdout_lines | default([]) }}"
+          port: "{{ nicctl_json.stdout | from_json }}"
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Write Net Info Summary to File
+      copy:
+        content: "{{ node_info_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_info_summary.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [detailed, detailed_json, basic, always]
 
     - name: Fetch combined diagnostic log to control node
       fetch:
@@ -269,9 +402,11 @@
         nicctl show port > {{ remote_results_dir }}/port_summary.txt
         nicctl show port statistics --json > {{ remote_results_dir }}/port_stats.json
         nicctl show port --json > {{ remote_results_dir }}/port_info.json
-        nicctl show version --json > {{ remote_results_dir }}/firmware_info.json
+        # Combine firmware and host-software info into one JSON object
+        echo "{\"firmware\": $(nicctl show version firmware --json --detail 2>/dev/null || echo '{}'), \"host_software\": $(nicctl show version host-software --json 2>/dev/null || echo '{}')}" > {{ remote_results_dir }}/firmware_info.json
       tags: detailed
       ignore_errors: true
+      become: yes
 
     - name: Fetch Detailed NIC Configuration Dumps
       fetch:
@@ -286,6 +421,7 @@
         - firmware_info.json
       tags: detailed
       ignore_errors: true
+      become: yes
 
     # ==========================================
     # JSON Capture
@@ -355,5 +491,5 @@
 
     - name: "Summary Location"
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/rccl_diag.{{ datetime }}.txt"
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_info.{{ datetime }}.log"
       tags: [detailed]

@@ -12,7 +12,7 @@ from datetime import datetime
 def load_reports(results_dir, timestamp):
     """Load all failure report JSON files for the given timestamp."""
     reports = []
-    pattern = f"{results_dir}/*/failure_report.{timestamp}.json"
+    pattern = f"{results_dir}/*/net_debug_summary.{timestamp}.json"
 
     for json_file in glob.glob(pattern):
         try:
@@ -120,7 +120,7 @@ def generate_report(results_dir, timestamp):
             status_code, status_icon, status_summary = get_status_summary(report)
 
             # Node header
-            f.write(f"{i}. [{status_code}] {status_icon} {report['hostname']} ({report['fqdn']})\n")
+            f.write(f"{i}. [{status_code}] {status_icon} {report['hostname']} ({report['host']})\n")
             f.write(f"    Status: {status_summary}\n")
             f.write(f"    Detail Log: {report['detail_log']}\n")
 

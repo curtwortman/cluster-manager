@@ -1406,26 +1406,35 @@
       failed_when: false
       tags: [always]
 
-    # Build failure data structure
-    - name: Build Failure Report Data
+    # Capture comprehensive NIC details
+    - name: Gather Comprehensive NIC Details (JSON)
+      shell: "nicctl show port --json 2>/dev/null || echo '{}'"
+      register: nicctl_json_output
+      changed_when: false
+      tags: [always]
+
+    # Build comprehensive debug data structure
+    - name: Build Comprehensive Report Data
       set_fact:
-        failure_report:
+        node_debug_summary:
           hostname: "{{ ansible_hostname }}"
-          fqdn: "{{ inventory_hostname }}"
+          host: "{{ ansible_host }}"
           timestamp: "{{ datetime }}"
           detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
           has_failures: "{{ 'FAIL' in (net_debug_summary | join(' ')) }}"
           has_warnings: "{{ 'WARN' in (net_debug_summary | join(' ')) }}"
+          all_checks: "{{ net_debug_summary }}"
           failed_checks: "{{ net_debug_summary | select('search', 'FAIL') | list }}"
           warning_checks: "{{ net_debug_summary | select('search', 'WARN') | list }}"
           nic_interfaces: "{{ nic_details.stdout_lines | default([]) }}"
+          port: "{{ nicctl_json_output.stdout | from_json }}"
       tags: [always]
 
-    # Write failure report to JSON file (one per node)
-    - name: Write Failure Report to File
+    # Write comprehensive report to JSON file (one per node)
+    - name: Write Comprehensive Report to File
       copy:
-        content: "{{ failure_report | to_nice_json }}"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/failure_report.{{ datetime }}.json"
+        content: "{{ node_debug_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_debug_summary.{{ datetime }}.json"
       delegate_to: localhost
       tags: [always]
 
