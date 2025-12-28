@@ -9,10 +9,10 @@ import sys
 from datetime import datetime
 
 
-def load_reports(results_dir, timestamp):
-    """Load all failure report JSON files for the given timestamp."""
+def load_reports(results_dir, timestamp, report_prefix):
+    """Load all report JSON files for the given timestamp and prefix."""
     reports = []
-    pattern = f"{results_dir}/*/net_debug_summary.{timestamp}.json"
+    pattern = f"{results_dir}/*/{report_prefix}_summary.{timestamp}.json"
 
     for json_file in glob.glob(pattern):
         try:
@@ -22,12 +22,17 @@ def load_reports(results_dir, timestamp):
             print(f"Error reading {json_file}: {e}", file=sys.stderr)
 
     # Sort by hostname
-    reports.sort(key=lambda x: x['hostname'])
+    reports.sort(key=lambda x: x.get('hostname', 'unknown'))
     return reports
 
 
 def get_status_summary(report):
     """Determine node status and return (status_code, status_label, check_summary)."""
+    # Net Info (No failure keys)
+    if 'has_failures' not in report:
+        return ('INFO', 'ℹ', 'node info collected')
+
+    # Net Debug
     if report['has_failures']:
         num_fails = len(report['failed_checks'])
         num_warns = len(report['warning_checks'])
@@ -45,72 +50,142 @@ def get_status_summary(report):
 
 def write_nic_table(f, report):
     """Write NIC details table for a node."""
-    if not report['nic_interfaces']:
-        f.write("      (No Pollara NICs detected)\n")
+    hostname = report.get('hostname', 'Unknown')
+
+    # Check if we have port data and it's not empty
+    if report.get('port') and report['port'].get('nic'):
+        # JSON-based generation using Ansible Facts (preferred)
+        f.write("Hostname                   Interface    BDF           MAC Address        Port UUID                             RDMA Dev  IP Address       Link   Speed  FEC Uncorr  TxBad   RxBad   TxPause  RxPause  Status\n")
+        f.write("─────────────────────────  ───────────  ────────────  ─────────────────  ────────────────────────────────────  ────────  ───────────────  ─────  ─────  ──────────  ──────  ──────  ───────  ───────  ──────\n")
+
+        # Build map of MAC -> Interface Details from 'interfaces' fact
+        # interfaces fact format: [{'iface': 'enp193s0', 'ip': '1.2.3.4', 'mac': '00:11:22...', 'rdma_dev': 'ioni_0', 'pci': '0000:c1:00.0'}]
+        mac_to_iface = {}
+        for iface in report.get('interfaces', []):
+            if 'mac' in iface and iface['mac'] != 'N/A':
+                mac_to_iface[iface['mac']] = iface
+
+        # Build map of UUID -> Stats from 'port_stats' fact
+        # port_stats format: {'nic': [{'id': 'uuid', 'port': [{'statistics': {'rsfec_uncorrectable_word': ...}}]}]}
+        uuid_to_stats = {}
+        if report.get('port_stats') and report['port_stats'].get('nic'):
+            for nic in report['port_stats'].get('nic', []):
+                nic_id = nic.get('id')
+                if nic_id and nic.get('port'):
+                    # Assume single port per NIC entry or take first
+                    stats = nic['port'][0].get('statistics', {})
+                    uuid_to_stats[nic_id] = stats
+
+        # Parse NICCTL Port JSON
+        # Structure: {'nic': [{'id': 'uuid', 'port': [{'status': {'mac_address': '...', ...}}]}]}
+        port_data = report['port']
+        for nic in port_data.get('nic', []):
+            port_uuid = nic.get('id', 'N/A')
+            for p in nic.get('port', []):
+                status = p.get('status', {})
+                mac = status.get('mac_address', 'N/A').strip().lower()
+                link = status.get('operational_status', 'N/A')
+                speed = status.get('port_speed', 'N/A')
+
+                # Default values
+                ifname = "Unknown"
+                bdf = "Unknown"
+                ip = "N/A"
+                rdma = "N/A"
+
+                # Match against system interfaces
+                if mac in mac_to_iface:
+                    details = mac_to_iface[mac]
+                    ifname = details.get('iface', 'Unknown')
+                    bdf = details.get('pci', 'Unknown')
+                    ip = details.get('ip', 'N/A')
+                    rdma = details.get('rdma_dev', 'N/A')
+
+                # Get Stats
+                stats = uuid_to_stats.get(port_uuid, {})
+                rsfec = stats.get('rsfec_uncorrectable_word', 'N/A')
+                tx_bad = stats.get('frames_tx_bad', 'N/A')
+                rx_bad = stats.get('frames_rx_bad_all', 'N/A')
+                tx_pause = stats.get('frames_tx_pause', 'N/A')
+                rx_pause = stats.get('frames_rx_pause', 'N/A')
+                port_status = 'BAD' if link == 'DOWN' or speed != '400G' or rsfec != '0' or tx_bad != '0' or rx_bad != '0' or tx_pause != '0' or rx_pause != '0' else 'GOOD'
+
+                f.write(f"{hostname:<26} {ifname:<12} {bdf:<13} {mac:<18} {port_uuid:<37} {rdma:<9} {ip:<16} {link:<6} {speed:<6} {rsfec:<11} {tx_bad:<7} {rx_bad:<7} {tx_pause:<8} {rx_pause:<8} {port_status:<6}\n")
         return
 
-    # Table header
-    f.write("      Interface    BDF           MAC Address        RDMA Dev  Port UUID                             IP Address       Link   FEC Uncorr\n")
-    f.write("      ───────────  ────────────  ─────────────────  ────────  ────────────────────────────────────  ───────────────  ─────  ──────────\n")
+    # Fallback: display basic interface info if available
+    if report.get('interfaces'):
+        f.write("Hostname                  Interface     BDF           MAC Address        RDMA Dev  IP Address       Status\n")
+        f.write("────────────────────────  ───────────  ────────────  ─────────────────  ────────  ───────────────  ──────\n")
+        for iface in report.get('interfaces', []):
+            ifname = iface.get('iface', 'Unknown')
+            bdf = iface.get('pci', 'Unknown')
+            mac = iface.get('mac', 'N/A')
+            rdma = iface.get('rdma_dev', 'N/A')
+            ip = iface.get('ip', 'N/A')
+            # Show only ionic interfaces (RDMA capable)
+            if iface.get('driver') == 'ionic':
+                f.write(f"{hostname:<26} {ifname:<12} {bdf:<13} {mac:<18} {rdma:<9} {ip:<16} (basic)\n")
+        return
 
-    # Table rows
-    for nic in report['nic_interfaces']:
-        parts = nic.split('|')
-        if len(parts) >= 9:
-            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9} {parts[8]:<37} {parts[5]:<16} {parts[6]:<6} {parts[7]:<10}\n")
-        elif len(parts) >= 4:
-            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9} N/A            N/A           N/A           N/A\n")
+    f.write("      (No Pollara NICs detected or missing details)\n")
 
 
 def write_check_details(f, report, status_code):
     """Write failed/warning check details if applicable."""
     if status_code == 'FAIL':
-        if report['failed_checks']:
+        if report.get('failed_checks'):
             f.write(f"    FAILED ({len(report['failed_checks'])}):\n")
             for check in report['failed_checks']:
                 f.write(f"      ✗ {check}\n")
-        if report['warning_checks']:
+        if report.get('warning_checks'):
             f.write(f"    WARNINGS ({len(report['warning_checks'])}):\n")
             for check in report['warning_checks']:
                 f.write(f"      ⚠ {check}\n")
     elif status_code == 'WARN':
-        if report['warning_checks']:
+        if report.get('warning_checks'):
             f.write(f"    WARNINGS ({len(report['warning_checks'])}):\n")
             for check in report['warning_checks']:
                 f.write(f"      ⚠ {check}\n")
 
 
-def generate_report(results_dir, timestamp):
+def generate_report(results_dir, timestamp, report_type='net_debug'):
     """Generate the consolidated summary report."""
-    report_file = f"{results_dir}/net_debug_summary.{timestamp}.log"
-    reports = load_reports(results_dir, timestamp)
+    report_file = f"{results_dir}/{report_type}_summary.{timestamp}.log"
+    reports = load_reports(results_dir, timestamp, report_type)
 
     if not reports:
-        print(f"No reports found in {results_dir}", file=sys.stderr)
+        print(f"No reports found in {results_dir} matching {report_type} and {timestamp}", file=sys.stderr)
         return None
 
-    # Calculate statistics
+    # Calculate statistics (only for debug type)
     total_nodes = len(reports)
-    failed_nodes = sum(1 for r in reports if r['has_failures'])
-    warning_nodes = sum(1 for r in reports if r['has_warnings'])
-    passing_nodes = total_nodes - failed_nodes
+    is_debug = (report_type == 'net_debug')
+
+    if is_debug:
+        failed_nodes = sum(1 for r in reports if r.get('has_failures'))
+        warning_nodes = sum(1 for r in reports if r.get('has_warnings'))
+        passing_nodes = total_nodes - failed_nodes # Fix logic: passing is what remains
+
+    title = report_type.replace('_', ' ').upper()
 
     # Generate report
     with open(report_file, 'w') as f:
         # Header
         f.write("=" * 100 + "\n")
-        f.write("   NET DEBUG SUMMARY REPORT\n")
+        f.write(f"   {title} REPORT\n")
         f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
         f.write(f"   Run ID: {timestamp}\n")
         f.write("=" * 100 + "\n\n")
 
-        # Summary statistics
-        f.write("SUMMARY STATISTICS:\n")
-        f.write(f"  Total Nodes Checked: {total_nodes}\n")
-        f.write(f"  Nodes with FAILURES: {failed_nodes}\n")
-        f.write(f"  Nodes with WARNINGS: {warning_nodes}\n")
-        f.write(f"  Nodes PASSING: {passing_nodes}\n\n")
-        f.write("=" * 100 + "\n\n")
+        # Summary statistics (Debug only)
+        if is_debug:
+            f.write("SUMMARY STATISTICS:\n")
+            f.write(f"  Total Nodes Checked: {total_nodes}\n")
+            f.write(f"  Nodes with FAILURES: {failed_nodes}\n")
+            f.write(f"  Nodes with WARNINGS: {warning_nodes}\n")
+            f.write(f"  Nodes PASSING: {passing_nodes}\n\n")
+            f.write("=" * 100 + "\n\n")
 
         # Unified node table
         f.write("ALL NODES:\n")
@@ -121,8 +196,9 @@ def generate_report(results_dir, timestamp):
 
             # Node header
             f.write(f"{i}. [{status_code}] {status_icon} {report['hostname']} ({report['host']})\n")
-            f.write(f"    Status: {status_summary}\n")
-            f.write(f"    Detail Log: {report['detail_log']}\n")
+            if is_debug:
+                f.write(f"    Status: {status_summary}\n")
+                f.write(f"    Detail Log: {report.get('detail_log', 'N/A')}\n")
 
             # Check details (for failures and warnings)
             if status_code in ('FAIL', 'WARN'):
@@ -147,13 +223,14 @@ def generate_report(results_dir, timestamp):
 def main():
     """Main entry point."""
     if len(sys.argv) < 3:
-        print("Usage: net_summary.py <results_dir> <timestamp>")
+        print("Usage: net_summary.py <results_dir> <timestamp> [report_type]")
         sys.exit(1)
 
     results_dir = sys.argv[1]
     timestamp = sys.argv[2]
+    report_type = sys.argv[3] if len(sys.argv) > 3 else 'net_debug'
 
-    report_file = generate_report(results_dir, timestamp)
+    report_file = generate_report(results_dir, timestamp, report_type)
 
     if report_file:
         print(report_file)

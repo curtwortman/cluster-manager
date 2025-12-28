@@ -1,0 +1,134 @@
+#!/bin/bash
+# Ansible Custom Fact: scaleout_net
+# Gathers generic networking information (nicctl, lshw) that is commonly used
+# across different playbooks (net_info, net_debug).
+
+# Helper python script to safely escape/format generic text as a JSON array of strings
+to_json_array() {
+    python3 -c 'import sys, json; print(json.dumps(sys.stdin.read().splitlines()))'
+}
+
+# Capture nicctl outputs
+# Note: nicctl outputs might be empty or fail if permissions are missing (this script should run as root/sudo)
+# or if hw is not present. We default to "{}" (empty object) or "[]" (empty list) on failure to keep JSON valid.
+port_json=$(nicctl show port --json 2>/dev/null || echo '{}')
+fw_json=$(nicctl show version firmware --json --detail 2>/dev/null || echo '{}')
+host_sw_json=$(nicctl show version host-software --json 2>/dev/null || echo '{}')
+stats_json=$(nicctl show port statistics --json 2>/dev/null || echo '{}')
+
+# Capture generic interface mapping info
+# We use a small python script to gather this because shell parsing ip/sysfs is brittle
+map_json=$(python3 -c "
+import json
+import os
+import glob
+import re
+import socket
+import fcntl
+import struct
+
+def get_ip_address(ifname):
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        return socket.inet_ntoa(fcntl.ioctl(
+            s.fileno(),
+            0x8915,  # SIOCGIFADDR
+            struct.pack('256s', ifname[:15].encode('utf-8'))
+        )[20:24])
+    except:
+        return 'N/A'
+
+def get_mac_address(ifname):
+    try:
+        with open(f'/sys/class/net/{ifname}/address', 'r') as f:
+            return f.read().strip().lower()
+    except:
+        return 'N/A'
+
+interfaces = []
+for pci_path in glob.glob('/sys/bus/pci/devices/*'):
+    pci_bus = os.path.basename(pci_path)
+    # Check if network device
+    net_path = os.path.join(pci_path, 'net')
+    if os.path.exists(net_path):
+        for iface in os.listdir(net_path):
+            driver = 'unknown'
+            driver_link = os.path.join(pci_path, 'driver')
+            if os.path.exists(driver_link):
+                driver = os.path.basename(os.readlink(driver_link))
+
+            # Find RDMA device
+            rdma_dev = 'N/A'
+            infiniband_path = os.path.join(pci_path, 'infiniband')
+            # Sometimes it's in net/iface/device/infiniband... just check pci root for robustness
+            if os.path.exists(infiniband_path):
+                ib_devs = os.listdir(infiniband_path)
+                if ib_devs:
+                    rdma_dev = ib_devs[0]
+
+            ip = get_ip_address(iface)
+            mac = get_mac_address(iface)
+
+            interfaces.append({
+                'iface': iface,
+                'pci': pci_bus,
+                'driver': driver,
+                'rdma_dev': rdma_dev,
+                'ip': ip,
+                'mac': mac
+            })
+
+print(json.dumps(interfaces))
+")
+
+# Capture lshw output (as text lines, converted to JSON list)
+lshw_lines=$(lshw -c network -businfo 2>/dev/null | to_json_array)
+
+# Assemble the final JSON object
+# We use python3 to assemble to ensure valid JSON structure and avoid shell variable quoting hell.
+python3 -c "
+import sys, json
+
+try:
+    port = json.loads('''$port_json''')
+except:
+    port = {}
+
+try:
+    firmware = json.loads('''$fw_json''')
+except:
+    firmware = {}
+
+try:
+    host_sw = json.loads('''$host_sw_json''')
+except:
+    host_sw = {}
+
+try:
+    stats = json.loads('''$stats_json''')
+except:
+    stats = {}
+
+try:
+    lshw = json.loads('''$lshw_lines''')
+except:
+    lshw = []
+
+try:
+    interfaces = json.loads('''$map_json''')
+except:
+    interfaces = []
+
+fact = {
+    'port': port,
+    'firmware_info': {
+        'firmware': firmware,
+        'host_software': host_sw
+    },
+    'port_stats': stats,
+    'lshw_businfo': lshw,
+    'interfaces': interfaces
+}
+
+print(json.dumps(fact, indent=2))
+"

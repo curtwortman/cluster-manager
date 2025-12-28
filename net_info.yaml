@@ -16,6 +16,7 @@
 #   basic          Basic system info summary (text)
 #   detailed       Detailed system info (command outputs + log fetch)
 #   detailed_json  Detailed system info as JSON (ansible facts)
+
 - name: RCCL and Networking Diagnostics Collection
   hosts: ubuntu_servers
   become: no
@@ -48,6 +49,29 @@
         path: "{{ remote_results_dir }}"
         state: directory
         mode: "0777"
+      become: yes
+      tags: [always]
+
+    - name: Ensure custom facts directory exists
+      file:
+        path: /etc/ansible/facts.d
+        state: directory
+        mode: "0755"
+      become: yes
+      tags: [always]
+
+    - name: Deploy scaleout network fact script
+      copy:
+        src: scripts/scaleout_net.fact
+        dest: /etc/ansible/facts.d/scaleout_net.fact
+        mode: "0755"
+      become: yes
+      register: fact_script
+      tags: [always]
+
+    - name: Reload Ansible local facts
+      setup:
+        filter: ansible_local
       become: yes
       tags: [always]
 
@@ -102,7 +126,7 @@
           echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
           echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
           echo "======= NETWORK & NIC HEALTH ======="
-          echo "QoS Validation: {{ qos_validation.stdout }}"
+          echo "QoS Validation: {{ qos_validation.stdout | default('Skipped') }}"
           echo "NIC Firmware/Host SW: $(nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"
           echo "QoS Config Available: $(nicctl show qos 2>/dev/null | grep -c 'QoS config available')"
           echo "QoS/PFC Profiles: $(nicctl show qos 2>/dev/null | grep -E " priority " | sort -u | xargs || echo "None")"
@@ -259,114 +283,6 @@
     # ==========================================
     # JSON Summary (net_info_summary)
     # ==========================================
-    - name: Capture lshw network businfo
-      shell: "lshw -c network -businfo"
-      become: yes
-      register: lshw_out
-      changed_when: false
-      failed_when: false
-      tags: [detailed, detailed_json, basic, always]
-
-    - name: Capture nicctl json
-      shell: "nicctl show port --json 2>/dev/null || echo '{}'"
-      become: yes
-      register: nicctl_json
-      changed_when: false
-      tags: [detailed, detailed_json, basic, always]
-
-    - name: Gather NIC Interface Details
-      shell: |
-        # Get RSFEC errors from nicctl (all ports at once)
-        declare -A fec_map
-        port_idx=0
-        while IFS= read -r line; do
-          fec_count=$(echo "$line" | awk '{print $2}')
-          fec_map[$port_idx]=$fec_count
-          ((port_idx++))
-        done < <(nicctl show port statistics 2>/dev/null | grep "RSFEC_UNCORRECTABLE_WORD" || true)
-
-        # Get Port UUIDs from nicctl (map MAC -> UUID) using Python to parse JSON
-        uuid_map_str=$(nicctl show port --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); [print(p["status"]["mac_address"].strip().lower()+" "+n["id"]) for n in d.get("nic",[]) for p in n.get("port",[]) if "status" in p and "mac_address" in p["status"]]' 2>/dev/null || true)
-
-        declare -A uuid_map
-        while read -r mapped_mac mapped_uuid; do
-            if [ -n "$mapped_mac" ]; then
-                uuid_map["$mapped_mac"]="$mapped_uuid"
-            fi
-        done <<< "$uuid_map_str"
-
-        # Track if we found any NICs
-        nic_count=0
-
-        # Get Pollara NIC device information (vendor ID 1dd8)
-        # Method 1: Try via lspci and map to network interfaces
-        for pci_dev in $(lspci -D -d 1dd8: 2>/dev/null | awk '{print $1}'); do
-          # Find network interface for this PCI device
-          iface=$(ls -1 /sys/bus/pci/devices/$pci_dev/net 2>/dev/null | head -1)
-          if [ -n "$iface" ]; then
-            ((nic_count++))
-            bdf=$pci_dev
-            mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
-            # Find RDMA device and extract port number
-            rdma_dev=$(ls -1 /sys/bus/pci/devices/$pci_dev/infiniband 2>/dev/null | head -1)
-            [ -z "$rdma_dev" ] && rdma_dev="N/A"
-            # Extract port index from ionic_N device name
-            if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
-              port_num="${BASH_REMATCH[1]}"
-              fec_errors="${fec_map[$port_num]:-0}"
-            else
-              port_num="N/A"
-              fec_errors="0"
-            fi
-            # Get link status and IP address
-            link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
-            ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
-
-            # Get port UUID from map using MAC
-            port_uuid="${uuid_map[$mac]:-N/A}"
-
-            echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
-          fi
-        done
-
-        # Method 2: Fallback - check all network interfaces if Method 1 found nothing
-        if [ $nic_count -eq 0 ]; then
-          for iface in $(ls /sys/class/net 2>/dev/null); do
-            if [ -L "/sys/class/net/$iface/device" ]; then
-              vendor=$(cat /sys/class/net/$iface/device/vendor 2>/dev/null || echo "")
-              if [ "$vendor" = "0x1dd8" ]; then
-                bdf=$(readlink -f /sys/class/net/$iface/device | awk -F'/' '{print $NF}')
-                mac=$(cat /sys/class/net/$iface/address 2>/dev/null || echo "N/A")
-                rdma_dev=$(ls -1 /sys/class/net/$iface/device/infiniband 2>/dev/null | head -1)
-                [ -z "$rdma_dev" ] && rdma_dev="N/A"
-                # Extract port index from ionic_N device name
-                if [[ "$rdma_dev" =~ ionic_([0-9]+) ]]; then
-                  port_num="${BASH_REMATCH[1]}"
-                  fec_errors="${fec_map[$port_num]:-0}"
-                else
-                  port_num="N/A"
-                  fec_errors="0"
-                fi
-                # Get link status and IP address
-                link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
-                ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
-
-                # Get port UUID from map using MAC
-                port_uuid="${uuid_map[$mac]:-N/A}"
-
-                echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
-              fi
-            fi
-          done
-        fi
-      register: nic_details
-      args:
-        executable: /bin/bash
-      changed_when: false
-      failed_when: false
-      become: yes
-      tags: [detailed, detailed_json, basic, always]
-
     - name: Build Net Info Summary Data
       set_fact:
         node_info_summary:
@@ -374,9 +290,18 @@
           host: "{{ ansible_host | default(inventory_hostname) }}"
           timestamp: "{{ datetime }}"
           basic_summary: "{{ basic_info.stdout_lines | default([]) }}"
-          lshw_businfo: "{{ lshw_out.stdout_lines | default([]) }}"
-          nic_interfaces: "{{ nic_details.stdout_lines | default([]) }}"
-          port: "{{ nicctl_json.stdout | from_json }}"
+          lshw_businfo: "{{ ansible_local.scaleout_net.lshw_businfo | default([]) }}"
+          interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
+          port: "{{ ansible_local.scaleout_net.port | default({}) }}"
+          port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Ensure per-host results directory exists
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      delegate_to: localhost
       tags: [detailed, detailed_json, basic, always]
 
     - name: Write Net Info Summary to File
@@ -484,12 +409,46 @@
       tags: netplan
 
   post_tasks:
-    - name: "========= NETWORK SUMMARY: {{ inventory_hostname }} ========="
-      debug:
-        msg: "{{ basic_info.stdout_lines }}"
-      tags: [always]
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ combined_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [detailed]
 
     - name: "Summary Location"
       debug:
         msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_info.{{ datetime }}.log"
       tags: [detailed]
+
+    - name: "========= NET INFO SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: [always]
+
+# Separate play to generate consolidated report after all nodes complete
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "net_info"
+    local_results_dir: "./results/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node results
+      set_fact:
+        datetime: "{{ hostvars[groups['ubuntu_servers'][0]]['datetime'] }}"
+      tags: [always]
+
+    - name: Generate Consolidated Info Summary Report
+      command: "{{ playbook_dir }}/scripts/net_summary.py {{ local_results_dir | realpath }} {{ datetime }} net_info"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Info Summary Report Location
+      debug:
+        msg:
+          - "Consolidated Summary Report: {{ summary_report.stdout }}"
+      when: summary_report.rc == 0
+      tags: [always]
+
