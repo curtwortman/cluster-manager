@@ -50,17 +50,16 @@ def write_nic_table(f, report):
         return
 
     # Table header
-    f.write("      Interface    BDF           MAC Address        RDMA Dev  Port UUID          IP Address       Link   FEC Uncorr\n")
-    f.write("      ───────────  ────────────  ─────────────────  ────────  ─────────────────  ───────────────  ─────  ──────────\n")
+    f.write("      Interface    BDF           MAC Address        RDMA Dev  Port UUID                             IP Address       Link   FEC Uncorr\n")
+    f.write("      ───────────  ────────────  ─────────────────  ────────  ────────────────────────────────────  ───────────────  ─────  ──────────\n")
 
     # Table rows
     for nic in report['nic_interfaces']:
         parts = nic.split('|')
         if len(parts) >= 9:
-            rdma_uuid = f")"
-            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9} {parts[8]:<18} {parts[5]:<16} {parts[6]:<6} {parts[7]:<10}\n")
+            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9} {parts[8]:<37} {parts[5]:<16} {parts[6]:<6} {parts[7]:<10}\n")
         elif len(parts) >= 4:
-            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9}  N/A            N/A           N/A\n")
+            f.write(f"      {parts[0]:<12} {parts[1]:<13} {parts[2]:<18} {parts[3]:<9} N/A            N/A           N/A           N/A\n")
 
 
 def write_check_details(f, report, status_code):

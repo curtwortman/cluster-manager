@@ -1291,6 +1291,9 @@
         net_debug_summary: "{{ net_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL - high QPs or orphaned procs, clean up' if resource_check.rc != 0 else 'PASS')] }}"
       tags: [phase5, health]
 
+    # ==========================================
+    # Finalization - Summary & Cleanup
+    # ==========================================
   post_tasks:
     - name: Fetch detailed log to control node
       fetch:
@@ -1322,6 +1325,16 @@
           ((port_idx++))
         done < <(nicctl show port statistics 2>/dev/null | grep "RSFEC_UNCORRECTABLE_WORD" || true)
 
+        # Get Port UUIDs from nicctl (map MAC -> UUID) using Python to parse JSON
+        uuid_map_str=$(nicctl show port --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); [print(p["status"]["mac_address"].strip().lower()+" "+n["id"]) for n in d.get("nic",[]) for p in n.get("port",[]) if "status" in p and "mac_address" in p["status"]]' 2>/dev/null || true)
+
+        declare -A uuid_map
+        while read -r mapped_mac mapped_uuid; do
+            if [ -n "$mapped_mac" ]; then
+                uuid_map["$mapped_mac"]="$mapped_uuid"
+            fi
+        done <<< "$uuid_map_str"
+
         # Track if we found any NICs
         nic_count=0
 
@@ -1348,12 +1361,10 @@
             # Get link status and IP address
             link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
             ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
-            # Get port UUID from RDMA device
-            if [ "$rdma_dev" != "N/A" ]; then
-              port_uuid=$(cat /sys/class/infiniband/$rdma_dev/ports/1/gids/0 2>/dev/null | sed 's/://g' | tail -c 17 || echo "N/A")
-            else
-              port_uuid="N/A"
-            fi
+
+            # Get port UUID from map using MAC
+            port_uuid="${uuid_map[$mac]:-N/A}"
+
             echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
           fi
         done
@@ -1379,12 +1390,10 @@
                 # Get link status and IP address
                 link_status=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
                 ip_addr=$(ip -4 addr show $iface 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -1 || echo "N/A")
-                # Get port UUID from RDMA device
-                if [ "$rdma_dev" != "N/A" ]; then
-                  port_uuid=$(cat /sys/class/infiniband/$rdma_dev/ports/1/gids/0 2>/dev/null | sed 's/://g' | tail -c 17 || echo "N/A")
-                else
-                  port_uuid="N/A"
-                fi
+
+                # Get port UUID from map using MAC
+                port_uuid="${uuid_map[$mac]:-N/A}"
+
                 echo "$iface|$bdf|$mac|$rdma_dev|$port_num|$ip_addr|$link_status|$fec_errors|$port_uuid"
               fi
             fi
