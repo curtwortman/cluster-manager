@@ -536,9 +536,9 @@ The following playbooks map to the debugging phases:
 | **Configuration Backup** | `switch_config.yaml` (default) | Save running ConfigDB to JSON |
 | **Configuration Restore** | `switch_config.yaml --tags load` | Load configs with merge or replace |
 
-### Switch Debug Check Summary (47 Total Checks)
+### Switch Debug Check Summary (48 Total Checks)
 
-The playbook performs **47 comprehensive health checks** across 5 phases, with mode-specific logic for RoCEv2 vs UEC:
+The playbook performs **48 comprehensive health checks** across 5 phases, with mode-specific logic for RoCEv2 vs UEC:
 
 #### ✅ Phase 1: Physical Layer (2 checks)
 1. Zombie Links (Admin UP/Oper DOWN) - Both modes
@@ -568,7 +568,7 @@ The playbook performs **47 comprehensive health checks** across 5 phases, with m
 19. FEC Mode (RS-FEC) (NEW) - Both modes
 20. DCN Counters (NEW) - UEC mode only
 
-#### ✅ Phase 5: QoS Optimization (27 checks)
+#### ✅ Phase 5: QoS Optimization (28 checks)
 
 **WRED Policy Validation (11 checks):**
 21. WRED ROCE Min Threshold - RoCE mode
@@ -597,19 +597,22 @@ The playbook performs **47 comprehensive health checks** across 5 phases, with m
 40. CONFIG_DB ARS Profile (NEW) - UEC mode
 41. DLB Hardware Spray Health (NEW) - UEC mode
 
+**Policy-Based Routing (1 check):**
+42. PBR Policies (NEW) - Both modes
+
 **Queue Health (2 checks):**
-42. UC3 Queue Health (zero drops) - RoCE mode
-43. UEC Queue Health (ECN + low drops) (NEW) - UEC mode
+43. UC3 Queue Health (zero drops) - RoCE mode
+44. UEC Queue Health (ECN + low drops) (NEW) - UEC mode
 
 **System Validation (2 checks):**
-44. Config DB Consistency - Both modes
-45. Telemetry Service - Both modes
+45. Config DB Consistency - Both modes
+46. Telemetry Service - Both modes
 
 **TOTAL BREAKDOWN:**
-- **Core checks (both modes):** 33 checks
+- **Core checks (both modes):** 34 checks
 - **RoCE-specific checks:** 14 checks
 - **UEC-specific checks:** 14 checks
-- **Total unique checks:** 47 checks
+- **Total unique checks:** 48 checks
 
 **(NEW)** indicates checks added for UEC mode support and enhanced validation.
 
@@ -684,9 +687,11 @@ This table documents all health checks performed by `switch_debug.yaml`, showing
 | RoCE | UC3 Queue Health       | show queue counters             | Verify 0 drops on RoCE queue (UC3)                     | PASS: 0 drops<br>WARN: Rare drops<br>FAIL: Sustained drops                         |
 | UEC  | UEC Queue Health       | show queue counters             | Verify ECN marks + low drops on UEC queue              | PASS: ECN+modest drops<br>WARN: High drops<br>FAIL: No ECN/deep queues      |
 | Both | Config DB Consistency  | cat /etc/sonic/config_db.json   | Count ROCE/ARS entries vs expected                     | PASS: Matches expected (e.g. 1298)<br>WARN: N/A<br>FAIL: Mismatch                    |
+| Both | PBR Policies           | show policy-map                 | Detect source-based routing policies                   | PASS: Policies configured on AI interfaces<br>INFO: No PBR configured<br>FAIL: N/A  |
 | Both | Telemetry Service      | systemctl status telemetry      | Verify telemetry/gNMI process active                   | PASS: Active<br>WARN: Intermittent<br>FAIL: Inactive                               |
 
-**Total Checks:** 47 (33 core + 14 mode-specific)
+
+**Total Checks:** 48 (34 core + 14 mode-specific)
 
 **Mode Legend:**
 - **Both**: Applies to both RoCEv2 and UEC modes

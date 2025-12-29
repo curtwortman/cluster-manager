@@ -1042,6 +1042,79 @@
         net_debug_summary: "{{ net_debug_summary + ['Phase 3: Firmware Consistency: ' + ('FAIL - firmware mismatch, upgrade all NICs' if fw_count.stdout != '1' else 'PASS')] }}"
       tags: [phase3, nic]
 
+    - name: "[Phase 3] Analyze Policy Routing (SBR)"
+      shell: |
+        echo -e "\n--- [Phase 3] Policy Routing / Source-Based Routing ---" >> {{ detail_log }}
+        # Check for custom routing rules (excluding default main/local/default tables)
+        CMD="ip rule list"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        RULES=$(eval "$CMD")
+        echo "$RULES" >> {{ detail_log }}
+
+        # Count non-default rules (skip priority 0, 32766, 32767 which are default)
+        CUSTOM_RULES=$(echo "$RULES" | grep -vE "^(0|32766|32767):" | wc -l)
+        echo "Custom routing rules: $CUSTOM_RULES" >> {{ detail_log }}
+
+        # Check for custom routing tables
+        echo -e "\nCustom Routing Tables:" >> {{ detail_log }}
+        CMD="ip route show table all | grep -E 'table [0-9]+' | cut -d' ' -f9 | sort -u"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        TABLES=$(eval "$CMD" 2>/dev/null || echo "")
+        echo "$TABLES" >> {{ detail_log }}
+
+        # Output result
+        if [ "$CUSTOM_RULES" -gt 0 ]; then
+          echo "SBR_CONFIGURED:$CUSTOM_RULES"
+        else
+          echo "SBR_NOT_CONFIGURED"
+        fi
+      register: sbr_check
+      tags: [phase3, routing]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Log Policy Routing Details"
+      shell: |
+        if [[ "{{ sbr_check.stdout }}" == *"SBR_CONFIGURED"* ]]; then
+          {
+            echo ""
+            echo "=== INFO: Source-Based Routing Detected ==="
+            echo "Detected: Custom policy routing rules configured"
+            echo "Count: $(echo {{ sbr_check.stdout }} | cut -d':' -f2) custom rule(s)"
+            echo "Use Case: Rack isolation, RoCE/UEC traffic steering, or testing"
+            echo "Policy Rules:"
+            ip rule list | grep -vE "^(0|32766|32767):"
+            echo -e "\nCustom Routing Tables:"
+            for table in $(ip route show table all | grep -E 'table [0-9]+' | cut -d' ' -f9 | sort -u); do
+              echo "  Table $table:"
+              ip route show table "$table" 2>/dev/null | head -5
+            done
+            echo "Impact: Traffic steered based on source IP/interface (expected for AI fabrics)"
+            echo "Verification:"
+            echo "  1. Confirm rules match rack/NIC design"
+            echo "  2. Verify next-hops point to correct spine switches"
+            echo "  3. Test connectivity: ip route get <dest> from <source-ip>"
+          } >> {{ detail_log }}
+        else
+          {
+            echo ""
+            echo "=== INFO: No Policy Routing Configured ==="
+            echo "Status: Using standard destination-based routing only"
+            echo "Note: Source-based routing can be used for:"
+            echo "  - Rack traffic isolation during testing"
+            echo "  - RoCE vs UEC path steering (DSCP/source IP based)"
+            echo "  - Storage traffic bypass"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, routing]
+      when: sbr_check.stdout is defined
+
+    - name: "[Phase 3] Update Summary (Policy Routing)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Policy Routing (SBR): ' + ('INFO - ' + (sbr_check.stdout.split(':')[1] if ':' in sbr_check.stdout else '0') + ' custom rules configured' if 'SBR_CONFIGURED' in sbr_check.stdout else 'INFO - no SBR, using standard routing')] }}"
+      tags: [phase3, routing]
+
+
     # ==========================================
     # Phase 4: Performance & Signal Integrity
     # ==========================================

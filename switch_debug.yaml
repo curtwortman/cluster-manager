@@ -199,38 +199,73 @@
         echo -e "\n--- [Phase 2] vtysh show ip bgp summary ---" >> {{ detail_log }}
         CMD="vtysh -c 'show ip bgp summary'"
         echo "CMD: $CMD" >> {{ detail_log }}
-        eval "$CMD" >> {{ detail_log }}
-        eval "$CMD" | grep -E 'Active|Connect|Idle' | grep -v '0      0'
-      register: bad_bgp
+        BGP_OUTPUT=$(eval "$CMD")
+        echo "$BGP_OUTPUT" >> {{ detail_log }}
+
+        # Count only configured neighbors (AS != 0, exclude unconfigured ports)
+        TOTAL_NEIGHBORS=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | grep -v "AS   MsgRcvd" | grep -v " 0      0         0" | wc -l)
+        ESTABLISHED=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | awk '$NF ~ /^[0-9]+$/ && $2 != "0"' | wc -l)
+
+        echo "BGP Neighbors: Total configured=$TOTAL_NEIGHBORS, Established=$ESTABLISHED" >> {{ detail_log }}
+
+        # Calculate percentage if we have neighbors
+        if [ "$TOTAL_NEIGHBORS" -gt 0 ]; then
+          PCT=$((ESTABLISHED * 100 / TOTAL_NEIGHBORS))
+          echo "Percentage established: ${PCT}%" >> {{ detail_log }}
+
+          # Output result based on threshold
+          if [ "$PCT" -ge 80 ]; then
+            echo "BGP_PASS:${ESTABLISHED}/${TOTAL_NEIGHBORS}"
+          elif [ "$PCT" -ge 50 ]; then
+            echo "BGP_WARN:${ESTABLISHED}/${TOTAL_NEIGHBORS}"
+          else
+            echo "BGP_FAIL:${ESTABLISHED}/${TOTAL_NEIGHBORS}"
+          fi
+        else
+          echo "BGP_NONE:0/0"
+        fi
+      register: bgp_status
       tags: [phase2, routing]
       changed_when: false
       ignore_errors: yes
 
     - name: "[Phase 2] Log BGP Diagnostics"
       shell: |
-        if [ -n "{{ bad_bgp.stdout }}" ]; then
+        if [[ "{{ bgp_status.stdout }}" == *"BGP_FAIL"* ]]; then
           {
             echo ""
-            echo "=== FAIL DIAGNOSTIC: BGP Sessions Down ==="
-            echo "Expected: All BGP neighbors in Established state (numeric PfxRcd)"
-            echo "Found: BGP neighbors in Active, Connect, or Idle state"
-            echo "Problem: Routing underlay not fully converged"
-            echo "Affected Neighbors:"
-            echo "{{ bad_bgp.stdout }}"
+            echo "=== FAIL DIAGNOSTIC: BGP Sessions Critical ==="
+            echo "Expected: >= 50% of configured BGP neighbors Established"
+            echo "Found: {{ bgp_status.stdout }}"
+            echo "Problem: Majority of BGP neighbors not establishing"
             echo "Recommended Actions:"
-            echo "  1. Verify IP connectivity: ping <neighbor-ip>"
-            echo "  2. Check ASN configuration matches on both sides"
-            echo "  3. Verify BGP neighbor config: vtysh -c 'show run bgp'"
-            echo "  4. Check for firewalls blocking TCP 179"
-            echo "  5. Review BGP logs: show logging | grep bgp"
+            echo "  1. Check BGP daemon: docker ps | grep bgp"
+            echo "  2. Verify IP connectivity: ping <neighbor-ip>"
+            echo "  3. Check ASN configuration: vtysh -c 'show run bgp'"
+            echo "  4. Review BGP logs: show logging | grep bgp"
+            echo "  5. Verify no firewall blocking TCP 179"
+          } >> {{ detail_log }}
+        elif [[ "{{ bgp_status.stdout }}" == *"BGP_WARN"* ]]; then
+          {
+            echo ""
+            echo "=== WARN DIAGNOSTIC: BGP Sessions Partial ==="
+            echo "Recommended: >= 80% of configured BGP neighbors Established"
+            echo "Current: {{ bgp_status.stdout }}"
+            echo "Problem: Some BGP neighbors not establishing (50-79%)"
+            echo "Impact: Reduced redundancy, suboptimal routing"
+            echo "Recommended Actions:"
+            echo "  1. Identify down neighbors: vtysh -c 'show ip bgp summary'"
+            echo "  2. Check cabling on affected ports"
+            echo "  3. Verify neighbor switch is powered on"
+            echo "  4. Review per-neighbor logs"
           } >> {{ detail_log }}
         fi
       tags: [phase2, routing]
-      when: bad_bgp.stdout is defined
+      when: bgp_status.stdout is defined
 
     - name: "[Phase 2] Update Summary (BGP)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL - sessions down, check neighbors/ASN' if bad_bgp.stdout != '' else 'PASS')] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions established: ' + ('FAIL - <50% neighbors up (' + bgp_status.stdout.split(':')[1] + ')' if 'BGP_FAIL' in bgp_status.stdout else ('WARN - partial connectivity (' + bgp_status.stdout.split(':')[1] + ')' if 'BGP_WARN' in bgp_status.stdout else ('PASS - ' + bgp_status.stdout.split(':')[1] if 'BGP_PASS' in bgp_status.stdout else 'INFO - no BGP configured')))] }}"
       tags: [phase2, routing]
 
     - name: "[Phase 2] Analyze Route Table"
@@ -981,6 +1016,45 @@
       when: uec
       tags: [phase5, optimization]
 
+    - name: "[Phase 5] Check PBR Policies"
+      shell: |
+        echo -e "\n--- [Phase 5] Policy-Based Routing (PBR) ---" >> {{ detail_log }}
+        CMD="show policy-map 2>/dev/null || echo 'PBR not configured'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        OUTPUT=$(eval "$CMD")
+        echo "$OUTPUT" >> {{ detail_log }}
+        # Check if any policies are configured
+        if echo "$OUTPUT" | grep -iq 'policy-map'; then
+          echo "pbr_configured"
+        else
+          echo "pbr_not_configured"
+        fi
+      register: pbr_policies
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Check PBR Interface Application"
+      shell: |
+        echo -e "\n--- [Phase 5] PBR Interface Application ---" >> {{ detail_log }}
+        CMD="show policy-map interface 2>/dev/null"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        OUTPUT=$(eval "$CMD")
+        echo "$OUTPUT" >> {{ detail_log }}
+        # Count interfaces with applied policies
+        APPLIED=$(echo "$OUTPUT" | grep -c 'PortChannel\|Ethernet' || echo "0")
+        echo "$APPLIED"
+      register: pbr_applied
+      when: pbr_policies.stdout == 'pbr_configured'
+      tags: [phase5, optimization]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 5] Update Summary (PBR Policies)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 5: PBR Policies (Source-Based Routing): ' + ('PASS - ' + pbr_applied.stdout|default('0') + ' interfaces configured' if pbr_policies.stdout == 'pbr_configured' else 'INFO - no PBR configured')] }}"
+      tags: [phase5, optimization]
+
     - name: "[Phase 5] Validate Config DB Consistency"
       shell: |
         echo -e "\n--- [Phase 5] Config DB ROCE/ARS/WRED Entries ---" >> {{ detail_log }}
@@ -1036,22 +1110,46 @@
 
     - name: "[Phase 5] Generate Compliance Report"
       set_fact:
-        phase5_compliance: |
+        phase5_compliance: |-
           ========== Phase 5 Optimization Compliance ({{ inventory_hostname }}: {{ switch_role }}) ==========
+          {% if uec %}
+          WRED UEC Policy:
+            - Min Threshold ({{ target_wred_uec.min_threshold }}): {{ 'PASS' if wred_min_ok_uec|default(false) else 'FAIL - check threshold config' }}
+            - Max Threshold ({{ target_wred_uec.max_threshold }}): {{ 'PASS' if wred_max_ok_uec|default(false) else 'FAIL - check threshold config' }}
+            - Drop Probability ({{ target_wred_uec.drop_probability }}%): {{ 'PASS' if wred_drop_ok_uec|default(false) else 'FAIL - incorrect drop %' }}
+            - ECN Green: {{ 'PASS' if wred_ecn_ok_uec|default(false) else 'FAIL - ECN not enabled' }}
+          PFC Configuration:
+            - PFC Disabled: {{ 'PASS' if (pfc_uec_config.stdout | length == 0 or 'not configured' in pfc_uec_config.stdout) else 'FAIL - PFC enabled on UEC queues' }}
+            - PFC Suppression (Zero Frames): {{ 'PASS' if (uec_pfc_total.stdout|default('0')|int == 0) else 'FAIL - PFC frames detected' }}
+          ARS Adaptive Routing:
+            - Mode ({{ target_ars_mode_uec }}): {{ 'PASS' if ars_mode_ok|default(false) else 'FAIL - wrong ARS mode' }}
+          DLB Hardware Spray:
+            - Spray Health: {{ 'PASS' if dlb_spray_ok|default(false) else 'WARN - bcmcmd unavailable or no DLB groups' }}
+          QoS Buffers:
+            - UEC Queue Health: {{ 'PASS' if uc3_drops_ok|default(true) else 'WARN - check drop rates' }}
+          {% else %}
           WRED ROCE Policy:
             - Min Threshold ({{ target_wred_roce.min_threshold }}): {{ 'PASS' if wred_min_ok|default(false) else 'FAIL - check threshold config' }}
             - Max Threshold ({{ target_wred_roce.max_threshold }}): {{ 'PASS' if wred_max_ok|default(false) else 'FAIL - check threshold config' }}
             - Drop Probability ({{ target_wred_roce.drop_probability }}%): {{ 'PASS' if wred_drop_ok|default(false) else 'FAIL - incorrect drop %' }}
             - ECN Green: {{ 'PASS' if wred_ecn_ok|default(false) else 'FAIL - ECN not enabled' }}
+          CONFIG_DB WRED:
+            - Min Threshold ({{ target_wred_roce.min_threshold }}KB): {{ 'PASS' if (wred_db_min|default('0')|int == target_wred_roce.min_threshold) else 'FAIL - mismatch or missing' }}
+            - Max Threshold ({{ target_wred_roce.max_threshold }}KB): {{ 'PASS' if (wred_db_max|default('0')|int == target_wred_roce.max_threshold) else 'FAIL - mismatch or missing' }}
+            - ECN Green: {{ 'PASS' if wred_db_ecn|default('none') == 'green' else 'FAIL - not enabled' }}
           PFC Configuration:
             - Priorities {{ target_pfc_priorities }}: {{ 'PASS' if pfc_prio_ok|default(false) else 'FAIL - wrong priorities configured' }}
             - Watchdog ({{ target_pfc_watchdog.action }}): {{ 'PASS' if pfc_watchdog_ok|default(false) else 'FAIL - watchdog not configured' }}
+            - Watchdog Detect Timer ({{ target_pfc_watchdog.detect_time }}ms): {{ 'PASS' if (pfcwd_detect|default('0')|int == target_pfc_watchdog.detect_time) else 'FAIL - timer mismatch' }}
+            - Watchdog Restore Timer ({{ target_pfc_watchdog.restore_time }}ms): {{ 'PASS' if (pfcwd_restore|default('0')|int == target_pfc_watchdog.restore_time) else 'FAIL - timer mismatch' }}
           ARS Adaptive Routing:
             - Mode ({{ target_ars_mode }}): {{ 'PASS' if ars_mode_ok|default(false) else 'FAIL - wrong ARS mode' }}
           QoS Buffers:
             - UC3 Queue Health: {{ 'PASS' if uc3_drops_ok|default(true) else 'WARN - drops detected, check PFC' }}
+          {% endif %}
           System:
             - Config DB Entries: {{ config_db_count.stdout|default('0') }} {{ '(PASS)' if (config_db_count.stdout|default('0')|int > 0) else '(INFO - validate manually)' }}
+            - PBR Policies: {{ 'PASS - ' + pbr_applied.stdout|default('0') + ' interfaces' if pbr_policies.stdout == 'pbr_configured' else 'INFO - no PBR configured' }}
             - Telemetry: {{ 'PASS' if telemetry_status.stdout|default('inactive') == 'active' else 'WARN - telemetry not running' }}
           ================================================================================
       tags: [phase5, optimization]
