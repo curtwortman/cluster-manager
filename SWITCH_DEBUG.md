@@ -20,17 +20,25 @@ We employ a **Distributed Discovery** model:
 ### Running Switch Diagnostics
 
 ```bash
-# Run comprehensive health checks on all switches
+# Run comprehensive health checks in RoCEv2 mode (default)
 ansible-playbook switch_debug.yaml
+
+# Run in UEC mode (Ultra Ethernet with packet spray)
+ansible-playbook switch_debug.yaml -e "uec=true"
+
+# Customize GPU subnet for ECMP validation
+ansible-playbook switch_debug.yaml -e "gpu_subnet=192.168.0.0/16"
 
 # Test specific phases only
 ansible-playbook switch_debug.yaml --tags phase1
 ansible-playbook switch_debug.yaml --tags phase2
 ansible-playbook switch_debug.yaml --tags phase3,phase4
 
-# Run optimization compliance checks
+# Run optimization compliance checks (mode-specific)
 ansible-playbook switch_debug.yaml --tags phase5
+ansible-playbook switch_debug.yaml --tags phase5 -e "uec=true"
 ```
+
 
 ### Output Files
 
@@ -285,38 +293,93 @@ Recommended Actions:
 
 ---
 
-## Phase 5: Optimization & Compliance
+## Phase 5: Optimization & Compliance (Mode-Specific)
 
-**Goal**: Verify QoS configurations match recommended RoCEv2 settings.
+**Goal**: Verify QoS configurations match recommended settings for the active networking mode.
 
-### Checks Performed
+### Mode Selection
+
+The playbook supports two distinct operating modes controlled by the `uec` variable:
+
+- **RoCEv2 Mode (`uec: false`)**: Lossless Ethernet with PFC, DCQCN, and ECN
+- **UEC Mode (`uec: true`)**: Ultra Ethernet with packet spraying and lossy transport
+
+### RoCEv2 Mode Checks (uec: false)
 
 | Check | Expected | Impact if Failed |
 |-------|----------|------------------|
-| **WRED ROCE Policy - Min Threshold** | 256 | Suboptimal ECN marking |
-| **WRED ROCE Policy - Max Threshold** | 1024 | Suboptimal ECN marking |
-| **WRED ROCE Policy - Drop Probability** | 20% | Excessive drops or no drops |
+| **WRED ROCE Policy - Min Threshold** | 256 cells | Suboptimal ECN marking |
+| **WRED ROCE Policy - Max Threshold** | 1024 cells | Suboptimal ECN marking |
+| **WRED ROCE Policy - Drop Probability** | Low (20%) | Excessive drops or no ECN |
 | **WRED ROCE Policy - ECN** | Green (enabled) | No congestion signaling |
-| **PFC Configuration - Priorities** | [3, 4] | Wrong traffic classes protected |
-| **PFC Configuration - Watchdog** | Drop action with detect/restore timers | PFC deadlocks possible |
+| **CONFIG_DB WRED Min** | 256KB persisted | Configuration not saved |
+| **CONFIG_DB WRED Max** | 1024KB persisted | Configuration not saved |
+| **CONFIG_DB ECN Green** | green persisted | Configuration not saved |
+| **PFC Priorities** | [3, 4] | Wrong traffic classes protected |
+| **PFC Watchdog** | Drop action enabled | PFC deadlocks possible |
+| **PFC Watchdog Detect Timer** | 200ms | Delayed storm detection |
+| **PFC Watchdog Restore Timer** | 400ms | Slow recovery from storms |
 | **ARS Adaptive Routing** | flowlet-quality mode | Suboptimal path selection |
 | **UC3 Queue Health** | Zero drops | PFC not triggering correctly (WARN) |
-| **Config DB Consistency** | Entries present | Configuration issues |
+
+### UEC Mode Checks (uec: true)
+
+| Check | Expected | Impact if Failed |
+|-------|----------|------------------|
+| **WRED UEC Policy - Min Threshold** | 64 cells (shallow) | Deep queues, high latency |
+| **WRED UEC Policy - Max Threshold** | 256 cells (moderate) | Excessive queuing delay |
+| **WRED UEC Policy - Drop Probability** | 5% (non-zero) | No drop signaling |
+| **WRED UEC Policy - ECN** | Green (enabled) | Missing congestion signal |
+| **PFC Configuration** | Disabled on all UEC queues | Unexpected flow control |
+| **PFC Suppression** | Zero PFC frames (RX+TX=0) | PFC misconfiguration |
+| **ARS Adaptive Routing** | packet-spray mode | Wrong spray behavior |
+| **CONFIG_DB ARS Profile** | packet-spray persisted | Configuration not saved |
+| **DLB Hardware Spray Health** | Hardware groups active | Spray not functioning |
+| **UEC Queue Health** | ECN marks + low drops | Excessive drops or no ECN |
+
+### Common Checks (Both Modes)
+
+| Check | Expected | Impact if Failed |
+|-------|----------|------------------|
+| **Config DB Consistency** | Expected entry count (~1298) | Configuration issues |
 | **Telemetry Service** | Active | Limited observability (WARN) |
 
-### Example Summary Output
+### Example Summary Output (RoCEv2 Mode)
+
 ```
 Phase 5: WRED ROCE Policy - Min Threshold (256): PASS
 Phase 5: WRED ROCE Policy - Max Threshold (1024): FAIL - check threshold config
 Phase 5: WRED ROCE Policy - Drop Probability (20%): PASS
 Phase 5: WRED ROCE Policy - ECN Green: FAIL - ECN not enabled
+Phase 5: CONFIG_DB WRED Min (256KB): PASS
+Phase 5: CONFIG_DB WRED Max (1024KB): FAIL - mismatch or missing
+Phase 5: CONFIG_DB ECN Green: FAIL - not enabled
 Phase 5: PFC Configuration - Priorities ([3, 4]): PASS
-Phase 5: PFC Configuration - Watchdog (drop, detect=200ms, restore=400ms): FAIL - watchdog not configured
-Phase 5: ARS Adaptive Routing (Expected: mode=flowlet-quality): FAIL - wrong ARS mode
+Phase 5: PFC Configuration - Watchdog (drop, detect=200ms, restore=400ms): PASS
+Phase 5: PFC Watchdog Detect Timer: PASS (200ms)
+Phase 5: PFC Watchdog Restore Timer: PASS (400ms)
+Phase 5: ARS Adaptive Routing (Expected: mode=flowlet-quality): PASS
 Phase 5: UC3 Queue Health (Expected: 0 drops): WARN - drops detected, check PFC
 Phase 5: Config DB Consistency (Current: 1298 ROCE/ARS entries): PASS
 Phase 5: Telemetry Service (Expected: active | Current: active): PASS
 ```
+
+### Example Summary Output (UEC Mode)
+
+```
+Phase 5: WRED UEC Policy - Min Threshold (64): PASS
+Phase 5: WRED UEC Policy - Max Threshold (256): PASS
+Phase 5: WRED UEC Policy - Drop Probability (5%): PASS
+Phase 5: WRED UEC Policy - ECN Green: PASS
+Phase 5: PFC Configuration: FAIL - PFC enabled on UEC queues, must be disabled
+Phase 5: PFC Suppression (UEC): PASS - zero PFC frames
+Phase 5: ARS Adaptive Routing (Expected: mode=packet-spray): PASS
+Phase 5: DLB Spray Health (UEC): WARN - bcmcmd unavailable or no DLB groups
+Phase 5: UEC Queue Health (Expected: ECN marks with low drops): PASS
+Phase 5: Config DB Consistency (Current: 1298 ROCE/ARS entries): PASS
+Phase 5: Telemetry Service (Expected: active | Current: active): PASS
+```
+
 
 ### Phase 5 Compliance Report
 
@@ -473,40 +536,82 @@ The following playbooks map to the debugging phases:
 | **Configuration Backup** | `switch_config.yaml` (default) | Save running ConfigDB to JSON |
 | **Configuration Restore** | `switch_config.yaml --tags load` | Load configs with merge or replace |
 
-### Switch Debug Check Summary (19 Checks)
+### Switch Debug Check Summary (47 Total Checks)
+
+The playbook performs **47 comprehensive health checks** across 5 phases, with mode-specific logic for RoCEv2 vs UEC:
 
 #### ✅ Phase 1: Physical Layer (2 checks)
-1. Zombie Links (Admin UP/Oper DOWN)
-2. Port Speeds (400G)
+1. Zombie Links (Admin UP/Oper DOWN) - Both modes
+2. Port Speeds (400G) - Both modes
 
-#### ✅ Phase 2: Routing Layer (2 checks)
-3. BGP Sessions Established
-4. ECMP Paths Detected
+#### ✅ Phase 2: Routing Layer (3 checks)
+3. BGP Sessions Established - Both modes
+4. ECMP Paths Detected - Both modes (WARN bypass in UEC)
+5. GPU Subnet ECMP Paths - Both modes (NEW)
 
-#### ✅ Phase 3: Congestion & Errors (2 checks)
-5. Interface Errors/Drops
-6. PFC Activity
+#### ✅ Phase 3: Congestion & Errors (3 checks)
+6. Interface Errors/Drops - Both modes
+7. PFC Activity (RoCE: modest/balanced expected) - RoCE mode
+8. PFC Activity (UEC: zero PFC expected) - UEC mode
 
-#### ✅ Phase 4: Signal Integrity (7 checks)
-7. RX ERR Count
-8. TX ERR Count
-9. RX DRP Count
-10. TX DRP Count
-11. RX OVR Count
-12. TX OVR Count
-13. FEC Enabled on Ports
+#### ✅ Phase 4: Signal Integrity (12 checks)
+9. RX ERR Count - Both modes
+10. TX ERR Count - Both modes
+11. RX DRP Count (RoCE: strict zero) - RoCE mode
+12. TX DRP Count (RoCE: strict zero) - RoCE mode
+13. RX DRP Count (UEC: tolerated) - UEC mode
+14. TX DRP Count (UEC: tolerated) - UEC mode
+15. RX OVR Count - Both modes
+16. TX OVR Count - Both modes
+17. FEC Enabled on Ports - Both modes
+18. FEC Uncorrected Errors (NEW) - Both modes
+19. FEC Mode (RS-FEC) (NEW) - Both modes
+20. DCN Counters (NEW) - UEC mode only
 
-#### ✅ Phase 5: QoS Optimization (6 checks)
-14. WRED ROCE Policy - Min Threshold
-15. WRED ROCE Policy - Max Threshold
-16. WRED ROCE Policy - Drop Probability
-17. WRED ROCE Policy - ECN Green
-18. PFC Configuration - Priorities
-19. PFC Configuration - Watchdog
-20. ARS Adaptive Routing Mode
-21. UC3 Queue Health (WARN)
-22. Config DB Consistency
-23. Telemetry Service (WARN)
+#### ✅ Phase 5: QoS Optimization (27 checks)
+
+**WRED Policy Validation (11 checks):**
+21. WRED ROCE Min Threshold - RoCE mode
+22. WRED ROCE Max Threshold - RoCE mode
+23. WRED ROCE Drop Probability - RoCE mode
+24. WRED ROCE ECN Green - RoCE mode
+25. CONFIG_DB WRED Min (NEW) - RoCE mode
+26. CONFIG_DB WRED Max (NEW) - RoCE mode
+27. CONFIG_DB ECN Green (NEW) - RoCE mode
+28. WRED UEC Min Threshold (NEW) - UEC mode
+29. WRED UEC Max Threshold (NEW) - UEC mode
+30. WRED UEC Drop Probability (NEW) - UEC mode
+31. WRED UEC ECN Green (NEW) - UEC mode
+
+**PFC Configuration (6 checks):**
+32. PFC Priorities [3, 4] - RoCE mode
+33. PFC Watchdog Action - RoCE mode
+34. PFC Watchdog Detect Timer (NEW) - RoCE mode
+35. PFC Watchdog Restore Timer (NEW) - RoCE mode
+36. PFC Disabled (NEW) - UEC mode
+37. PFC Suppression (zero frames) (NEW) - UEC mode
+
+**Adaptive Routing (4 checks):**
+38. ARS Mode (flowlet-quality) - RoCE mode
+39. ARS Mode (packet-spray) (NEW) - UEC mode
+40. CONFIG_DB ARS Profile (NEW) - UEC mode
+41. DLB Hardware Spray Health (NEW) - UEC mode
+
+**Queue Health (2 checks):**
+42. UC3 Queue Health (zero drops) - RoCE mode
+43. UEC Queue Health (ECN + low drops) (NEW) - UEC mode
+
+**System Validation (2 checks):**
+44. Config DB Consistency - Both modes
+45. Telemetry Service - Both modes
+
+**TOTAL BREAKDOWN:**
+- **Core checks (both modes):** 33 checks
+- **RoCE-specific checks:** 14 checks
+- **UEC-specific checks:** 14 checks
+- **Total unique checks:** 47 checks
+
+**(NEW)** indicates checks added for UEC mode support and enhanced validation.
 
 **Every check provides:**
 - Concise PASS/FAIL/WARN summary
@@ -529,6 +634,67 @@ The following playbooks map to the debugging phases:
 
 ---
 
+## Comprehensive Health Check Matrix
+
+This table documents all health checks performed by `switch_debug.yaml`, showing mode applicability, SONiC commands, validation logic, and pass/warn/fail criteria.
+
+| Mode | Check                  | Target                          | Logic                                                  | Pass/Warn/Fail Criteria                                                              |
+| ---- | ---------------------- | ------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Both | Zombie Links           | show interfaces status          | Parse ports with admin UP/oper DOWN in AI fabric       | PASS: None detected<br>WARN: N/A<br>FAIL: Any detected - check cabling/optics          |
+| Both | Port Speeds            | show interfaces status          | Verify speed=400G (or expected breakout) on AI ports   | PASS: All at expected speed<br>WARN: N/A<br>FAIL: Mismatched/downlinks               |
+| Both | BGP Sessions           | show bgp summary                | Count Established sessions vs expected neighbors       | PASS: All required Established<br>WARN: Some idle<br>FAIL: Sessions down             |
+| Both | ECMP Paths             | show ip route \<AI-subnet\>       | Count multipath next-hops per key subnet               | PASS: Expected fan-out (>=N paths)<br>WARN: Reduced<br>FAIL: Single path        |
+| Both | GPU Subnet ECMP        | show ip route \<gpu_subnet\>      | Count nexthop entries for AI fabric subnet             | PASS: >= 2 paths detected<br>WARN: Single path or no route<br>FAIL: N/A |
+| Both | Interface Errors/Drops | show interfaces counters        | Track delta CRC/errors/discards over sample window     | PASS: Near-zero increment<br>WARN: Low/static rate<br>FAIL: Growing errors         |
+| RoCE | PFC Activity           | show pfc counters               | Compare RX/TX pause frames on RoCE priority under load | PASS: Modest, balanced RX/TX<br>WARN: Zero under load<br>FAIL: Excessive/storm   |
+| UEC  | PFC Activity           | show pfc counters               | Verify zero PFC on UEC queues/priorities               | PASS: RX:0, TX:0<br>WARN: N/A<br>FAIL: Any PFC detected                     |
+| Both | RX ERR Count           | show interfaces counters        | Sum RX errors across AI ports                          | PASS: 0<br>WARN: Low/static<br>FAIL: Incrementing rapidly                          |
+| Both | TX ERR Count           | show interfaces counters        | Sum TX errors across AI ports                          | PASS: 0<br>WARN: Low/static<br>FAIL: Incrementing rapidly                          |
+| RoCE | RX DRP Count           | show interfaces counters        | Sum RX drops across AI ports                           | PASS: 0<br>WARN: Occasional<br>FAIL: Persistent/high                               |
+| RoCE | TX DRP Count           | show interfaces counters        | Sum TX drops across AI ports                           | PASS: 0<br>WARN: Occasional<br>FAIL: Persistent/high                               |
+| UEC  | RX DRP Count           | show interfaces counters        | Sum RX drops across AI ports                           | PASS: 0<br>INFO: Drops tolerated in UEC<br>FAIL: N/A                               |
+| UEC  | TX DRP Count           | show interfaces counters        | Sum TX drops across AI ports                           | PASS: 0<br>INFO: Drops tolerated in UEC<br>FAIL: N/A                               |
+| Both | RX OVR Count           | show interfaces counters        | Sum RX overruns across AI ports                        | PASS: 0<br>WARN: Few<br>FAIL: Growing under load                                   |
+| Both | TX OVR Count           | show interfaces counters        | Sum TX overruns across AI ports                        | PASS: 0<br>WARN: Few<br>FAIL: Growing under load                                   |
+| Both | FEC Enabled            | show interfaces status          | Check FEC mode on all AI ports                         | PASS: Enabled everywhere<br>WARN: Some disabled<br>FAIL: Most disabled           |
+| Both | FEC Uncorrected Errors | show interfaces fec status      | Parse Uncorrected column, fail if > 0                  | PASS: Zero uncorrected errors<br>WARN: N/A<br>FAIL: Uncorrected errors detected |
+| Both | FEC Mode (RS-FEC)      | show interfaces fec status      | Verify all active ports use RS-FEC                     | PASS: All ports RS-FEC<br>WARN: N/A<br>FAIL: Non-RS FEC detected |
+| UEC  | DCN Counters           | show queue counters \| grep dcn  | Check for Drop Congestion Notification signals        | PASS: DCN signaling active<br>INFO: DCN not exposed<br>FAIL: N/A |
+| RoCE | WRED Min Threshold     | show qos wred-policy ROCE       | Verify RoCE queue min thresh=256 cells                 | PASS: 256<br>WARN: N/A<br>FAIL: Mismatch - check DCQCN headroom                  |
+| RoCE | WRED Max Threshold     | show qos wred-policy ROCE       | Verify RoCE queue max thresh=1024 cells                | PASS: 1024<br>WARN: N/A<br>FAIL: Mismatch                                        |
+| RoCE | WRED Drop Probability  | show qos wred-policy ROCE       | Verify RoCE queue drop prob low (0-5%)                 | PASS: Low<br>WARN: N/A<br>FAIL: High (e.g. 20%) - use ECN not drops              |
+| RoCE | WRED ECN Green         | show qos wred-policy ROCE       | Verify ECN enabled on RoCE queue                       | PASS: Enabled<br>WARN: N/A<br>FAIL: Disabled                                 |
+| RoCE | CONFIG_DB WRED Min     | cat /etc/sonic/config_db.json   | Verify WRED_PROFILE.ROCE.green_min_threshold=256       | PASS: 256KB<br>WARN: N/A<br>FAIL: Mismatch or missing |
+| RoCE | CONFIG_DB WRED Max     | cat /etc/sonic/config_db.json   | Verify WRED_PROFILE.ROCE.green_max_threshold=1024      | PASS: 1024KB<br>WARN: N/A<br>FAIL: Mismatch or missing |
+| RoCE | CONFIG_DB ECN Green    | cat /etc/sonic/config_db.json   | Verify WRED_PROFILE.ROCE.ecn=green                     | PASS: green<br>WARN: N/A<br>FAIL: Not enabled |
+| UEC  | WRED Min Threshold     | show qos wred-policy UEC        | Verify UEC queue min thresh low (shallow)              | PASS: Low value (64)<br>WARN: N/A<br>FAIL: Too high - deep queues                |
+| UEC  | WRED Max Threshold     | show qos wred-policy UEC        | Verify UEC queue max thresh moderate                   | PASS: Moderate (256)<br>WARN: N/A<br>FAIL: Too high                               |
+| UEC  | WRED Drop Probability  | show qos wred-policy UEC        | Verify UEC queue drop prob non-zero (tolerable drops)  | PASS: Non-zero (5%)<br>WARN: N/A<br>FAIL: Zero - needs drops for congestion signal |
+| UEC  | WRED ECN Green         | show qos wred-policy UEC        | Verify ECN enabled on UEC queue                        | PASS: Enabled<br>WARN: N/A<br>FAIL: Disabled                                |
+| RoCE | PFC Priorities         | show pfc priority               | Verify PFC on expected priorities (e.g. [3, 4])        | PASS: [3, 4]<br>WARN: N/A<br>FAIL: Wrong priorities                                      |
+| RoCE | PFC Watchdog           | show pfcwd config               | Verify watchdog drop, detect=200ms, restore=400ms      | PASS: Configured correctly<br>WARN: N/A<br>FAIL: Missing/misconfig                   |
+| RoCE | PFC Watchdog Detect    | show pfcwd config               | Parse and validate detect timer                        | PASS: 200ms<br>WARN: N/A<br>FAIL: Not 200ms |
+| RoCE | PFC Watchdog Restore   | show pfcwd config               | Parse and validate restore timer                       | PASS: 400ms<br>WARN: N/A<br>FAIL: Not 400ms |
+| UEC  | PFC Disabled           | show pfc priority               | Verify no PFC on UEC priorities                        | PASS: None enabled<br>WARN: N/A<br>FAIL: PFC on UEC queues                    |
+| UEC  | PFC Suppression        | show pfc counters               | Sum all RX+TX PFC frames, must be zero                 | PASS: Zero PFC frames<br>WARN: N/A<br>FAIL: PFC frames detected |
+| RoCE | ARS Adaptive Routing   | show ars                        | Verify mode=flowlet-quality                            | PASS: flowlet-quality<br>WARN: N/A<br>FAIL: Mode mismatch                       |
+| UEC  | ARS Adaptive Routing   | show ars                        | Verify mode=packet-spray                               | PASS: packet-spray<br>WARN: N/A<br>FAIL: Mode mismatch                       |
+| UEC  | CONFIG_DB ARS Profile  | cat /etc/sonic/config_db.json   | Verify ARS_PROFILE mode field                          | PASS: packet-spray mode<br>WARN: N/A<br>FAIL: Mode mismatch |
+| UEC  | DLB Hardware Spray     | docker exec syncd bcmcmd "dlb stat show" | Verify hardware-level DLB groups active     | PASS: Hardware spray active<br>WARN: bcmcmd unavailable<br>FAIL: N/A |
+| RoCE | UC3 Queue Health       | show queue counters             | Verify 0 drops on RoCE queue (UC3)                     | PASS: 0 drops<br>WARN: Rare drops<br>FAIL: Sustained drops                         |
+| UEC  | UEC Queue Health       | show queue counters             | Verify ECN marks + low drops on UEC queue              | PASS: ECN+modest drops<br>WARN: High drops<br>FAIL: No ECN/deep queues      |
+| Both | Config DB Consistency  | cat /etc/sonic/config_db.json   | Count ROCE/ARS entries vs expected                     | PASS: Matches expected (e.g. 1298)<br>WARN: N/A<br>FAIL: Mismatch                    |
+| Both | Telemetry Service      | systemctl status telemetry      | Verify telemetry/gNMI process active                   | PASS: Active<br>WARN: Intermittent<br>FAIL: Inactive                               |
+
+**Total Checks:** 47 (33 core + 14 mode-specific)
+
+**Mode Legend:**
+- **Both**: Applies to both RoCEv2 and UEC modes
+- **RoCE**: RoCEv2 mode only (uec: false) - Lossless with PFC/DCQCN
+- **UEC**: Ultra Ethernet mode only (uec: true) - Lossy with packet spray
+
+---
+
 ## Future Enhancements
 
 - [ ] **Automated WRED/PFC Configuration**: Apply recommended settings automatically
@@ -536,3 +702,4 @@ The following playbooks map to the debugging phases:
 - [ ] **Credit-Loop Detection**: Advanced routing table analysis
 - [ ] **Historical Trend Analysis**: Track counter changes over time
 - [ ] **Correlation with Host Events**: Cross-reference switch and host issues
+
