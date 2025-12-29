@@ -31,10 +31,17 @@
     expected_speed: "400G"
 
   pre_tasks:
-    - name: Set dynamic facts for this run
+    - name: Set global datetime fact
       set_fact:
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       run_once: true
+      delegate_to: localhost
+      delegate_facts: true
+      tags: [always]
+
+    - name: Set local datetime fact from global
+      set_fact:
+        datetime: "{{ hostvars['localhost']['datetime'] }}"
       tags: [always]
 
     - name: Set log file paths
@@ -1393,9 +1400,9 @@
     playname: "net_debug"
     local_results_dir: "./results/{{ playname }}"
   tasks:
-    - name: Get datetime from first node results
+    - name: Get datetime from localhost fact
       set_fact:
-        datetime: "{{ hostvars[groups['ubuntu_servers'][0]]['datetime'] }}"
+        datetime: "{{ hostvars['localhost']['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
       tags: [always]
 
     # Generate consolidated failure summary (run once on localhost)
