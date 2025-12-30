@@ -5,19 +5,26 @@
 #   Run simple adhoc shell commands
 #
 # Usage:
-#   ansible-playbook shell_command.yaml --limit server1,server2
+#   ansible-playbook shell.yaml --limit server1,server2
 #
 # Tags:
 
 - name: Shell Adhoc Execution
   hosts: ubuntu_servers
-  become: yes
+  become: no
 
   tasks:
     - name: Execute adhoc shell commands
-      script: clean_rocm.sh
-
-
+      shell: |
+        {
+          set -x
+          hostname
+          cat /proc/cmdline
+          sudo nicctl show card profile -a
+          cd /opt/amd/ainic_bundle_1.117.5-a-45/firmware
+          sudo nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
+          sudo nicctl show card profile
+        } 2>&1
       register: shell_display
       changed_when: false
 

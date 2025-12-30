@@ -125,6 +125,18 @@
           echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
           echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
           echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
+
+          # NIC Profile Detection (UEC vs RDMA)
+          profile_out=$(nicctl show card profile 2>&1)
+          if echo "$profile_out" | grep -q "uec"; then
+            nic_profile="UEC (Ultra Ethernet)"
+          elif echo "$profile_out" | grep -q "rdma"; then
+            nic_profile="RDMA (RoCEv2)"
+          else
+            nic_profile="Unknown (default: RDMA)"
+          fi
+          echo "NIC Profile: $nic_profile"
+
           echo "======= NETWORK & NIC HEALTH ======="
           echo "QoS Validation: {{ qos_validation.stdout | default('Skipped') }}"
           echo "NIC Firmware/Host SW: $(nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"

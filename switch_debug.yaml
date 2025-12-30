@@ -510,14 +510,76 @@
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX ERR Count (' + tx_err + '): ' + ('FAIL - tx errors, check signal integrity' if tx_err|int > 0 else 'PASS')] }}"
       tags: [phase4, si]
 
+    - name: "[Phase 4] Log RX Drop Diagnostics"
+      shell: |
+        if [ {{ rx_drp|int }} -gt 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: RX Packet Drops Detected ==="
+            echo "Expected: Zero packet drops in RoCEv2 lossless mode"
+            echo "Found: {{ rx_drp }} RX drops across interfaces"
+            echo "Problem: Packet drops indicate potential PFC or buffer configuration issues"
+            echo "Common Root Causes:"
+            echo "  - PFC (Priority Flow Control) not enabled on lossless queues"
+            echo "  - Buffer fill level thresholds not set correctly for PFC triggering"
+            echo "  - Insufficient headroom buffer allocation"
+            echo "  - PFC watchdog incorrectly dropping packets"
+            echo "Symptoms Observed:"
+            echo "  - Performance degrades randomly under multi-flow traffic"
+            echo "  - Single flow tests work better (less buffer contention)"
+            echo "  - Inconsistent throughput across test runs"
+            echo "Recommended Actions:"
+            echo "  1. Verify PFC is enabled: show pfc priority"
+            echo "  2. Check buffer configuration: show buffer priority-group"
+            echo "  3. Validate PFC triggering thresholds: show queue watermark"
+            echo "  4. Review lossless queue mapping: show qos map dscp-tc"
+            echo "  5. Check PFC watchdog config: show pfcwd config"
+            echo "  6. Monitor PFC frames during traffic: watch 'show pfc counters'"
+            echo "  7. Verify headroom buffer: show buffer pool"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, si]
+      when: rx_drp is defined and not uec
+
     - name: "[Phase 4] Update Summary (RX DRP Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX DRP Count (' + rx_drp + '): ' + (('INFO - drops tolerated in UEC mode' if rx_drp|int > 0 else 'PASS') if uec else ('FAIL - rx drops, check buffer/PFC config' if rx_drp|int > 0 else 'PASS'))] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: RX DRP Count (' + rx_drp + '): ' + (('INFO - drops tolerated in UEC mode' if rx_drp|int > 0 else 'PASS') if uec else ('FAIL - rx drops detected (may be caused by PFC not enabled or buffer levels not set correctly)' if rx_drp|int > 0 else 'PASS'))] }}"
       tags: [phase4, si]
+
+    - name: "[Phase 4] Log TX Drop Diagnostics"
+      shell: |
+        if [ {{ tx_drp|int }} -gt 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: TX Packet Drops Detected ==="
+            echo "Expected: Zero packet drops in RoCEv2 lossless mode"
+            echo "Found: {{ tx_drp }} TX drops across interfaces"
+            echo "Problem: Packet drops indicate potential PFC or buffer configuration issues"
+            echo "Common Root Causes:"
+            echo "  - PFC (Priority Flow Control) not enabled on egress queues"
+            echo "  - Egress buffer fill level thresholds not set correctly"
+            echo "  - WRED/ECN thresholds too aggressive causing early drops"
+            echo "  - Queue congestion due to insufficient buffer allocation"
+            echo "Symptoms Observed:"
+            echo "  - Performance degrades randomly under multi-flow traffic"
+            echo "  - Single flow tests work better (less queue contention)"
+            echo "  - Tail drops occurring before PFC triggers"
+            echo "Recommended Actions:"
+            echo "  1. Verify PFC is enabled on egress: show pfc priority"
+            echo "  2. Check egress buffer pools: show buffer pool"
+            echo "  3. Review WRED thresholds: show qos wred-policy ROCE"
+            echo "  4. Check queue depth limits: show queue counters"
+            echo "  5. Validate ECN marking before drops: show ecn"
+            echo "  6. Monitor queue watermarks: show queue watermark unicast"
+            echo "  7. Verify QoS scheduling: show qos queue"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, si]
+      when: tx_drp is defined and not uec
 
     - name: "[Phase 4] Update Summary (TX DRP Result)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX DRP Count (' + tx_drp + '): ' + (('INFO - drops tolerated in UEC mode' if tx_drp|int > 0 else 'PASS') if uec else ('FAIL - tx drops, check congestion/QoS' if tx_drp|int > 0 else 'PASS'))] }}"
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: TX DRP Count (' + tx_drp + '): ' + (('INFO - drops tolerated in UEC mode' if tx_drp|int > 0 else 'PASS') if uec else ('FAIL - tx drops detected (may be caused by PFC not enabled or buffer levels not set correctly)' if tx_drp|int > 0 else 'PASS'))] }}"
       tags: [phase4, si]
 
     - name: "[Phase 4] Update Summary (RX OVR Result)"

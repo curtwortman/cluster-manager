@@ -312,6 +312,67 @@
         net_debug_summary: "{{ net_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL - incorrect limits, check /etc/security/limits.conf' if ulimit_check.rc != 0 else 'PASS')] }}"
       tags: [phase1, system]
 
+    - name: "[Phase 1] Detect NIC Profile (UEC vs RDMA)"
+      shell: |
+        echo -e "\n--- [Phase 1] NIC Profile Detection ---" >> {{ detail_log }}
+        CMD="nicctl show card profile"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        profile_out=$(eval "$CMD" 2>&1)
+        echo "$profile_out" >> {{ detail_log }}
+
+        # Detect profile mode
+        if echo "$profile_out" | grep -q "uec"; then
+          echo "Detected Profile: UEC (Ultra Ethernet)" >> {{ detail_log }}
+          echo "UEC"
+        elif echo "$profile_out" | grep -q "rdma"; then
+          echo "Detected Profile: RDMA (RoCEv2)" >> {{ detail_log }}
+          echo "RDMA"
+        else
+          echo "WARNING: Could not detect profile, defaulting to RDMA" >> {{ detail_log }}
+          echo "RDMA"
+        fi
+      register: nic_profile_check
+      tags: [phase1, profile]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Set UEC Mode Fact"
+      set_fact:
+        uec_mode: "{{ 'UEC' in nic_profile_check.stdout }}"
+        nic_profile: "{{ nic_profile_check.stdout | trim }}"
+      tags: [phase1, profile]
+
+    - name: "[Phase 1] Log NIC Profile Details"
+      shell: |
+        {
+          echo ""
+          echo "=== INFO: NIC Profile Detected ==="
+          echo "Profile Mode: {{ nic_profile }}"
+          echo "UEC Mode: {{ uec_mode }}"
+          echo "Description:"
+          if [ "{{ uec_mode }}" = "True" ]; then
+            echo "  - Transport: Lossy with packet spraying"
+            echo "  - Congestion Control: Swift response, shallow queues"
+            echo "  - PFC: Disabled (expect zero PFC frames)"
+            echo "  - Drops: Tolerable (expected in lossy transport)"
+          else
+            echo "  - Transport: Lossless with PFC"
+            echo "  - Congestion Control: DCQCN with ECN"
+            echo "  - PFC: Enabled on priorities [3, 4]"
+            echo "  - Drops: Zero tolerance (lossless guarantee)"
+          fi
+          echo "Verification:"
+          echo "  1. Verify switch mode matches: ansible-playbook switch_debug.yaml --tags phase5"
+          echo "  2. Check profile on all NICs: nicctl show card profile"
+          echo "  3. Mismatch causes severe performance degradation"
+        } >> {{ detail_log }}
+      tags: [phase1, profile]
+
+    - name: "[Phase 1] Update Summary (NIC Profile)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 1: NIC Profile Mode: ' + nic_profile] }}"
+      tags: [phase1, profile]
+
     # ==========================================
     # Clear Statistics (Optional)
     # ==========================================
@@ -1114,49 +1175,228 @@
         net_debug_summary: "{{ net_debug_summary + ['Phase 3: Policy Routing (SBR): ' + ('INFO - ' + (sbr_check.stdout.split(':')[1] if ':' in sbr_check.stdout else '0') + ' custom rules configured' if 'SBR_CONFIGURED' in sbr_check.stdout else 'INFO - no SBR, using standard routing')] }}"
       tags: [phase3, routing]
 
-
-    # ==========================================
-    # Phase 4: Performance & Signal Integrity
-    # ==========================================
-    - name: "[Phase 4] Analyze Port Errors & Drops"
+    - name: "[Phase 3] Analyze Transceiver Temperature"
       shell: |
-        echo -e "\n--- [Phase 4] nicctl show port statistics ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 3] Transceiver Temperature Check ---" >> {{ detail_log }}
+        CMD="nicctl show port"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        # Extract temperature values from nicctl output
+        temps=$(eval "$CMD" | grep -i "temperature" | awk '{print $NF}' | grep -E '^[0-9]+' || echo "")
+
+        if [ -z "$temps" ]; then
+          echo "Unable to retrieve temperature data" >> {{ detail_log }}
+          echo "TEMP_UNKNOWN"
+          exit 0
+        fi
+
+        # Log all temperatures
+        echo "Port Temperatures:" >> {{ detail_log }}
+        eval "$CMD" | grep -i "temperature" >> {{ detail_log }}
+
+        # Check thresholds
+        fail=0
+        warn=0
+        max_temp=0
+
+        while IFS= read -r temp; do
+          if [ "$temp" -gt "$max_temp" ]; then
+            max_temp=$temp
+          fi
+
+          if [ "$temp" -ge 65 ]; then
+            echo "TEMP_FAIL"
+            fail=1
+          elif [ "$temp" -ge 60 ]; then
+            echo "TEMP_WARN"
+            warn=1
+          fi
+        done <<< "$temps"
+
+        echo "Maximum temperature: ${max_temp}°C" >> {{ detail_log }}
+
+        if [ $fail -eq 0 ] && [ $warn -eq 0 ]; then
+          echo "TEMP_PASS"
+        fi
+
+        exit $fail
+      register: temp_check
+      tags: [phase3, nic]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 3] Log Transceiver Temperature Diagnostics"
+      shell: |
+        if [ {{ temp_check.rc }} -ne 0 ] || [[ "{{ temp_check.stdout }}" == *"TEMP_WARN"* ]]; then
+          {
+            if [[ "{{ temp_check.stdout }}" == *"TEMP_FAIL"* ]]; then
+              echo ""
+              echo "=== FAIL DIAGNOSTIC: Transceiver Temperature Too High ==="
+              echo "Expected: Temperature < 65°C"
+              echo "Found: One or more transceivers at or above 65°C"
+              echo "Problem: Excessive optical module temperature"
+              echo "Impact: Increased bit errors, reduced transceiver lifespan, potential failure"
+              nicctl show port 2>/dev/null | grep -i temperature || echo "  (nicctl not available)"
+              echo "Recommended Actions:"
+              echo "  1. Increase chassis fan speed immediately"
+              echo "  2. Check data center cooling and inlet air temperature"
+              echo "  3. Verify proper airflow (no blocked vents)"
+              echo "  4. Check if GPU workload is generating excessive heat"
+              echo "  5. Monitor temperature: watch nicctl show port | grep -i temperature"
+              echo "  6. Target: < 60°C for optimal reliability"
+              echo "  7. Note: 65°C limit provides 10°C margin for inlet temp changes and GPU load"
+            elif [[ "{{ temp_check.stdout }}" == *"TEMP_WARN"* ]]; then
+              echo ""
+              echo "=== WARN DIAGNOSTIC: Transceiver Temperature Elevated ==="
+              echo "Recommended: Temperature < 60°C for optimal reliability"
+              echo "Found: One or more transceivers between 60-64°C"
+              echo "Warning: Elevated temperature may reduce transceiver lifespan"
+              echo "Impact: Risk of thermal degradation over time"
+              nicctl show port 2>/dev/null | grep -i temperature || echo "  (nicctl not available)"
+              echo "Recommended Actions:"
+              echo "  1. Consider increasing chassis fan speed"
+              echo "  2. Monitor temperature trends over time"
+              echo "  3. Check data center inlet air temperature"
+              echo "  4. Verify adequate airflow around chassis"
+              echo "  5. Note: 60-65°C range is acceptable but not optimal"
+            fi
+          } >> {{ detail_log }}
+        fi
+      tags: [phase3, nic]
+      when: temp_check.stdout is defined
+
+    - name: "[Phase 3] Update Summary (Transceiver Temperature)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Transceiver Temperature: ' ~ (('FAIL - temperature >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - temperature 60-64C, monitor closely' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN - cannot read temperature' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
+      tags: [phase3, nic]
+
+
+    - name: "[Phase 4] Analyze Port Errors & Drops (Mode-Aware)"
+      shell: |
+        echo -e "\n--- [Phase 4] nicctl show port statistics (Mode: {{ nic_profile }}) ---" >> {{ detail_log }}
         CMD="nicctl show port statistics"
         echo "CMD: $CMD" >> {{ detail_log }}
-        eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '$NF != "0x0" && $NF != "0" {print}'
+        stats_out=$(eval "$CMD" 2>&1)
+        echo "$stats_out" >> {{ detail_log }}
+
+        # Extract counters
+        pause_rx=$(echo "$stats_out" | grep "RX_PAUSE" | awk '{print $NF}' | grep -v "0x0" | grep -v "^0$" | wc -l)
+        pause_tx=$(echo "$stats_out" | grep "TX_PAUSE" | awk '{print $NF}' | grep -v "0x0" | grep -v "^0$" | wc -l)
+        drops=$(echo "$stats_out" | grep -E "DROP" | awk '$NF != "0x0" && $NF != "0"' | wc -l)
+
+        echo "Summary: RX_PAUSE=$pause_rx TX_PAUSE=$pause_tx DROPS=$drops" >> {{ detail_log }}
+
+        # Mode-specific evaluation
+        fail=0
+        warn=0
+
+        # PAUSE is always a warning in both modes
+        if [ $pause_rx -gt 0 ] || [ $pause_tx -gt 0 ]; then
+          if [ "{{ uec_mode }}" = "True" ]; then
+            echo "UEC_PFC_WARN"
+            warn=1
+          else
+            echo "RDMA_PFC_WARN"
+            warn=1
+          fi
+        fi
+
+        if [ "{{ uec_mode }}" = "True" ]; then
+          # UEC Mode: Drops tolerable (info only)
+          if [ $drops -gt 0 ]; then
+            echo "UEC_DROPS_INFO"
+          fi
+        else
+          # RDMA Mode: Zero drops required
+          if [ $drops -gt 0 ]; then
+            echo "RDMA_DROPS_FAIL"
+            fail=1
+          fi
+        fi
+
+        exit $fail
       register: port_errors
       tags: [phase4, performance]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 4] Log Port Errors Diagnostics"
+    - name: "[Phase 4] Log Port Errors Diagnostics (Mode-Aware)"
       shell: |
-        if [ -n "{{ port_errors.stdout }}" ]; then
+        if [ {{ port_errors.rc }} -ne 0 ] || [[ "{{ port_errors.stdout }}" == *"INFO"* ]] || [[ "{{ port_errors.stdout }}" == *"WARN"* ]]; then
           {
-            echo ""
-            echo "=== FAIL DIAGNOSTIC: Port Errors/Drops/Pause Detected ==="
-            echo "Expected: Zero errors, drops, and pause frames"
-            echo "Found: Non-zero error/drop/pause counters"
-            echo "Problem: Signal integrity issues or congestion"
-            echo "Impact: Packet loss, reduced throughput"
-            echo "Error Counters:"
-            nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP|UNCOR" | grep -v "RSFEC_CH_SYMBOL_ERR_CNT" | awk '\$NF != "0x0" && \$NF != "0"' || echo "  (nicctl not available)"
-            echo "Recommended Actions:"
-            echo "  1. Check cables and transceivers"
-            echo "  2. Verify FEC is enabled"
-            echo "  3. Check for congestion: nicctl show port statistics | grep -i pause"
-            echo "  4. Review full stats: nicctl show port statistics"
-            echo "  5. Consider replacing cable if persistent"
+            # UEC Mode PFC Warning
+            if [[ "{{ port_errors.stdout }}" == *"UEC_PFC_WARN"* ]]; then
+              echo ""
+              echo "=== WARN DIAGNOSTIC: PFC Activity in UEC Mode ==="
+              echo "Recommended: Zero PFC frames (RX=0, TX=0) in UEC mode"
+              echo "Found: PFC frames detected"
+              echo "Warning: UEC mode uses lossy transport, PFC should be disabled"
+              echo "Impact: Configuration mismatch, unexpected backpressure"
+              nicctl show port statistics 2>/dev/null | grep -E "PAUSE"
+              echo "Recommended Actions:"
+              echo "  1. Verify NIC profile: nicctl show card profile (should show 'uec')"
+              echo "  2. Check switch mode: ansible-playbook switch_debug.yaml --tags phase5"
+              echo "  3. Verify QoS config: nicctl show qos"
+              echo "  4. Ensure PFC disabled on switch side"
+              echo "  5. Check for profile mismatch with switch"
+            fi
+
+            # RDMA Mode PFC Warning
+            if [[ "{{ port_errors.stdout }}" == *"RDMA_PFC_WARN"* ]]; then
+              echo ""
+              echo "=== WARN DIAGNOSTIC: PFC Activity in RDMA Mode ==="
+              echo "Status: PFC frames detected in RDMA mode"
+              echo "Context: Modest PFC activity can be normal under load"
+              echo "Warning: Monitor for excessive PFC which may indicate congestion"
+              echo "Impact: PFC provides lossless guarantee via backpressure"
+              nicctl show port statistics 2>/dev/null | grep -E "PAUSE"
+              echo "Recommended Actions:"
+              echo "  1. Monitor for PFC storms (rapidly increasing counters)"
+              echo "  2. Balanced RX/TX PFC is healthy sign"
+              echo "  3. Excessive PFC may indicate congestion"
+              echo "  4. Check switch-side PFC: show pfc counters"
+            fi
+
+            # UEC Mode Drops (INFO)
+            if [[ "{{ port_errors.stdout }}" == *"UEC_DROPS_INFO"* ]]; then
+              echo ""
+              echo "=== INFO: Packet Drops in UEC Mode ==="
+              echo "Status: Packet drops detected in UEC mode"
+              echo "Expected Behavior: UEC uses lossy transport, drops are tolerable"
+              echo "Context: Swift congestion response with shallow buffers"
+              nicctl show port statistics 2>/dev/null | grep -E "DROP"
+              echo "Verification:"
+              echo "  1. Check drop rate is reasonable (< 0.1% under load)"
+              echo "  2. Verify ECN marking is active: nicctl show rdma queue-pair --state active | grep -i ecn"
+              echo "  3. Excessive drops may indicate congestion, check switch queues"
+            fi
+
+            # RDMA Mode Drops Failure
+            if [[ "{{ port_errors.stdout }}" == *"RDMA_DROPS_FAIL"* ]]; then
+              echo ""
+              echo "=== FAIL DIAGNOSTIC: Packet Drops in RDMA Mode ==="
+              echo "Expected: Zero drops in lossless RDMA mode"
+              echo "Found: Packet drops detected"
+              echo "Problem: Lossless guarantee violated"
+              echo "Impact: RDMA operation failures, retransmissions"
+              nicctl show port statistics 2>/dev/null | grep -E "DROP"
+              echo "Recommended Actions:"
+              echo "  1. Check PFC is functioning: nicctl show port statistics | grep PAUSE"
+              echo "  2. Verify buffer configuration on switch"
+              echo "  3. Check for buffer overruns: nicctl show port statistics | grep OVR"
+              echo "  4. Review QoS policy: nicctl show qos"
+              echo "  5. Verify profile is RDMA: nicctl show card profile"
+            fi
           } >> {{ detail_log }}
         fi
       tags: [phase4, performance]
-      when: port_errors.stdout is defined
+      when: port_errors is defined
 
-    - name: "[Phase 4] Update Summary (Errors)"
+    - name: "[Phase 4] Update Summary (Port Errors - Mode-Aware)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Port Errors/Drops/Pause: ' + ('FAIL - errors/drops detected, check signal integrity' if port_errors.stdout != '' else 'PASS')] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Port Errors/Drops/PFC (' + nic_profile + '): ' + (('FAIL - drops in RDMA mode' if 'RDMA_DROPS_FAIL' in port_errors.stdout else 'PASS') if port_errors.rc != 0 else (('WARN - PFC activity in ' + ('UEC mode' if 'UEC_PFC_WARN' in port_errors.stdout else 'RDMA mode')) if ('UEC_PFC_WARN' in port_errors.stdout or 'RDMA_PFC_WARN' in port_errors.stdout) else ('INFO - drops tolerated in UEC' if 'UEC_DROPS_INFO' in port_errors.stdout else 'PASS')))] }}"
       tags: [phase4, performance]
+
 
     - name: "[Phase 4] Analyze Signal Integrity (FEC)"
       shell: |
@@ -1210,6 +1450,104 @@
     - name: "[Phase 4] Update Summary (Signal Integrity)"
       set_fact:
         net_debug_summary: "{{ net_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL - uncorrectable FEC errors, check cables' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
+      tags: [phase4, signal]
+
+    - name: "[Phase 4] Analyze Bad/Truncated Frame Counters"
+      shell: |
+        echo -e "\n--- [Phase 4] Bad/Truncated Frame Verification ---" >> {{ detail_log }}
+
+        # Check for non-zero RX_BAD, TX_BAD, RX_TRUNCATED, TX_TRUNCATED counters
+        fail=0
+
+        # Check RX_BAD
+        CMD_RX_BAD="nicctl show port statistics | grep 'RX_BAD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
+        echo "CMD: $CMD_RX_BAD" >> {{ detail_log }}
+        rx_bad_count=$(eval "$CMD_RX_BAD" | wc -l)
+        if [ $rx_bad_count -gt 0 ]; then
+            echo "FAIL: RX_BAD frames detected:" >> {{ detail_log }}
+            eval "$CMD_RX_BAD" >> {{ detail_log }}
+            echo "RX_BAD_FAIL"
+            fail=1
+        else
+            echo "PASS: No RX_BAD frames" >> {{ detail_log }}
+        fi
+
+        # Check TX_BAD
+        CMD_TX_BAD="nicctl show port statistics | grep 'TX_BAD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
+        echo "CMD: $CMD_TX_BAD" >> {{ detail_log }}
+        tx_bad_count=$(eval "$CMD_TX_BAD" | wc -l)
+        if [ $tx_bad_count -gt 0 ]; then
+            echo "FAIL: TX_BAD frames detected:" >> {{ detail_log }}
+            eval "$CMD_TX_BAD" >> {{ detail_log }}
+            echo "TX_BAD_FAIL"
+            fail=1
+        else
+            echo "PASS: No TX_BAD frames" >> {{ detail_log }}
+        fi
+
+        # Check RX_TRUNCATED
+        CMD_RX_TRUNC="nicctl show port statistics | grep 'RX_TRUNCATED' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
+        echo "CMD: $CMD_RX_TRUNC" >> {{ detail_log }}
+        rx_trunc_count=$(eval "$CMD_RX_TRUNC" | wc -l)
+        if [ $rx_trunc_count -gt 0 ]; then
+            echo "FAIL: RX_TRUNCATED frames detected:" >> {{ detail_log }}
+            eval "$CMD_RX_TRUNC" >> {{ detail_log }}
+            echo "RX_TRUNCATED_FAIL"
+            fail=1
+        else
+            echo "PASS: No RX_TRUNCATED frames" >> {{ detail_log }}
+        fi
+
+        # Check TX_TRUNCATED
+        CMD_TX_TRUNC="nicctl show port statistics | grep 'TX_TRUNCATED' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
+        echo "CMD: $CMD_TX_TRUNC" >> {{ detail_log }}
+        tx_trunc_count=$(eval "$CMD_TX_TRUNC" | wc -l)
+        if [ $tx_trunc_count -gt 0 ]; then
+            echo "FAIL: TX_TRUNCATED frames detected:" >> {{ detail_log }}
+            eval "$CMD_TX_TRUNC" >> {{ detail_log }}
+            echo "TX_TRUNCATED_FAIL"
+            fail=1
+        else
+            echo "PASS: No TX_TRUNCATED frames" >> {{ detail_log }}
+        fi
+
+        echo "Summary: RX_BAD=$rx_bad_count TX_BAD=$tx_bad_count RX_TRUNCATED=$rx_trunc_count TX_TRUNCATED=$tx_trunc_count" >> {{ detail_log }}
+
+        [ $fail -eq 0 ] && echo "BAD_FRAMES_PASS"
+        exit $fail
+      register: bad_frames_check
+      tags: [phase4, signal]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 4] Log Bad/Truncated Frame Diagnostics"
+      shell: |
+        if [ {{ bad_frames_check.rc }} -ne 0 ]; then
+          {
+            echo ""
+            echo "=== FAIL DIAGNOSTIC: Bad/Truncated Frame Counters Detected ==="
+            echo "Expected: Zero RX_BAD, TX_BAD, RX_TRUNCATED, TX_TRUNCATED counters"
+            echo "Found: Non-zero bad or truncated frame counters"
+            echo "Problem: Physical layer errors or link quality issues"
+            echo "Impact: Frame corruption, potential data loss"
+            echo "Bad/Truncated Frame Counters:"
+            nicctl show port statistics 2>/dev/null | grep -E "RX_BAD|TX_BAD|RX_TRUNCATED|TX_TRUNCATED" || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Check cable quality and connections"
+            echo "  2. Verify transceiver compatibility"
+            echo "  3. Clean fiber optic connectors"
+            echo "  4. Check for electromagnetic interference"
+            echo "  5. Verify FEC is enabled and working"
+            echo "  6. Test with known-good cable/transceiver"
+            echo "  7. Check switch port for errors"
+          } >> {{ detail_log }}
+        fi
+      tags: [phase4, signal]
+      when: bad_frames_check.rc is defined
+
+    - name: "[Phase 4] Update Summary (Bad/Truncated Frames)"
+      set_fact:
+        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Bad/Truncated Frames (BAD/TRUNCATED): ' ~ ('FAIL - bad/truncated frames detected, check cables/transceivers' if bad_frames_check.rc != 0 else 'PASS')] }}"
       tags: [phase4, signal]
 
     - name: "[Phase 4] Analyze PCIe Kernel Errors (dmesg)"

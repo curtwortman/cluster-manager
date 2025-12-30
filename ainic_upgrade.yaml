@@ -127,6 +127,23 @@
       command: nicctl reset card --all
       register: reset_out
 
+    - name: Set UEC Mode Profile (Optional)
+      shell: |
+        echo "=== Current Card Profile ==="
+        nicctl show card profile -a
+
+        echo "=== Setting UEC Mode Profile ==="
+        cd {{ dest_dir }}/firmware
+        nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
+
+        echo "=== Updated Card Profile ==="
+        nicctl show card profile
+      args:
+        executable: /bin/bash
+      register: uec_profile
+      tags: [uec]
+      when: ansible_tags is defined and 'uec' in ansible_tags
+
     - name: Verify Installation
       shell:
         cmd: |
@@ -186,19 +203,31 @@
         msg: "{{ verification_output.stdout_lines }}"
       tags: status
 
-    - name: Prompt for reboot
+    - name: Prompt for power cycle
       pause:
-        prompt: "AINIC Upgrade Complete! A system reboot is recommended: sudo reboot"
-      when: fw_update is defined
+        prompt: |
 
-    - name: Reboot system
-      reboot:
-        msg: "Rebooting for AINIC upgrade..."
-        connect_timeout: 5
-        reboot_timeout: 600
-        pre_reboot_delay: 0
-        post_reboot_delay: 30
-        test_command: whoami
+          ╔═════════════════════════════════════════════════════════════════════════════╗
+          ║                      AINIC UPGRADE COMPLETE                                 ║
+          ║                                                                             ║
+          ║  ⚠️  CRITICAL: A POWER CYCLE (cold boot) is REQUIRED to complete upgrade   ║
+          ║                                                                             ║
+          ║  DO NOT use 'sudo reboot' - this is a warm reboot and will NOT properly     ║
+          ║  initialize the new firmware and profile settings.                          ║
+          ║                                                                             ║
+          ║  Recommended power cycle methods:                                           ║
+          ║    1. Physical power button (press and hold for full shutdown)              ║
+          ║    2. BMC/IPMI: ipmitool chassis power cycle                                ║
+          ║    3. Redfish API power cycle                                               ║
+          ║                                                                             ║
+          ║  After power cycle:                                                         ║
+          ║    - Verify firmware version: sudo nicctl show version firmware             ║
+          ║    - Verify host software: sudo nicctl show version host-software           ║
+          ║    - Verify card profile: sudo nicctl show card profile                     ║
+          ║                                                                             ║
+          ║  Press Enter to acknowledge and manually power cycle the system             ║
+          ╚═════════════════════════════════════════════════════════════════════════════╝
+      when: fw_update is defined
 
     - name: Show Installation Output
       shell: |
