@@ -145,11 +145,11 @@ The tool automatically compares these critical CONFIG_DB sections:
 ansible-playbook switch_config.yaml -i prod_inventory
 ansible-playbook switch_config.yaml -i staging_inventory
 
-# Compare corresponding switches
+# Compare reference configs to current configs
 for switch in Rail1-L1 Rail1-L2 Rail1-S1 Rail1-S2 SSP1 SSP2; do
   python3 scripts/switch_compare.py \
-    -a results/switch_config/prod/$switch/config_db.latest.json \
-    -b results/switch_config/staging/$switch/config_db.latest.json \
+    -a results/switch_config/reference/$switch/config_db.latest.json \
+    -b results/switch_config/$switch/config_db.latest.json \
     --format html \
     --output diffs/$switch-comparison.html
 done

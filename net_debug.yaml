@@ -119,7 +119,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Software Stack Missing ==="
-            echo "Expected: RCCL library at /opt/rocm/lib/librccl.so"
+            echo "Exp: RCCL library at /opt/rocm/lib/librccl.so"
             echo "Found: RCCL library not found"
             echo "Problem: ROCm or RCCL not installed properly"
             echo "Impact: Unable to run RCCL collective operations"
@@ -162,7 +162,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Ionic Driver Not Loaded ==="
-            echo "Expected: Ionic kernel module loaded"
+            echo "Exp: Ionic kernel module loaded"
             echo "Found: Module not present in lsmod output"
             echo "Problem: AMD/Pensando Ionic driver not loaded"
             echo "Impact: NICs not accessible, RDMA unavailable"
@@ -206,7 +206,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: TAWK-IPC DKMS Not Installed ==="
-            echo "Expected: tawk-ipc module installed via DKMS"
+            echo "Exp: tawk-ipc module installed via DKMS"
             echo "Found: Module not shown in dkms status"
             echo "Problem: TAWK IPC kernel module missing"
             echo "Impact: GPU-NIC communication may be degraded"
@@ -405,7 +405,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe Link Speed/Width Mismatch ==="
-            echo "Expected: All Pollara NICs at Gen4 (16GT/s) x16"
+            echo "Exp: All Pollara NICs at Gen4 (16GT/s) x16"
             echo "Found: Some NICs not meeting requirements"
             echo "Problem: PCIe not running at full Gen4 x16"
             echo "Impact: Reduced bandwidth, degraded RDMA performance"
@@ -447,7 +447,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NUMA Balancing Enabled ==="
-            echo "Expected: NUMA balancing disabled (0)"
+            echo "Exp: NUMA balancing disabled (0)"
             echo "Found: NUMA balancing enabled (1)"
             echo "Problem: Kernel automatically migrating pages across NUMA nodes"
             echo "Impact: Performance degradation, increased latency jitter"
@@ -489,7 +489,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe ACS Enabled ==="
-            echo "Expected: ACS (Access Control Services) disabled"
+            echo "Exp: ACS (Access Control Services) disabled"
             echo "Found: ACS control bits enabled (+)"
             echo "Problem: PCIe ACS blocking peer-to-peer DMA"
             echo "Impact: GPU direct RDMA (GDR) not working, reduced performance"
@@ -529,7 +529,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: CPU Governor Not Performance ==="
-            echo "Expected: All CPUs in 'performance' governor mode"
+            echo "Exp: All CPUs in 'performance' governor mode"
             echo "Found: Some CPUs not in performance mode"
             echo "Problem: CPU frequency scaling reducing performance"
             echo "Impact: Inconsistent latency, reduced throughput"
@@ -644,7 +644,7 @@
             echo ""
             if [ {{ pcie_adv_check.rc }} -ne 0 ]; then
               echo "=== FAIL DIAGNOSTIC: PCIe Relaxed Ordering Disabled ==="
-              echo "Expected: RlxdOrd+ (Relaxed Ordering enabled)"
+              echo "Exp: RlxdOrd+ (Relaxed Ordering enabled)"
               echo "Found: RlxdOrd- on some NICs"
               echo "Problem: Relaxed ordering disabled reduces PCIe efficiency"
               echo "Impact: Lower throughput, higher CPU usage"
@@ -720,7 +720,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe ASPM Enabled ==="
-            echo "Expected: ASPM (Active State Power Management) disabled"
+            echo "Exp: ASPM (Active State Power Management) disabled"
             echo "Found: ASPM enabled"
             echo "Problem: ASPM causes link to enter low-power states"
             echo "Impact: Increased latency, reduced bandwidth"
@@ -789,7 +789,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NIC Ports Not UP ==="
-            echo "Expected: All NIC ports with Link status: UP"
+            echo "Exp: All NIC ports with Link status: UP"
             echo "Found: Some ports down"
             echo "Problem: Physical link failure or cable issue"
             echo "Impact: NICs not usable for RDMA traffic"
@@ -836,7 +836,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NIC Port Speed Mismatch ==="
-            echo "Expected: All ports at {{ expected_speed }}"
+            echo "Exp: All ports at {{ expected_speed }}"
             echo "Found: Some ports at different speeds"
             echo "Problem: Link negotiation issue or misconfiguration"
             echo "Impact: Reduced bandwidth availability"
@@ -885,7 +885,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Ethernet MTU Too Low ==="
-            echo "Expected: MTU >= 9000 (Jumbo Frames)"
+            echo "Exp: MTU >= 9000 (Jumbo Frames)"
             echo "Found: One or more interfaces with MTU < 9000"
             echo "Problem: Standard MTU (1500) insufficient for RDMA"
             echo "Impact: Packet fragmentation, reduced performance"
@@ -943,7 +943,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: RDMA Active MTU Too Low ==="
-            echo "Expected: active_mtu >= 4096 (MTU size 5)"
+            echo "Exp: active_mtu >= 4096 (MTU size 5)"
             echo "Found: Some ports with active_mtu < 4096"
             echo "Problem: RDMA MTU not optimized"
             echo "Impact: Smaller packets, more overhead, lower efficiency"
@@ -1042,7 +1042,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: RDMA Devices Not Active ==="
-            echo "Expected: All RDMA devices in 'Active' state"
+            echo "Exp: All RDMA devices in 'Active' state"
             echo "Found: Some devices not active"
             echo "Problem: RDMA ports not established or link down"
             echo "Impact: RDMA operations will fail"
@@ -1081,7 +1081,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Firmware Version Mismatch ==="
-            echo "Expected: All NICs running same firmware version"
+            echo "Exp: All NICs running same firmware version"
             echo "Found: {{ fw_count.stdout }} different firmware versions detected"
             echo "Problem: Inconsistent firmware across NICs"
             echo "Impact: Unpredictable behavior, potential compatibility issues"
@@ -1214,6 +1214,7 @@
         done <<< "$temps"
 
         echo "Maximum temperature: ${max_temp}°C" >> {{ detail_log }}
+        echo "MAX_TEMP:${max_temp}"
 
         if [ $fail -eq 0 ] && [ $warn -eq 0 ]; then
           echo "TEMP_PASS"
@@ -1232,7 +1233,7 @@
             if [[ "{{ temp_check.stdout }}" == *"TEMP_FAIL"* ]]; then
               echo ""
               echo "=== FAIL DIAGNOSTIC: Transceiver Temperature Too High ==="
-              echo "Expected: Temperature < 65°C"
+              echo "Exp: Temperature < 65°C"
               echo "Found: One or more transceivers at or above 65°C"
               echo "Problem: Excessive optical module temperature"
               echo "Impact: Increased bit errors, reduced transceiver lifespan, potential failure"
@@ -1267,7 +1268,7 @@
 
     - name: "[Phase 3] Update Summary (Transceiver Temperature)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Transceiver Temperature: ' ~ (('FAIL - temperature >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - temperature 60-64C, monitor closely' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN - cannot read temperature' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
+        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Transceiver Temperature (Exp: <60C | Cur: ' ~ (temp_check.stdout | regex_search('MAX_TEMP:(\\d+)', '\\1') | first | default('unknown')) ~ 'C): ' ~ (('FAIL - >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - 60-64C range' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
       tags: [phase3, nic]
 
 
@@ -1375,7 +1376,7 @@
             if [[ "{{ port_errors.stdout }}" == *"RDMA_DROPS_FAIL"* ]]; then
               echo ""
               echo "=== FAIL DIAGNOSTIC: Packet Drops in RDMA Mode ==="
-              echo "Expected: Zero drops in lossless RDMA mode"
+              echo "Exp: Zero drops in lossless RDMA mode"
               echo "Found: Packet drops detected"
               echo "Problem: Lossless guarantee violated"
               echo "Impact: RDMA operation failures, retransmissions"
@@ -1429,7 +1430,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: FEC Uncorrectable Errors ==="
-            echo "Expected: Zero uncorrectable FEC words"
+            echo "Exp: Zero uncorrectable FEC words"
             echo "Found: Non-zero RSFEC_UNCORRECTABLE_WORD count"
             echo "Problem: Severe signal integrity issues"
             echo "Impact: Data corruption, packet loss"
@@ -1526,7 +1527,7 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Bad/Truncated Frame Counters Detected ==="
-            echo "Expected: Zero RX_BAD, TX_BAD, RX_TRUNCATED, TX_TRUNCATED counters"
+            echo "Exp: Zero RX_BAD, TX_BAD, RX_TRUNCATED, TX_TRUNCATED counters"
             echo "Found: Non-zero bad or truncated frame counters"
             echo "Problem: Physical layer errors or link quality issues"
             echo "Impact: Frame corruption, potential data loss"
@@ -1599,7 +1600,7 @@
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: PCIe Uncorrectable Errors in dmesg ==="
-            echo "Expected: No PCIe uncorrectable errors"
+            echo "Exp: No PCIe uncorrectable errors"
             echo "Found: Uncorrectable errors in kernel log"
             echo "Warning: Hardware-level PCIe errors detected"
             echo "Impact: Potential data corruption, system instability"
@@ -1619,7 +1620,7 @@
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: ECN Activity Detected ==="
-            echo "Expected: Minimal ECN marks on active QPs"
+            echo "Exp: Minimal ECN marks on active QPs"
             echo "Found: ECN marks present on active queue pairs"
             echo "Warning: Network congestion occurring"
             echo "Impact: RDMA performance may be degraded"
@@ -1703,7 +1704,7 @@
             active_qps=$(rdma res show qp -d 2>/dev/null | grep -E 'state RTS|state RTR' | grep -c 'qpn' || echo "0")
             rst_qps=$(rdma res show qp -d 2>/dev/null | grep -E 'state RST|state RESET' | grep -c 'qpn' || echo "0")
 
-            echo "Expected: Low QP count (<100 active), no orphaned processes"
+            echo "Exp: Low QP count (<100 active), no orphaned processes"
             echo "Found: Total QPs=$total_qps, Active=$active_qps, Reset=$rst_qps"
 
             if [ "$active_qps" -gt 100 ]; then
@@ -1766,15 +1767,20 @@
         flat: yes
       tags: [always]
 
-    - name: "========= NET DEBUG SUMMARY: {{ inventory_hostname }} ========="
-      debug:
-        msg: "{{ net_debug_summary }}"
+    - name: Calculate Summary Counts
+      set_fact:
+        pass_count: "{{ (net_debug_summary | join(' ') | regex_findall('PASS') | length) }}"
+        warn_count: "{{ (net_debug_summary | join(' ') | regex_findall('WARN') | length) }}"
+        fail_count: "{{ (net_debug_summary | join(' ') | regex_findall('FAIL') | length) }}"
       tags: [always]
 
-    - name: "Summary Location"
+    - name: "========= NET DEBUG SUMMARY: {{ inventory_hostname }} ========="
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
-      run_once: true
+        msg:
+          - "{{ net_debug_summary }}"
+          - ""
+          - "Results: PASS={{ pass_count }} | WARN={{ warn_count }} | FAIL={{ fail_count }}"
+          - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
       tags: [always]
 
     # Build comprehensive debug data structure
