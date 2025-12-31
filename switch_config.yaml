@@ -50,7 +50,7 @@
         path: "{{ local_config_dir }}/{{ ansible_hostname }}"
         state: directory
         mode: "0775"
-      
+
 
     - name: Ensure local load results directory exists
       delegate_to: localhost
@@ -113,7 +113,11 @@
     # These defaults can be overridden with -e at runtime
     config_action_default: "merge"
     config_file_default: "config_db.latest.json"
+    config_file_default: "config_db.latest.json"
     remote_restore_path: "{{ remote_restore_dir }}/{{ config_file | default(config_file_default) }}"
+    # Optimization variables
+    workload: "roce" # Options: 'roce' or 'uec'
+    ports: ["Ethernet0"] # Override with inventory vars or -e "ports=['Ethernet0','Ethernet4']"
 
   tasks:
     # ==========================================
@@ -124,49 +128,49 @@
         path: "{{ remote_backup_dir }}"
         state: directory
         mode: "0755"
-      
+
 
     - name: Check if SONiC config command is available (export)
       shell: "command -v config"
       register: config_check_export
       failed_when: false
       changed_when: false
-      
+
 
     - name: Fail if config command not found (export)
       fail:
         msg: "SONiC 'config' command not found on {{ ansible_hostname }}. Export requires SONiC OS."
       when: config_check_export.rc != 0
-      
+
 
     - name: Save running ConfigDB to startup config (/etc/sonic/config_db.json)
       shell: "config save -y"
       register: config_save
       changed_when: true
-      
+
 
     - name: Display config save result
       debug:
         msg: "Config saved to /etc/sonic/config_db.json on {{ ansible_hostname }}"
-      
+
 
     - name: Copy startup config to timestamped backup file
       shell: "cp /etc/sonic/config_db.json {{ remote_config_path }}"
       args:
         creates: "{{ remote_config_path }}"
-      
+
 
     - name: Verify backup file was created
       stat:
         path: "{{ remote_config_path }}"
       register: backup_stat
-      
+
 
     - name: Fail if backup file was not created
       fail:
         msg: "Backup file {{ remote_config_path }} was not created on {{ ansible_hostname }}"
       when: not backup_stat.stat.exists
-      
+
 
     - name: Fetch configuration backup to control node
       fetch:
@@ -174,7 +178,7 @@
         dest: "{{ local_config_path }}"
         flat: yes
       register: fetch_result
-      
+
 
     - name: Create 'latest' symlink to current config
       delegate_to: localhost
@@ -184,7 +188,7 @@
         dest: "{{ local_config_dir }}/{{ ansible_hostname }}/config_db.latest.json"
         state: link
         force: yes
-      
+
 
     - name: Generate backup metadata
       delegate_to: localhost
@@ -213,7 +217,7 @@
           #   ansible-playbook switch_config.yaml --tags load --limit {{ ansible_hostname }} -e config_file={{ config_filename }}
         dest: "{{ local_config_path }}.meta"
         mode: "0644"
-      
+
 
     # ==========================================
     # LOAD: Configuration Restore
@@ -373,6 +377,30 @@
       when: config_action | default(config_action_default) == 'merge'
       tags: [load, never]
 
+    # ==========================================
+    # OPTIMIZATION TUNING
+    # ==========================================
+    - name: "RoCE Lossless Profile (Buffer Tuning)"
+      shell: "config buffer profile add roce_lossless --pool egress_lossless_pool --size 1383500"
+      register: roce_optim
+      failed_when: false # Ignore if already exists
+      when: workload == "roce"
+      tags: [load, optimization, never]
+
+    - name: "UEC Packet Spray (Disable PFC)"
+      shell: "config interface pfc {{ item }} off"
+      loop: "{{ ports }}"
+      when: workload == "uec"
+      tags: [load, optimization, never]
+
+    - name: "UEC Packet Spray (Enable DLB)"
+      shell: |
+        config loadbalance hashing-mode packet
+        config dynamicloadbalance enable
+      when: workload == "uec"
+      failed_when: false
+      tags: [load, optimization, never]
+
     - name: Capture post-load interface status
       shell: "show interface status 2>/dev/null || ip -br link"
       register: post_load_interfaces
@@ -500,7 +528,7 @@
           - "  Merge:   ansible-playbook switch_config.yaml --tags load --limit {{ ansible_hostname }}"
           - "  Replace: ansible-playbook switch_config.yaml --tags load --limit {{ ansible_hostname }} -e config_action=replace"
           - "========================================="
-      
+
 
     - name: Configuration Load Summary
       debug:

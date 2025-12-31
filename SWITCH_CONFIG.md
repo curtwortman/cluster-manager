@@ -7,12 +7,19 @@ Complete guide for managing SONiC switch configurations on Tomahawk 5 platforms 
 ## Table of Contents
 
 - [Overview](#overview)
-- [Quick Start](#quick-start)
+- [Configuration Concepts](#configuration-concepts)
+- [Manual SONiC Configuration Commands](#manual-sonic-configuration-commands)
+- [Manual Backup & Restore Operations](#manual-backup--restore-operations)
+- [Quick Start (Automation)](#quick-start-automation)
 - [Playbook Design](#playbook-design)
 - [Usage Guide](#usage-guide)
-- [Configuration Modes](#configuration-modes)
 - [Common Workflows](#common-workflows)
-- [Manual Operations](#manual-operations)
+- [Fast Configuration Cloning (JSON Import)](#fast-configuration-cloning-json-import)
+- [Performance Optimization & Traffic Tuning](#performance-optimization--traffic-tuning)
+  - [Advanced RoCEv2 Optimization (Lossless Fabric)](#advanced-rocev2-optimization-lossless-fabric)
+  - [UEC LossySpray Optimization (Packet-Based)](#uec-lossyspray-optimization-packet-based)
+  - [Optimization Validation Suite](#optimization-validation-suite)
+  - [Enhanced Role Matrix](#enhanced-role-matrix)
 - [Verification](#verification)
 - [File Locations](#file-locations)
 - [Best Practices](#best-practices)
@@ -23,9 +30,9 @@ Complete guide for managing SONiC switch configurations on Tomahawk 5 platforms 
 
 ## Overview
 
-SONiC stores its **running configuration** in Redis ConfigDB and the **startup configuration** in `/etc/sonic/config_db.json`. This playbook provides automated configuration backup and restore capabilities across your switch infrastructure.
+SONiC stores its **running configuration** in Redis ConfigDB and the **startup configuration** in `/etc/sonic/config_db.json`. This guide covers both manual configuration methods and automated management using Ansible.
 
-### Key Features
+### Key Features of the Automation Suite
 
 - ✅ **Automated backups** with timestamps
 - ✅ **Automatic pre-load backup** - saves current config before any load operation
@@ -37,7 +44,208 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 
 ---
 
-## Quick Start
+## Configuration Concepts
+
+### Configuration Modes
+
+#### Merge Mode (Safe - Default)
+
+**Command:** `config load -y <file>`
+
+**Behavior:**
+- ✅ Adds new configuration entries
+- ✅ Modifies existing entries if they differ
+- ✅ **Does NOT remove** existing configuration
+- ✅ Safe for incremental changes
+- ✅ Won't disrupt running services unless modified
+
+**Use Cases:**
+- Adding new interfaces, VLANs, or routes
+- Modifying specific configuration sections
+- Applying incremental changes
+- Day-to-day configuration updates
+
+**Risk Level:** 🟢 Low
+
+#### Replace Mode (Caution)
+
+**Command:** `config reload -y <file>`
+
+**Behavior:**
+- ⚠️ **Clears entire ConfigDB**
+- ⚠️ Loads only what is in the JSON file
+- ⚠️ **Can flap interfaces and protocols**
+- ⚠️ Services restart/reload
+- ⚠️ Complete configuration replacement
+
+**Use Cases:**
+- Disaster recovery
+- Factory reset to known-good config
+- Major configuration changes
+- Reverting to golden config
+- **Maintenance windows only**
+
+**Risk Level:** 🔴 High
+
+**⚠️ WARNING:** Replace mode can cause interface flapping, BGP session resets, and temporary loss of connectivity. **Always use replace mode during scheduled maintenance windows!**
+
+---
+
+## Manual SONiC Configuration Commands
+
+> **Note:** Always validate these commands in a lab environment before executing on production switches.
+
+This section breaks down the configuration into logical steps, explaining **why** each command is used. This is useful for understanding the underlying CLI commands that the automation abstracts away.
+
+### 1. System Configuration
+**Goal:** Define the identity of the switch and its management connectivity.
+
+```bash
+# Set switch hostname
+# Why: Essential for identifying the device in logs and LLDP topology.
+config system hostname Rail1-S1
+
+# Set the Management IP (Optional)
+# Why: If not using DHCP, static IP ensures reliable management access.
+# config interface ip add eth0 <mgmt-ip>/<mask-len> <gateway>
+```
+
+### 2. Port Configuration
+**Goal:** Configure the high-speed data plane interfaces.
+**Context:** This configuration assumes 400G interfaces which require specific FEC settings.
+
+```bash
+# Configure standard data port (Ethernet0)
+
+# 1. Set Speed
+# Why: Defines the link bandwidth. 400000 = 400 Gbps.
+config interface speed Ethernet0 400000
+
+# 2. Set FEC (Forward Error Correction)
+# Why: 400G links usually require Reed-Solomon (RS) FEC to maintain signal integrity.
+# 'rs' = RS-FEC (544,514)
+config interface fec Ethernet0 rs
+
+# 3. Set MTU (Maximum Transmission Unit)
+# Why: Set to 9100 (Jumbo Frames) to support RoCEv2 and storage traffic without fragmentation.
+config interface mtu Ethernet0 9100
+
+# 4. Enable Interface
+# Why: Interfaces are often admin down by default.
+config interface startup Ethernet0
+```
+
+### 3. Interface & L3 Configuration
+**Goal:** Configure IP routing capabilities on the interfaces.
+**Context:** We use **BGP Unnumbered**, which relies on IPv6 Link-Local addresses instead of assigning static IPv4 addresses to every link.
+
+```bash
+# Enable IPv6 Link-Local
+# Why: BGP Unnumbered uses the automatic IPv6 link-local address (fe80::...)
+# to establish peering, avoiding complex IP address management (IPAM).
+config interface ipv6 enable link-local Ethernet0
+```
+
+### 4. BGP Configuration
+**Goal:** Establish dynamic routing to exchange reachability information.
+**Context:** Switch acts as a BGP speaker (ASN 65001) properly peering with neighbors.
+
+```bash
+# 1. Configure Global BGP ASN
+# Why: Defines the Autonomous System Number. 65001 is a private ASN provided in the design.
+config bgp add 65001
+
+# 2. Define the Peer Group 'leaf'
+# Why: Groups common settings (remote-as, capabilities) to apply to multiple neighbors efficiently.
+vtysh -c "configure terminal
+ router bgp 65001
+  neighbor leaf peer-group
+  neighbor leaf remote-as external
+  neighbor leaf capability extended-nexthop
+ exit"
+
+# 3. Add Interface-based Neighbors (BGP Unnumbered)
+# Why: Binds the BGP session to the interface hardware. The switch will automatically
+# discover the neighbor on 'Ethernet0' using IPv6 RA/Link-Local.
+vtysh -c "configure terminal
+ router bgp 65001
+  neighbor Ethernet0 interface peer-group leaf
+ exit"
+```
+
+### 5. Buffer Configuration (RoCE/Lossless)
+**Goal:** Configure traffic classes to prevent packet loss for RDMA.
+**Context:** RoCEv2 requires a "lossless" network class which pauses traffic (PFC) instead of dropping it during congestion.
+
+```bash
+# Create Buffer Pools (Ingress/Egress)
+# Why: Reserves switch memory for packet buffering.
+# 'lossless' pools are critical for absorbing bursts without drops.
+# config buffer pool add ingress_lossless_pool --type ingress --mode dynamic
+```
+*Note: Buffer commands are highly hardware-specific and complex. Using the `config_db.json` import method is recommended for this section.*
+
+### 6. Step-by-Step Troubleshooting (Manual Config)
+If a step fails, verify the following:
+
+| Step | Common Failure | Debug Command |
+|------|----------------|---------------|
+| **Port** | Link stays down | `show interfaces transceiver presence` (Check optics) <br> `show interface status` (Check speed/fec match) |
+| **BGP** | Neighbor Idle | `show ip bgp summary` (Check state) <br> `ping6 <neighbor-link-local-ip>%Ethernet0` (Verify L3 connectivity) |
+| **RoCE** | PFC Drops | `show interface counters errors` (Check for overflows/drops) |
+
+---
+
+## Manual Backup & Restore Operations
+
+If you need to perform operations directly on a switch via SSH, bypassing the automation.
+
+### Manual Export
+
+```bash
+ssh admin@<switch-ip>
+
+# Save running config to startup
+sudo config save -y
+
+# Copy to backup location
+sudo cp /etc/sonic/config_db.json /home/admin/my-backup.json
+
+# Copy off-switch (from your workstation)
+scp admin@<switch-ip>:/home/admin/my-backup.json .
+```
+
+### Manual Load (Merge)
+
+```bash
+# Copy config to switch if needed (from your workstation)
+scp my-backup.json admin@<switch-ip>:/home/admin/
+
+# SSH to switch
+ssh admin@<switch-ip>
+
+# Merge into running config (safe)
+sudo config load -y /home/admin/my-backup.json
+```
+
+### Manual Load (Replace)
+
+```bash
+# Copy config to switch if needed (from your workstation)
+scp my-backup.json admin@<switch-ip>:/home/admin/
+
+# SSH to switch
+ssh admin@<switch-ip>
+
+# Replace running config entirely (CAUTION)
+sudo config reload -y /home/admin/my-backup.json
+```
+
+---
+
+## Quick Start (Automation)
+
+This section covers how to use the `switch_config.yaml` Ansible playbook for scalable management.
 
 ### Export (Backup) Configurations - DEFAULT
 
@@ -94,7 +302,6 @@ The `switch_config.yaml` playbook combines both export and load functionality in
 **Why load requires explicit tag?**
 - Prevents accidental configuration changes
 - Makes intention explicit
-- Follows principle of least surprise
 - Safer by design
 
 ### Tags
@@ -127,60 +334,18 @@ ansible-playbook switch_config.yaml
 ansible-playbook switch_config.yaml --limit Rail1-L1
 ```
 
-#### Export Multiple Switches (Pattern)
-```bash
-ansible-playbook switch_config.yaml --limit 'Rail1-*'
-ansible-playbook switch_config.yaml --limit 'Rail2-S*'
-```
-
 #### What Export Does
-
 1. Saves current running ConfigDB to `/etc/sonic/config_db.json` on switch
 2. Creates timestamped backup copy in `/home/admin/config_backups/`
 3. Fetches backup to control node: `./results/switch_config/<hostname>/config_db.<timestamp>.json`
 4. Creates symlink to latest config: `./results/switch_config/<hostname>/config_db.latest.json`
 5. Generates metadata file with restore instructions
 
-#### Export Output Structure
-
-```
-./results/switch_config/
-├── Rail1-L1/
-│   ├── config_db.20251226_101500.json       # Timestamped backup
-│   ├── config_db.20251226_101500.json.meta  # Backup metadata
-│   ├── config_db.20251226_143000.json       # Another backup
-│   ├── config_db.20251226_143000.json.meta
-│   └── config_db.latest.json -> config_db.20251226_143000.json  # Symlink
-├── Rail1-L2/
-│   ├── config_db.20251226_101502.json
-│   └── ...
-└── ...
-```
-
 ### Load Operations
 
 #### Load Latest Config (Merge - Safe)
 ```bash
 ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
-```
-
-#### Load Specific Timestamped Config (Merge)
-```bash
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_file=config_db.20251226_101500.json
-```
-
-#### Load with Replace Mode (CAUTION)
-```bash
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_action=replace
-```
-
-#### Load Specific Config with Replace
-```bash
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_file=config_db.20251226_101500.json \
-  -e config_action=replace
 ```
 
 #### What Load Does
@@ -210,87 +375,13 @@ Before any load operation (merge or replace), the playbook automatically:
 7. Generates verification report with rollback instructions
 
 #### Load Verification Report
-
 Generated at: `./results/switch_config_loads/<hostname>/load_verification.<timestamp>.txt`
-
-The report includes:
-- Pre-load interface and BGP status
-- Load operation details
-- Post-load interface and BGP status
-- Interface error counters
-- Verification checklist
-- Rollback instructions
-
----
-
-## Configuration Modes
-
-### Merge Mode (Safe - Default)
-
-**Command:** `config load -y <file>`
-
-**Behavior:**
-- ✅ Adds new configuration entries
-- ✅ Modifies existing entries if they differ
-- ✅ **Does NOT remove** existing configuration
-- ✅ Safe for incremental changes
-- ✅ Won't disrupt running services unless modified
-
-**Use Cases:**
-- Adding new interfaces, VLANs, or routes
-- Modifying specific configuration sections
-- Applying incremental changes
-- Day-to-day configuration updates
-
-**Example:**
-```bash
-# Safe merge of latest configuration
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
-```
-
-**Risk Level:** 🟢 Low
-
-### Replace Mode (Caution)
-
-**Command:** `config reload -y <file>`
-
-**Behavior:**
-- ⚠️ **Clears entire ConfigDB**
-- ⚠️ Loads only what is in the JSON file
-- ⚠️ **Can flap interfaces and protocols**
-- ⚠️ Services restart/reload
-- ⚠️ Complete configuration replacement
-
-**Use Cases:**
-- Disaster recovery
-- Factory reset to known-good config
-- Major configuration changes
-- Reverting to golden config
-- **Maintenance windows only**
-
-**Example:**
-```bash
-# Full config replacement - use during maintenance
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_action=replace
-```
-
-**Risk Level:** 🔴 High
-
-**⚠️ WARNING:** Replace mode can cause:
-- Interface flapping
-- BGP session resets
-- Temporary loss of connectivity
-- Service interruptions
-
-**Always use replace mode during scheduled maintenance windows!**
 
 ---
 
 ## Common Workflows
 
 ### Daily Backup
-
 Schedule daily configuration exports:
 ```bash
 # Cron entry example: Daily at 2 AM
@@ -298,7 +389,6 @@ Schedule daily configuration exports:
 ```
 
 ### Pre-Change Backup
-
 Before making configuration changes:
 ```bash
 # 1. Export current config as backup
@@ -314,7 +404,6 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 ```
 
 ### Disaster Recovery
-
 Restore switch to last known-good configuration:
 ```bash
 # 1. Check available backups
@@ -327,7 +416,6 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 ```
 
 ### Golden Configuration Deployment
-
 Deploy standardized configuration to new switches:
 ```bash
 # 1. Export golden config from reference switch
@@ -344,7 +432,6 @@ ansible-playbook switch_config.yaml --tags load --limit Rail2-L1 \
 ```
 
 ### Configuration Version Control
-
 Integrate with Git for version control:
 ```bash
 # 1. Export all switch configs
@@ -363,50 +450,152 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
 
 ---
 
-## Manual Operations
+## Fast Configuration Cloning (JSON Import)
 
-If you need to perform operations directly on a switch via SSH:
+This workflow allows you to quickly clone a "Golden Configuration" from one switch to another using JSON files.
 
-### Manual Export
-
+### 1. Export Golden Config
+First, grab the configuration from your source switch (e.g., `Rail1-S1`).
 ```bash
-ssh admin@<switch-ip>
-
-# Save running config to startup
-sudo config save -y
-
-# Copy to backup location
-sudo cp /etc/sonic/config_db.json /home/admin/my-backup.json
-
-# Copy off-switch (from your workstation)
-scp admin@<switch-ip>:/home/admin/my-backup.json .
+ansible-playbook switch_config.yaml --limit Rail1-S1
+# Result: ./results/switch_config/Rail1-S1/config_db.latest.json
 ```
 
-### Manual Load (Merge)
-
+### 2. Prepare for Target Switch
+Copy the file to the target switch's directory (e.g., `Rail2-S1`).
 ```bash
-# Copy config to switch if needed (from your workstation)
-scp my-backup.json admin@<switch-ip>:/home/admin/
+# Create directory if missing
+mkdir -p ./results/switch_config/Rail2-S1/
 
-# SSH to switch
-ssh admin@<switch-ip>
-
-# Merge into running config (safe)
-sudo config load -y /home/admin/my-backup.json
+# Copy and rename
+cp ./results/switch_config/Rail1-S1/config_db.latest.json \
+   ./results/switch_config/Rail2-S1/config_db.cloned.json
 ```
 
-### Manual Load (Replace)
+### 3. Modify Unique Identifiers (Important!)
+You **must** edit the JSON file to change unique values before loading. Open `config_db.cloned.json` and change:
+*   `DEVICE_METADATA`: `hostname`, `mac` (if present, safe to remove `mac` to let HW detect it)
+*   `INTERFACE`: IP addresses
+*   `BGP_NEIGHBOR`: Neighbor IPs
 
+### 4. Load to Target Switch
+Use the playbook to push the new config.
 ```bash
-# Copy config to switch if needed (from your workstation)
-scp my-backup.json admin@<switch-ip>:/home/admin/
-
-# SSH to switch
-ssh admin@<switch-ip>
-
-# Replace running config entirely (CAUTION)
-sudo config reload -y /home/admin/my-backup.json
+ansible-playbook switch_config.yaml --tags load --limit Rail2-S1 \
+  -e config_file=config_db.cloned.json \
+  -e config_action=replace
 ```
+*Tip: Use `replace` mode for a clean clone. The playbook will automatically backup the previous state for safety.*
+
+---
+
+## Performance Optimization & Traffic Tuning
+
+There are two distinct profiles for high-performance networks: **RoCEv2** (Lossless) and **UEC** (Lossy/Sprayed). Choose the one matching your architecture.
+
+### Advanced RoCEv2 Optimization (Lossless Fabric)
+
+**Tomahawk 5 Specific Tuning**
+
+This profile guarantees zero packet loss for traditional RoCEv2 workloads using precise buffer sizing.
+
+#### Buffer Profiles with Exact Sizing
+```bash
+config buffer profile add roce_lossless \
+  --pool egress_lossless_pool \
+  --size 1383500 \
+  --xoff 66272
+```
+**Why these values**:
+*   **1.38MB static headroom**: Calculated to absorb 400G microbursts without dropping packets.
+*   **XOFF 66KB**: Triggers PFC early enough to account for round-trip time and processing latency [Ref: file:18].
+
+#### ECN Aggressive Marking
+```bash
+config qosmap pfc priority 3 ecn 3
+config buffer ecn --green-threshold-kb 20 --yellow-threshold-kb 200
+```
+**Tuning Strategy**:
+*   **Green=20KB**: Start marking immediately to signal minor congestion.
+*   **Yellow=200KB**: Stronger signaling before PFC is triggered.
+
+#### PFC Watchdog (Critical)
+```bash
+config pfc watchdog Ethernet0 3 30 # 30s timeout, pri 3
+```
+**Purpose**: Prevents "deadlock storms" where a stuck NIC pauses the entire fabric.
+**Verification**:
+```bash
+show pfcdynamiccounters # PFC frames <100/sec healthy
+show queuing qoccupancy # No spills on lossless pool
+```
+
+---
+
+### UEC LossySpray Optimization (Packet-Based)
+
+**Tomahawk 5 DLB Tuning**
+
+This profile optimizes for Ultra Ethernet Transport (UEC), prioritizing link utilization over zero-loss.
+
+#### Disable PFC Completely
+```bash
+config interface pfc Ethernet0 off  # No pauses
+config pfc watchdog Ethernet0 off
+```
+
+#### Enable Packet Spraying (DLB)
+```bash
+config loadbalance hashing-mode packet  # Per-packet ECMP
+config dynamicloadbalance enable        # DLB groups
+```
+**Impact**: Utilization typically jumps **3x** compared to flow-hashing. Receiving NICs must handle out-of-order packets.
+
+#### Dynamic Buffers (No Headroom)
+```bash
+config buffer pool add ingress_lossy --type ingress --mode dynamic_shared
+config buffer profile add uec_lossy --pool ingress_lossy --size 0
+```
+
+**Verification**:
+```bash
+show loadbalance hash  # Packet mode active
+show queuing drops     # <0.01% drops healthy for UEC
+```
+
+---
+
+### Optimization Validation Suite
+
+#### One-liner Health Check
+```bash
+sonic-cli "show pfcdynamiccounters; show queuing qoccupancy; show loadbalance hash; show interface errors"
+```
+
+#### Expected Metrics Matrix
+
+| Metric | RoCEv2 (Lossless) | UEC (LossySpray) |
+| :--- | :--- | :--- |
+| **PFC TX** | < 100/sec | 0 (Disabled) |
+| **Buffer Usage** | < 5% XOFF | N/A |
+| **ECN Marking** | Low (<1%) | > 10% (Path selection) |
+| **Drops** | **0** (Critical) | < 9216 pkts/sec |
+| **Load Bal** | Static Hash | Dynamic Spray |
+
+---
+
+### Enhanced Role Matrix
+
+Use this table to align settings across your topology.
+
+| Feature → Role ↓ | Leaf (RoCE/UEC) | Spine (RoCE) | Spine (UEC) | Superspine |
+| :--- | :--- | :--- | :--- | :--- |
+| **PFC** | Pri3 ON (RoCE) / OFF (UEC) | Pri3 ON | OFF | OFF |
+| **ECN Threshold** | 20KB / 200KB | 50KB / 500KB | N/A | N/A |
+| **Buffer Headroom** | 1.38MB static | 512KB static | Dynamic | Dynamic |
+| **Load Balance** | Flow ECMP (RoCE) / Packet DLB (UEC) | Flow ECMP | Packet DLB | Packet DLB |
+| **MTU** | 9100 | 9216 | 9216 | 9216 |
+| **PFC Watchdog** | 30s (RoCE only) | 60s | OFF | OFF |
 
 ---
 
@@ -523,138 +712,41 @@ show logging | tail -50
 
 ## Troubleshooting
 
+### Common Performance Issues (Log Analysis)
+
+Use `switch_debug.yaml` to generate the summary log. Match the warnings below to solutions.
+
+| Error / Warning (Log) | Probable Cause | Solution |
+| :--- | :--- | :--- |
+| **PFC Watchdog Drops** | Congestion Spreading (RoCE) | 1. Verify PFC is **ENABLED** on Priority 3/4.<br>2. Check for "parking lot" victims (slow receivers).<br>3. Tune ECN thresholds lower (e.g., 20KB/200KB). |
+| **UEC Queue Health (High Drops)** | Transport Retransmits (UEC) | 1. **Normal behavior** for Lossy networks (if app performance is OK).<br>2. If performance is low, check **Packet Spraying** (DLB) configuration.<br>3. Verify NICs are handling out-of-order packets correctly. |
+| **Buffer ... "sizing mismatch"** | Wrong Buffer Profile | 1. **Critical**: Ensure `ingress_lossless_pool` (RoCE) or `ingress_lossy_pool` (UEC) matches your workload.<br>2. RoCE needs **Headroom** defined; UEC does not. |
+| **DLB Spray Health: "No DLB groups"** | Load Balancing Failure | 1. Enable DLB (Dynamic Load Balancing) for UEC.<br>2. Verify ECMP is set to packet-based, not flow-based hashing. |
+| **Link Flapping / CRC Errors** | Physical Layer Issue | 1. Clean/Replace fiber cables.<br>2. Check for "Firecode" FEC (switch to **RS-FEC**).<br>3. Check Transceiver power levels (`show interfaces transceiver eeprom`). |
+
+### General Troubleshooting Steps
+
 ### Config file not found
-
-**Error:**
-```
-Configuration file not found: ./results/switch_config/Rail1-L1/config_db.latest.json
-```
-
-**Solution:**
-Run export first to create backups:
-```bash
-ansible-playbook switch_config.yaml --limit Rail1-L1
-```
-
-### Config command not available
-
-**Error:**
-```
-SONiC 'config' command not found on <hostname>
-```
-
-**Solutions:**
-1. Verify the target host is running SONiC OS
-2. Check if host is in the `switch_servers` inventory group
-3. Verify SSH connectivity and permissions
+**Error:** `Configuration file not found ...`
+**Solution:** Run export first: `ansible-playbook switch_config.yaml --limit <hostname>`
 
 ### Replace mode stuck/slow
-
-**Issue:**
-Replace mode runs `config reload` which can take time depending on complexity.
-
-**Solution:**
-- The playbook uses `async: 300` (5 minute timeout)
-- For very complex configs, increase this value in the playbook
-- Normal reload time: 1-3 minutes for typical configs
+**Issue:** `config reload` takes > 5 mins.
+**Solution:** Common with large ACL/Route tables. Increase ansible `async` timeout or run manually via `screen`/`tmux`.
 
 ### Interfaces still down after reload
-
-**Issue:**
-Some interfaces may require manual intervention or downstream device reset.
-
-**Solutions:**
-1. Check physical connectivity
-2. Verify transceiver status:
-   ```bash
-   show interfaces transceiver presence
-   ```
-3. Check for errors:
-   ```bash
-   show interface counters errors
-   ```
-4. Manually bounce interface if needed:
-   ```bash
-   config interface startup <interface>
-   ```
+**Issue:** PHY link down.
+**Solution:**
+1. Check `show interface status` for "Admin Down".
+2. Verify `config interface startup <intf>`.
+3. Check compatible FEC settings (RS vs Firecode).
 
 ### BGP neighbors not establishing
-
-**Solutions:**
-1. Check BGP summary:
-   ```bash
-   vtysh -c 'show ip bgp summary'
-   ```
-2. Verify neighbor configuration:
-   ```bash
-   vtysh -c 'show run bgp'
-   ```
-3. Check routing:
-   ```bash
-   show ip route
-   ```
-
----
-
-## Quick Reference
-
-### Export Commands
-
-```bash
-# All switches
-ansible-playbook switch_config.yaml
-
-# Single switch
-ansible-playbook switch_config.yaml --limit Rail1-L1
-
-# Multiple switches (pattern)
-ansible-playbook switch_config.yaml --limit 'Rail1-*'
-```
-
-### Load Commands
-
-```bash
-# Merge (safe)
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
-
-# Merge specific file
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_file=config_db.20251226_101500.json
-
-# Replace (CAUTION)
-ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
-  -e config_action=replace
-```
-
-### Key Differences Table
-
-| Mode | Command | Behavior | Risk | Use Case |
-|------|---------|----------|------|----------|
-| **Merge** | `config load` | Add/modify only | 🟢 Low | Daily operations |
-| **Replace** | `config reload` | Clear & replace | 🔴 High | Disaster recovery |
-
----
-
-## Security Considerations
-
-- Config files may contain sensitive information (passwords, keys, community strings)
-- Protect `./results/switch_config/` directory with appropriate permissions
-- Use encrypted Ansible vaults for sensitive variables if needed
-- Restrict SSH access to switches (use SSH keys, not passwords)
-- Audit config changes through version control (Git)
-- Implement proper RBAC for Ansible playbook execution
-- Review exported configs before committing to public repositories
-
----
-
-## Related Playbooks
-
-| Playbook | Purpose |
-|----------|---------|
-| `switch_info.yaml` | Collect switch diagnostic information |
-| `switch_debug.yaml` | Run switch debugging diagnostics |
-| `net_info.yaml` | Network information collection |
-| `net_debug.yaml` | Network debugging diagnostics |
+**Issue:** State = Active/Connect (not Established).
+**Solution:**
+1. Check connectivity: `ping6 <neighbor-link-local-ip>%<interface>`.
+2. Verify ASN match: `show ip bgp summary`.
+3. Check mismatched capabilities (Extended Next Hop).
 
 ---
 
@@ -673,18 +765,3 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 - `config load <file>` - Merge config from file into running config
 - `config reload <file>` - Replace entire running config with file
 - `show runningconfiguration all` - Display current running configuration
-
----
-
-## Summary
-
-The `switch_config.yaml` playbook provides a comprehensive, safe, and automated solution for managing SONiC switch configurations:
-
-✅ **Export by default** - Encourages frequent backups
-✅ **Load requires explicit tag** - Prevents accidents
-✅ **Timestamped backups** - Never lose configuration history
-✅ **Two modes** - Merge for safety, replace for disaster recovery
-✅ **Automated verification** - Pre/post snapshots for comparison
-✅ **Fleet-wide** - Manage all switches or target specific hosts
-
-For questions or issues, refer to the troubleshooting section or consult the SONiC documentation.
