@@ -61,6 +61,57 @@ def write_check_details(f, report, status_code):
                 f.write(f"      ⚠ {check}\n")
 
 
+def generate_matrix_report(results_dir, timestamp, reports, report_type='switch_debug'):
+    """Generate a separate matrix log file with interface details."""
+    matrix_file = f"{results_dir}/{report_type}_matrix.{timestamp}.log"
+
+    # Collect all rows from all reports for global sorting
+    all_rows = []
+    for report in reports:
+        hostname = report.get('hostname', 'unknown')
+        matrix_data = report.get('interface_matrix', [])
+
+        for row in matrix_data:
+            # Create a shallow copy and add hostname
+            r = row.copy()
+            r['hostname'] = hostname
+            all_rows.append(r)
+
+    # Sort Priority: BAD=0, GOOD=1, DOWN=2
+    status_priority = {'BAD': 0, 'GOOD': 1, 'DOWN': 2}
+
+    # Sort by Status, then Hostname, then Interface
+    all_rows.sort(key=lambda x: (
+        status_priority.get(x.get('status', 'GOOD'), 99),
+        x.get('hostname', ''),
+        x.get('interface', '')
+    ))
+
+    with open(matrix_file, 'w') as f:
+        f.write("=" * 180 + "\n")
+        f.write(f"   {report_type.upper()} INTERFACE MATRIX\n")
+        f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
+        f.write(f"   Run ID: {timestamp}\n")
+        f.write("=" * 180 + "\n\n")
+
+        # Table Header
+        header = f"{'Hostname':<25} {'Interface':<15} {'IP Address':<18} {'Link':<6} {'Speed':<8} {'RX_ERR':<10} {'TX_ERR':<10} {'RX_DRP':<10} {'TX_DROP':<10} {'RX_OVR':<10} {'TX_OVR':<10} {'Status':<6}\n"
+        separator = "─" * 180 + "\n"
+        f.write(header)
+        f.write(separator)
+
+        for row in all_rows:
+            f.write(f"{row['hostname']:<25} {row['interface']:<15} {row['ip_address']:<18} {row['link_status']:<6} {row['speed']:<8} "
+                    f"{row['RX_ERR']:<10} {row['TX_ERR']:<10} {row['RX_DRP']:<10} {row['TX_DRP']:<10} "
+                    f"{row['RX_OVR']:<10} {row['TX_OVR']:<10} {row['status']:<6}\n")
+
+        f.write("\n" + "=" * 180 + "\n")
+        f.write("END OF MATRIX REPORT\n")
+        f.write("=" * 180 + "\n")
+
+    return matrix_file
+
+
 def generate_report(results_dir, timestamp, report_type='switch_debug'):
     """Generate the consolidated summary report."""
     report_file = f"{results_dir}/{report_type}_summary.{timestamp}.log"
@@ -68,7 +119,10 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
 
     if not reports:
         print(f"No reports found in {results_dir} matching {report_type} and {timestamp}", file=sys.stderr)
-        return None
+        return None, None
+
+    # Generate the separate matrix report first
+    matrix_file = generate_matrix_report(results_dir, timestamp, reports, report_type)
 
     # Calculate statistics
     total_switches = len(reports)
@@ -93,6 +147,10 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
         f.write(f"  Switches with FAILURES: {failed_switches}\n")
         f.write(f"  Switches with WARNINGS: {warning_switches}\n")
         f.write(f"  Switches PASSING: {passing_switches}\n\n")
+
+        # Add link to matrix report
+        f.write(f"  INTERFACE MATRIX REPORT: {matrix_file}\n\n")
+
         f.write("=" * 100 + "\n\n")
 
         # Unified switch table
@@ -127,7 +185,7 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
         f.write("END OF SUMMARY REPORT\n")
         f.write("=" * 100 + "\n")
 
-    return report_file
+    return report_file, matrix_file
 
 
 def main():
@@ -140,12 +198,12 @@ def main():
     timestamp = sys.argv[2]
     report_type = sys.argv[3] if len(sys.argv) > 3 else 'switch_debug'
 
-    report_file = generate_report(results_dir, timestamp, report_type)
+    report_file, matrix_file = generate_report(results_dir, timestamp, report_type)
 
     if report_file:
-        print(report_file)
-    else:
-        sys.exit(1)
+        print(f"Summary Report: {report_file}")
+    if matrix_file:
+        print(f"Matrix Table:   {matrix_file}")
 
 
 if __name__ == "__main__":

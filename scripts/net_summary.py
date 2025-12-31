@@ -149,6 +149,58 @@ def write_check_details(f, report, status_code):
                 f.write(f"      ⚠ {check}\n")
 
 
+def generate_matrix_report(results_dir, timestamp, reports, report_type='net_debug'):
+    """Generate a separate matrix log file with interface details."""
+    matrix_file = f"{results_dir}/{report_type}_matrix.{timestamp}.log"
+
+    # Collect all rows from all reports for global sorting
+    all_rows = []
+    for report in reports:
+        hostname = report.get('hostname', 'unknown')
+        matrix_data = report.get('interface_matrix', [])
+
+        for row in matrix_data:
+            # Create a shallow copy and add hostname
+            r = row.copy()
+            r['hostname'] = hostname
+            all_rows.append(r)
+
+    # Sort Priority: BAD=0, GOOD=1, DOWN=2
+    status_priority = {'BAD': 0, 'GOOD': 1, 'DOWN': 2}
+
+    # Sort by Status, then Hostname, then Interface
+    all_rows.sort(key=lambda x: (
+        status_priority.get(x.get('status', 'GOOD'), 99),
+        x.get('hostname', ''),
+        x.get('interface', '')
+    ))
+
+    with open(matrix_file, 'w') as f:
+        f.write("=" * 200 + "\n")
+        f.write(f"   {report_type.upper()} INTERFACE MATRIX\n")
+        f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
+        f.write(f"   Run ID: {timestamp}\n")
+        f.write("=" * 230 + "\n\n")
+
+        # Table Header - matching the requested format
+        header = f"{'Hostname':<25} {'Interface':<12} {'BDF':<13} {'MAC Address':<18} {'Port UUID':<37} {'RDMA Dev':<10} {'IP Address':<16} {'Link':<6} {'Speed':<7} {'FEC Uncorr':<11} {'TxBad':<7} {'RxBad':<7} {'TxPause':<8} {'RxPause':<8} {'Status':<6}\n"
+        separator = "─" * 230 + "\n"
+        f.write(header)
+        f.write(separator)
+
+        for row in all_rows:
+            f.write(f"{row['hostname']:<25} {row['interface']:<12} {row['bdf']:<13} {row.get('mac', 'N/A'):<18} {row.get('port_uuid', 'N/A'):<37} {row['rdma_dev']:<10} "
+                    f"{row['ip_address']:<16} {row['link_status']:<6} {row['speed']:<7} {row['RX_ERR']:<11} {row['TX_BAD']:<7} {row['RX_BAD']:<7} "
+                    f"{row['TX_PAUSE']:<8} {row['RX_PAUSE']:<8} {row['status']:<6}\n")
+
+        f.write("\n" + "=" * 230 + "\n")
+        f.write("END OF MATRIX REPORT\n")
+        f.write("=" * 230 + "\n")
+
+    return matrix_file
+
+
+
 def generate_report(results_dir, timestamp, report_type='net_debug'):
     """Generate the consolidated summary report."""
     report_file = f"{results_dir}/{report_type}_summary.{timestamp}.log"
@@ -156,7 +208,10 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
 
     if not reports:
         print(f"No reports found in {results_dir} matching {report_type} and {timestamp}", file=sys.stderr)
-        return None
+        return None, None
+
+    # Generate the separate matrix report first
+    matrix_file = generate_matrix_report(results_dir, timestamp, reports, report_type)
 
     # Calculate statistics (only for debug type)
     total_nodes = len(reports)
@@ -185,6 +240,7 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
             f.write(f"  Nodes with FAILURES: {failed_nodes}\n")
             f.write(f"  Nodes with WARNINGS: {warning_nodes}\n")
             f.write(f"  Nodes PASSING: {passing_nodes}\n\n")
+            f.write(f"  INTERFACE MATRIX REPORT: {matrix_file}\n\n")
             f.write("=" * 100 + "\n\n")
 
         # Unified node table
@@ -204,6 +260,13 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
             if status_code in ('FAIL', 'WARN'):
                 write_check_details(f, report, status_code)
 
+            # Display all checks for reference
+            if report.get('all_checks'):
+                f.write(f"    All Checks ({len(report['all_checks'])}):\n")
+                for check in report['all_checks']:
+                    check_status = '✗' if 'FAIL' in check else ('⚠' if 'WARN' in check else ('ℹ' if 'INFO' in check else '✓'))
+                    f.write(f"      {check_status} {check}\n")
+
             # NIC details table
             f.write("    NIC Details:\n")
             write_nic_table(f, report)
@@ -217,7 +280,7 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
         f.write("END OF SUMMARY REPORT\n")
         f.write("=" * 100 + "\n")
 
-    return report_file
+    return report_file, matrix_file
 
 
 def main():
@@ -230,11 +293,14 @@ def main():
     timestamp = sys.argv[2]
     report_type = sys.argv[3] if len(sys.argv) > 3 else 'net_debug'
 
-    report_file = generate_report(results_dir, timestamp, report_type)
+    report_file, matrix_file = generate_report(results_dir, timestamp, report_type)
 
     if report_file:
-        print(report_file)
-    else:
+        print(f"Summary Report: {report_file}")
+    if matrix_file:
+        print(f"Matrix Table:   {matrix_file}")
+
+    if not report_file:
         sys.exit(1)
 
 

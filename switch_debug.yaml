@@ -1313,6 +1313,43 @@
           - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/switch_debug_details.{{ datetime }}.log"
       tags: [always]
 
+    - name: "[Matrix] Collect Interface Matrix Data"
+      shell: |
+        echo -e "\n--- [Matrix] Collecting Interface Data ---" >> {{ detail_log }}
+        show interfaces status > {{ remote_results_dir }}/matrix_status.txt
+        show ip interfaces > {{ remote_results_dir }}/matrix_ip.txt
+        show interfaces counters > {{ remote_results_dir }}/matrix_counters.txt
+      tags: [always]
+
+    - name: "[Matrix] Copy Matrix Parser Script"
+      copy:
+        src: scripts/switch_matrix_parser.py
+        dest: "{{ remote_results_dir }}/switch_matrix_parser.py"
+        mode: "0755"
+      tags: [always]
+
+    - name: "[Matrix] Run Matrix Parser"
+      shell: |
+        python3 {{ remote_results_dir }}/switch_matrix_parser.py \
+          {{ remote_results_dir }}/matrix_status.txt \
+          {{ remote_results_dir }}/matrix_ip.txt \
+          {{ remote_results_dir }}/matrix_counters.txt \
+          {{ remote_results_dir }}/interface_matrix.{{ datetime }}.json
+      tags: [always]
+
+    - name: "[Matrix] Fetch Interface Matrix JSON"
+      fetch:
+        src: "{{ remote_results_dir }}/interface_matrix.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/interface_matrix.{{ datetime }}.json"
+        flat: yes
+      tags: [always]
+
+    - name: "[Matrix] Read Interface Matrix JSON"
+      slurp:
+        src: "{{ remote_results_dir }}/interface_matrix.{{ datetime }}.json"
+      register: matrix_json_slurp
+      tags: [always]
+
     - name: Prepend Summary to Detail Log
       shell: |
         # Create summary header
@@ -1341,6 +1378,25 @@
         mv {{ detail_log }}.tmp {{ detail_log }}
       tags: [always]
 
+    - name: Gather switch info facts for dump
+      ansible.builtin.setup:
+      register: switch_info_json
+      tags: [always]
+
+    - name: Save switch info facts to JSON file on remote switch
+      copy:
+        content: "{{ switch_info_json.ansible_facts | to_nice_json }}"
+        dest: "{{ remote_results_dir }}/switch_debug_facts.{{ datetime }}.json"
+        mode: '0644'
+      tags: [always]
+
+    - name: Fetch remote JSON facts locally
+      fetch:
+        src: "{{ remote_results_dir }}/switch_debug_facts.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/switch_debug_facts.{{ datetime }}.json"
+        flat: yes
+      tags: [always]
+
     # Build comprehensive debug data structure
     - name: Build Comprehensive Report Data
       set_fact:
@@ -1354,6 +1410,7 @@
           all_checks: "{{ switch_debug_summary }}"
           failed_checks: "{{ switch_debug_summary | select('search', 'FAIL') | list }}"
           warning_checks: "{{ switch_debug_summary | select('search', 'WARN') | list }}"
+          interface_matrix: "{{ matrix_json_slurp['content'] | b64decode | from_json }}"
       tags: [always]
 
     # Write comprehensive report to JSON file (one per node)
@@ -1397,12 +1454,13 @@
           - "Switches with Failures: {{ groups['switch_servers'] | map('extract', hostvars, 'node_debug_summary') | selectattr('has_failures', 'equalto', true) | list | length }}"
           - "Switches with Warnings: {{ groups['switch_servers'] | map('extract', hostvars, 'node_debug_summary') | selectattr('has_warnings', 'equalto', true) | list | length }}"
           - ""
-          - "Consolidated Summary Report: {{ switch_summary_report.stdout }}"
-          - "Per-node summaries saved to: {{ local_results_dir }}/<hostname>/switch_debug_summary.<timestamp>.json"
+          - "Summary: {{ local_results_dir | realpath }}/switch_debug_summary.{{ datetime }}.log"
+          - "Matrix: {{ local_results_dir | realpath }}/switch_debug_matrix.{{ datetime }}.log"
+          - "{{ switch_summary_report.stdout_lines }}"
       tags: [always]
 
     - name: Fail if any health checks returned FAIL
       fail:
-        msg: "One or more health check phases failed across switches. See consolidated report: {{ switch_summary_report.stdout }}"
+        msg: "One or more health check phases failed across switches. See reports: {{ switch_summary_report.stdout }}"
       when: any_failures | default(false)
       tags: [always]
