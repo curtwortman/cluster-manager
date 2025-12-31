@@ -95,7 +95,7 @@ def generate_matrix_report(results_dir, timestamp, reports, report_type='switch_
         f.write("=" * 180 + "\n\n")
 
         # Table Header
-        header = f"{'Hostname':<25} {'Interface':<15} {'IP Address':<18} {'Link':<6} {'Speed':<8} {'RX_ERR':<10} {'TX_ERR':<10} {'RX_DRP':<10} {'TX_DROP':<10} {'RX_OVR':<10} {'TX_OVR':<10} {'Status':<6}\n"
+        header = f"{'Hostname':<25} {'Interface':<15} {'IP Address':<18} {'Link':<6} {'Speed':<8} {'RX_ERR':<10} {'TX_ERR':<10} {'RX_DRP':<10} {'TX_DRP':<10} {'RX_OVR':<10} {'TX_OVR':<10} {'Status':<6}\n"
         separator = "─" * 180 + "\n"
         f.write(header)
         f.write(separator)

@@ -199,12 +199,26 @@
         echo -e "\n--- [Phase 2] vtysh show ip bgp summary ---" >> {{ detail_log }}
         CMD="vtysh -c 'show ip bgp summary'"
         echo "CMD: $CMD" >> {{ detail_log }}
-        BGP_OUTPUT=$(eval "$CMD")
-        echo "$BGP_OUTPUT" >> {{ detail_log }}
+        # Try JSON output first for easier parsing
+        CMD_JSON="show ip bgp summary json"
+        if eval "$CMD_JSON" > {{ remote_results_dir }}/bgp_summary.json 2>/dev/null && [ -s {{ remote_results_dir }}/bgp_summary.json ]; then
+          echo "Using BGP JSON output" >> {{ detail_log }}
+          cat {{ remote_results_dir }}/bgp_summary.json >> {{ detail_log }}
 
-        # Count only configured neighbors (AS != 0, exclude unconfigured ports)
-        TOTAL_NEIGHBORS=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | grep -v "AS   MsgRcvd" | grep -v " 0      0         0" | wc -l)
-        ESTABLISHED=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | awk '$NF ~ /^[0-9]+$/ && $2 != "0"' | wc -l)
+          # Parse JSON (if valid)
+          TOTAL_NEIGHBORS=$(python3 -c "import json; d=json.load(open('{{ remote_results_dir }}/bgp_summary.json')); print(len([n for n in d.get('ipv4Unicast', {}).get('peers', {}).values() if n.get('remoteAs', 0) != 0]))" 2>/dev/null || echo 0)
+          ESTABLISHED=$(python3 -c "import json; d=json.load(open('{{ remote_results_dir }}/bgp_summary.json')); print(len([n for n in d.get('ipv4Unicast', {}).get('peers', {}).values() if n.get('state', '') == 'Established']))" 2>/dev/null || echo 0)
+        else
+          # Fallback to text parsing
+          echo "Falling back to BGP text parsing" >> {{ detail_log }}
+          CMD="show ip bgp summary"
+          BGP_OUTPUT=$(eval "$CMD")
+          echo "$BGP_OUTPUT" >> {{ detail_log }}
+
+          # Count only configured neighbors (AS != 0, exclude unconfigured ports)
+          TOTAL_NEIGHBORS=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | grep -v "AS   MsgRcvd" | grep -v " 0      0         0" | wc -l)
+          ESTABLISHED=$(echo "$BGP_OUTPUT" | grep -E "Ethernet|PortChannel" | awk '$NF ~ /^[0-9]+$/ && $2 != "0"' | wc -l)
+        fi
 
         echo "BGP Neighbors: Total configured=$TOTAL_NEIGHBORS, Established=$ESTABLISHED" >> {{ detail_log }}
 
@@ -344,21 +358,29 @@
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL - packet errors/drops detected, check signal integrity' if int_errors.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
-    - name: "[Phase 3] Copy PFC Parser Script"
+    - name: "[Phase 3] Copy Unified Parser Script"
       copy:
-        src: scripts/sonic_pfc_parser.py
-        dest: "{{ remote_results_dir }}/sonic_pfc_parser.py"
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [phase3, congestion]
 
     - name: "[Phase 3] Collect PFC Counters (JSON)"
       shell: |
         echo -e "\n--- [Phase 3] Collect PFC Counters ---" >> {{ detail_log }}
-        CMD="show pfc counters"
-        echo "CMD: $CMD" >> {{ detail_log }}
-        eval "$CMD" > {{ remote_results_dir }}/raw_pfc.txt
-        cat {{ remote_results_dir }}/raw_pfc.txt >> {{ detail_log }}
-        python3 {{ remote_results_dir }}/sonic_pfc_parser.py {{ remote_results_dir }}/raw_pfc.txt {{ remote_results_dir }}/pfc_counters.json
+        # Try JSON output first
+        if show pfc counters -o json > {{ remote_results_dir }}/pfc_counters.json 2>/dev/null && [ -s {{ remote_results_dir }}/pfc_counters.json ]; then
+          echo "Using PFC JSON output" >> {{ detail_log }}
+          cat {{ remote_results_dir }}/pfc_counters.json >> {{ detail_log }}
+        else
+          # Fallback to text parsing with custom parser
+          echo "Using PFC text parsing" >> {{ detail_log }}
+          CMD="show pfc counters"
+          echo "CMD: $CMD" >> {{ detail_log }}
+          eval "$CMD" > {{ remote_results_dir }}/raw_pfc.txt
+          cat {{ remote_results_dir }}/raw_pfc.txt >> {{ detail_log }}
+          python3 {{ remote_results_dir }}/sonic_parser.py pfc {{ remote_results_dir }}/raw_pfc.txt {{ remote_results_dir }}/pfc_counters.json
+        fi
       tags: [phase3, congestion]
 
     - name: "[Phase 3] Read Parsed PFC JSON"
@@ -422,12 +444,13 @@
     # ==========================================
     # Phase 4: Signal Integrity & Error Analysis
     # ==========================================
-    - name: "[Phase 4] Copy Counters Parser Script"
+    - name: "[Phase 4] Copy Unified Parser Script (if not already copied)"
       copy:
-        src: scripts/sonic_counters_parser.py
-        dest: "{{ remote_results_dir }}/sonic_counters_parser.py"
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [phase4, si]
+      when: false  # Skip if already copied in Phase 3
 
     - name: "[Phase 4] Collect Interface Counters (JSON)"
       shell: |
@@ -439,7 +462,7 @@
         # Append to detail log
         cat {{ remote_results_dir }}/raw_counters.txt >> {{ detail_log }}
         # Parse to JSON
-        python3 {{ remote_results_dir }}/sonic_counters_parser.py {{ remote_results_dir }}/raw_counters.txt {{ remote_results_dir }}/counters.json
+        python3 {{ remote_results_dir }}/sonic_parser.py counters {{ remote_results_dir }}/raw_counters.txt {{ remote_results_dir }}/counters.json
       tags: [phase4, si]
 
     - name: "[Phase 4] Check FEC Mode and Status"
@@ -1316,21 +1339,32 @@
     - name: "[Matrix] Collect Interface Matrix Data"
       shell: |
         echo -e "\n--- [Matrix] Collecting Interface Data ---" >> {{ detail_log }}
-        show interfaces status > {{ remote_results_dir }}/matrix_status.txt
-        show ip interfaces > {{ remote_results_dir }}/matrix_ip.txt
-        show interfaces counters > {{ remote_results_dir }}/matrix_counters.txt
+        # Try JSON format first (SONiC supports this natively in newer versions)
+        # If JSON fails, fall back to text format which the parser can handle
+        show interfaces status -o json > {{ remote_results_dir }}/matrix_status.json 2>/dev/null || \
+          show interfaces status --display json > {{ remote_results_dir }}/matrix_status.json 2>/dev/null || \
+          show interfaces status > {{ remote_results_dir }}/matrix_status.txt
+
+        show ip interfaces -o json > {{ remote_results_dir }}/matrix_ip.json 2>/dev/null || \
+          show ip interfaces --display json > {{ remote_results_dir }}/matrix_ip.json 2>/dev/null || \
+          show ip interfaces > {{ remote_results_dir }}/matrix_ip.txt
+
+        show interfaces counters -o json > {{ remote_results_dir }}/matrix_counters.json 2>/dev/null || \
+          show interfaces counters --display json > {{ remote_results_dir }}/matrix_counters.json 2>/dev/null || \
+          show interfaces counters > {{ remote_results_dir }}/matrix_counters.txt
       tags: [always]
 
-    - name: "[Matrix] Copy Matrix Parser Script"
+    - name: "[Matrix] Ensure Unified Parser Script is Available"
       copy:
-        src: scripts/switch_matrix_parser.py
-        dest: "{{ remote_results_dir }}/switch_matrix_parser.py"
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [always]
+      when: false  # Skip if already copied in Phase 3
 
     - name: "[Matrix] Run Matrix Parser"
       shell: |
-        python3 {{ remote_results_dir }}/switch_matrix_parser.py \
+        python3 {{ remote_results_dir }}/sonic_parser.py matrix \
           {{ remote_results_dir }}/matrix_status.txt \
           {{ remote_results_dir }}/matrix_ip.txt \
           {{ remote_results_dir }}/matrix_counters.txt \

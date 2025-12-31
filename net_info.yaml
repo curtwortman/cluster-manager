@@ -243,9 +243,18 @@
         log_run "ECN Activity" "nicctl show rdma queue-pair --state active 2>/dev/null | grep -i ecn | grep -v '0x0' | wc -l"
 
         # --- RDMA Status ---
-        log_run "RDMA Link Rate" "ibstat | grep Rate: | awk '{print \$2}' | sort -u"
-        log_run "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l"
-        log_run "Active IB Devices" "ibstat | grep -c -i 'ACTIVE'"
+        # Try JSON first for structured data
+        if rdma -j link show > {{ remote_results_dir }}/rdma_links.json 2>/dev/null && [ -s {{ remote_results_dir }}/rdma_links.json ]; then
+          echo "Using RDMA JSON" >> {{ remote_results_dir }}/rdma_method.txt
+          log_run "RDMA Link Rate" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); rates=set([l.get('rate','N/A') for l in links]); print(' '.join(rates))\" || ibstat | grep Rate: | awk '{print \\$2}' | sort -u"
+          log_run "RDMA Interfaces" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); print(len(links))\""
+          log_run "Active IB Devices" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); print(len([l for l in links if l.get('state','').upper()=='ACTIVE']))\""
+        else
+          echo "Using ibstat text" >> {{ remote_results_dir }}/rdma_method.txt
+          log_run "RDMA Link Rate" "ibstat | grep Rate: | awk '{print \\$2}' | sort -u"
+          log_run "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l"
+          log_run "Active IB Devices" "ibstat | grep -c -i 'ACTIVE'"
+        fi
 
         # --- Networking Params ---
         log_run "IP MTU" "ip -o link show | grep 'state UP' | grep -oP 'mtu \\K[0-9]+' | sort -u"

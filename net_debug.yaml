@@ -785,6 +785,8 @@
     # ==========================================
     # Phase 3: RDMA & NIC Configuration
     # ==========================================
+
+
     - name: "[Phase 3] Analyze NIC Port Status"
       shell: |
         echo -e "\n--- [Phase 3] nicctl show port ---" >> {{ detail_log }}
@@ -1045,10 +1047,10 @@
 
     - name: "[Phase 3] Analyze RDMA Device Status"
       shell: |
-        echo -e "\n--- [Phase 3] ibstat ---" >> {{ detail_log }}
+        printf "\n--- [Phase 3] RDMA Link Status ---\n" >> "{{ detail_log }}"
         CMD="ibstat"
-        echo "CMD: $CMD" >> {{ detail_log }}
-        eval "$CMD" >> {{ detail_log }} 2>&1
+        echo "CMD: $CMD" >> "{{ detail_log }}"
+        eval "$CMD" >> "{{ detail_log }}" 2>&1
         eval "$CMD" | grep 'State:' | grep -v 'Active'
       register: rdma_status
       tags: [phase3, rdma]
@@ -1685,9 +1687,29 @@
 
         echo -e "\n--- [Phase 5] Resource Health (Active QPs / Orphans) ---" >> {{ detail_log }}
         echo "Active Queue Pairs:" >> {{ detail_log }}
-        CMD="rdma res show qp -d"
-        echo "CMD: $CMD" >> {{ detail_log }}
-        eval "$CMD" >> {{ detail_log }} 2>&1
+
+        # Try JSON output first
+        if rdma -j res show qp > {{ remote_results_dir }}/rdma_qps.json 2>/dev/null && [ -s {{ remote_results_dir }}/rdma_qps.json ]; then
+          echo "Using rdma JSON output for QPs" >> {{ detail_log }}
+          cat {{ remote_results_dir }}/rdma_qps.json >> {{ detail_log }}
+
+          # Parse JSON for counts
+          total_qps=$(python3 -c "import json; qps=json.load(open('{{ remote_results_dir }}/rdma_qps.json')); print(len(qps))" 2>/dev/null || echo 0)
+          active_qps=$(python3 -c "import json; qps=json.load(open('{{ remote_results_dir }}/rdma_qps.json')); print(len([q for q in qps if q.get('state','') in ['RTS','RTR']]))" 2>/dev/null || echo 0)
+          rst_qps=$(python3 -c "import json; qps=json.load(open('{{ remote_results_dir }}/rdma_qps.json')); print(len([q for q in qps if q.get('state','') in ['RST','RESET']]))" 2>/dev/null || echo 0)
+        else
+          # Fallback to text parsing
+          echo "Using rdma text output for QPs" >> {{ detail_log }}
+          CMD="rdma res show qp -d"
+          echo "CMD: $CMD" >> {{ detail_log }}
+          eval "$CMD" >> {{ detail_log }} 2>&1
+
+          # QP Counts from text
+          CMD_QP="rdma res show qp -d"
+          total_qps=$($CMD_QP 2>/dev/null | grep -c 'qpn')
+          active_qps=$($CMD_QP 2>/dev/null | grep -E 'state RTS|state RTR' | grep -c 'qpn')
+          rst_qps=$($CMD_QP 2>/dev/null | grep -E 'state RST|state RESET' | grep -c 'qpn')
+        fi
 
         echo -e "\nChecking for orphaned benchmarks..." >> {{ detail_log }}
         CMD="ps aux | grep -E 'ib_write|rccl_perf|all_reduce'"
@@ -1699,11 +1721,6 @@
 
         # QP Counts
         # We reuse the output of rdma res show qp -d which we ran above, or run it again to count
-        CMD_QP="rdma res show qp -d"
-        total_qps=$($CMD_QP 2>/dev/null | grep -c 'qpn')
-        active_qps=$($CMD_QP 2>/dev/null | grep -E 'state RTS|state RTR' | grep -c 'qpn')
-        rst_qps=$($CMD_QP 2>/dev/null | grep -E 'state RST|state RESET' | grep -c 'qpn')
-
         echo -e "\nQP Stats: Total=$total_qps, Active=$active_qps, Reset=$rst_qps" >> {{ detail_log }}
 
         if [ "$active_qps" -gt 100 ]; then

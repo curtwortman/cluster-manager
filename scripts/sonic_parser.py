@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""
+Unified SONiC/Switch Data Parser
+Handles counters, PFC, and matrix parsing with JSON/text support.
+
+Usage:
+    sonic_parser.py counters <input> <output>    # Parse interface counters
+    sonic_parser.py pfc <input> <output>          # Parse PFC counters
+    sonic_parser.py matrix <status> <ip> <counters> <output>  # Generate matrix
+    sonic_parser.py port-info > output.json       # Generate port info
+"""
+import sys
+import json
+import re
+import subprocess
+
+
+# ============================================================
+# Utility Functions (from sonic_parser_utils.py)
+# ============================================================
+
+def try_parse_json(file_path):
+    """Try to parse file as JSON with optional marker line support."""
+    try:
+        with open(file_path, 'r') as f:
+            content = f.read().strip()
+
+        # Handle marker lines from playbook output
+        if content.startswith("Collected JSON format") or content.startswith("Using"):
+            json_start = content.find('\n')
+            if json_start > 0:
+                content = content[json_start+1:].strip()
+
+        return json.loads(content)
+    except (json.JSONDecodeError, FileNotFoundError, ValueError):
+        return None
+
+
+def clean_ansi_codes(text):
+    """Remove ANSI escape codes from text."""
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    return ansi_escape.sub('', text)
+
+
+def clean_numeric_units(text):
+    """Remove common units for easier numeric parsing."""
+    text = re.sub(r'\s+[KMGT]?B/s', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'%', '', text)
+    text = re.sub(r',', '', text)
+    return text
+
+
+def sanitize_numeric_value(value, default="0"):
+    """Sanitize value to contain only numeric characters."""
+    if not isinstance(value, str):
+        value = str(value)
+    sanitized = re.sub(r'[^\d\.]', '', value)
+    return sanitized if sanitized else default
+
+
+def parse_table_headers(header_line, min_spacing=2):
+    """Parse table headers from CLI output."""
+    headers = re.split(r'\s{' + str(min_spacing) + ',}', header_line.strip())
+    if len(headers) < 2:
+        headers = header_line.strip().split()
+    return headers
+
+
+def normalize_counter_key(key):
+    """Normalize counter key names to standard format."""
+    key_upper = key.upper().replace('/', '_').replace('-', '_').replace('.', '')
+
+    mappings = {
+        ('RX', 'ERR'): 'RX_ERR', ('TX', 'ERR'): 'TX_ERR',
+        ('RX', 'DRP'): 'RX_DRP', ('RX', 'DROP'): 'RX_DRP',
+        ('TX', 'DRP'): 'TX_DRP', ('TX', 'DROP'): 'TX_DRP',
+        ('RX', 'OVR'): 'RX_OVR', ('RX', 'OVER'): 'RX_OVR',
+        ('TX', 'OVR'): 'TX_OVR', ('TX', 'OVER'): 'TX_OVR',
+    }
+
+    for (prefix, suffix), standard_key in mappings.items():
+        if prefix in key_upper and suffix in key_upper:
+            return standard_key
+    return key
+
+
+def extract_counter_value(json_obj, *keys, default=0):
+    """Extract counter value from JSON, trying multiple key names."""
+    for key in keys:
+        for try_key in [key, key.lower()]:
+            if try_key in json_obj:
+                try:
+                    return int(json_obj[try_key])
+                except (ValueError, TypeError):
+                    pass
+    return default
+
+
+def find_table_header(lines, header_markers=None):
+    """Find the index of table header line in CLI output."""
+    if header_markers is None:
+        header_markers = ['Port', 'Interface', 'IFACE', 'Rx', 'Tx']
+
+    for i, line in enumerate(lines):
+        line_strip = line.strip()
+        if not line_strip or line_strip.startswith(("Command", "show", "Last cached")):
+            continue
+        if any(marker in line for marker in header_markers):
+            return i
+    return -1
+
+
+# ============================================================
+# Counter Parsing (from sonic_counters_parser.py)
+# ============================================================
+
+def normalize_json_counters(json_data):
+    """Normalize SONiC JSON counter format."""
+    normalized = []
+
+    if isinstance(json_data, dict):
+        for iface, counters in json_data.items():
+            row = {
+                'Interface': iface,
+                'RX_ERR': str(extract_counter_value(counters, 'RX_ERR', 'rx_err')),
+                'TX_ERR': str(extract_counter_value(counters, 'TX_ERR', 'tx_err')),
+                'RX_DRP': str(extract_counter_value(counters, 'RX_DRP', 'rx_drp')),
+                'TX_DRP': str(extract_counter_value(counters, 'TX_DRP', 'tx_drp')),
+                'RX_OVR': str(extract_counter_value(counters, 'RX_OVR', 'rx_ovr')),
+                'TX_OVR': str(extract_counter_value(counters, 'TX_OVR', 'tx_ovr'))
+            }
+            normalized.append(row)
+    elif isinstance(json_data, list):
+        for item in json_data:
+            row = {
+                'Interface': item.get('interface', item.get('Interface', 'N/A')),
+                'RX_ERR': str(extract_counter_value(item, 'RX_ERR', 'rx_err')),
+                'TX_ERR': str(extract_counter_value(item, 'TX_ERR', 'tx_err')),
+                'RX_DRP': str(extract_counter_value(item, 'RX_DRP', 'rx_drp')),
+                'TX_DRP': str(extract_counter_value(item, 'TX_DRP', 'tx_drp')),
+                'RX_OVR': str(extract_counter_value(item, 'RX_OVR', 'rx_ovr')),
+                'TX_OVR': str(extract_counter_value(item, 'TX_OVR', 'tx_ovr'))
+            }
+            normalized.append(row)
+
+    return normalized
+
+
+def parse_text_counters(lines):
+    """Parse text format counters."""
+    data = []
+    start_idx = find_table_header(lines)
+    if start_idx < 0:
+        return []
+
+    headers = parse_table_headers(lines[start_idx])
+
+    for line in lines[start_idx+1:]:
+        line = line.strip()
+        if not line or line.startswith("-"):
+            continue
+
+        line = clean_ansi_codes(line)
+        line = clean_numeric_units(line)
+        parts = line.split()
+        if not parts:
+            continue
+
+        row_dict = {}
+        for i, header in enumerate(headers):
+            key = normalize_counter_key(header)
+            row_dict[key] = parts[i] if i < len(parts) else "0"
+
+        for req_key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR']:
+            if req_key not in row_dict:
+                row_dict[req_key] = "0"
+            else:
+                row_dict[req_key] = sanitize_numeric_value(row_dict[req_key])
+
+        data.append(row_dict)
+
+    return data
+
+
+def parse_counters(input_file, output_file):
+    """Parse interface counters from JSON or text."""
+    json_data = try_parse_json(input_file)
+
+    if json_data:
+        print(f"Detected JSON format in {input_file}")
+        data = normalize_json_counters(json_data)
+    else:
+        print(f"Using text parsing for {input_file}")
+        try:
+            with open(input_file, 'r') as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            print(f"Error: Input file {input_file} not found.")
+            sys.exit(1)
+        data = parse_text_counters(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file} ({len(data)} interfaces)")
+
+
+# ============================================================
+# PFC Parsing (from sonic_pfc_parser.py)
+# ============================================================
+
+def normalize_json_pfc(json_data):
+    """Normalize SONiC JSON PFC format."""
+    normalized = []
+
+    if isinstance(json_data, dict):
+        for iface, counters in json_data.items():
+            pfc_rx = pfc_tx = 0
+            for key, value in counters.items():
+                key_upper = key.upper()
+                if 'RX' in key_upper and 'PFC' in key_upper:
+                    pfc_rx += extract_counter_value({key: value}, key)
+                elif 'TX' in key_upper and 'PFC' in key_upper:
+                    pfc_tx += extract_counter_value({key: value}, key)
+            normalized.append({"Port": iface, "PFC_RX": pfc_rx, "PFC_TX": pfc_tx})
+    elif isinstance(json_data, list):
+        for item in json_data:
+            port = item.get('port', item.get('Port', item.get('interface', 'N/A')))
+            pfc_rx = extract_counter_value(item, 'PFC_RX', 'pfc_rx')
+            pfc_tx = extract_counter_value(item, 'PFC_TX', 'pfc_tx')
+
+            if pfc_rx == 0 and pfc_tx == 0:
+                for key, value in item.items():
+                    key_upper = key.upper()
+                    if 'RX' in key_upper and 'PFC' in key_upper:
+                        pfc_rx += extract_counter_value({key: value}, key)
+                    elif 'TX' in key_upper and 'PFC' in key_upper:
+                        pfc_tx += extract_counter_value({key: value}, key)
+
+            normalized.append({"Port": port, "PFC_RX": pfc_rx, "PFC_TX": pfc_tx})
+
+    return normalized
+
+
+def parse_text_pfc(lines):
+    """Parse text format PFC counters."""
+    data = []
+    start_idx = find_table_header(lines, header_markers=['Port', 'Interface', 'Rx', 'Tx'])
+    if start_idx < 0:
+        return []
+
+    headers = parse_table_headers(lines[start_idx])
+    rx_indices = [i for i, h in enumerate(headers) if h.upper().startswith("RX")]
+    tx_indices = [i for i, h in enumerate(headers) if h.upper().startswith("TX")]
+
+    for line in lines[start_idx+1:]:
+        line = line.strip()
+        if not line or line.startswith("-"):
+            continue
+
+        parts = line.replace(',', '').split()
+        if not parts:
+            continue
+
+        port = parts[0]
+        pfc_rx = sum(float(parts[i]) for i in rx_indices if i < len(parts) and parts[i].replace('.', '').isdigit())
+        pfc_tx = sum(float(parts[i]) for i in tx_indices if i < len(parts) and parts[i].replace('.', '').isdigit())
+
+        data.append({"Port": port, "PFC_RX": int(pfc_rx), "PFC_TX": int(pfc_tx)})
+
+    return data
+
+
+def parse_pfc(input_file, output_file):
+    """Parse PFC counters from JSON or text."""
+    json_data = try_parse_json(input_file)
+
+    if json_data:
+        print(f"Detected JSON format in {input_file}")
+        data = normalize_json_pfc(json_data)
+    else:
+        print(f"Using text parsing for {input_file}")
+        try:
+            with open(input_file, 'r') as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            print(f"Error: Input file {input_file} not found.")
+            sys.exit(1)
+        data = parse_text_pfc(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file} ({len(data)} interfaces)")
+
+
+# ============================================================
+# Matrix Parsing (from switch_matrix_parser.py)
+# ============================================================
+
+def parse_status(file_path):
+    """Parse 'show interfaces status' output."""
+    status_data = {}
+    json_path = file_path.replace('.txt', '.json')
+    json_data = try_parse_json(json_path)
+
+    if json_data:
+        for iface, data in json_data.items():
+            status_data[iface] = {
+                'link': data.get('oper', data.get('oper_state', 'N/A')),
+                'speed': data.get('speed', 'N/A')
+            }
+        return status_data
+
+    try:
+        with open(file_path, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return status_data
+
+    header_idx = find_table_header(lines, header_markers=['Interface', 'Port', 'Oper', 'Status'])
+    if header_idx < 0:
+        return status_data
+
+    headers = parse_table_headers(lines[header_idx])
+
+    for line in lines[header_idx+2:]:
+        parts = line.split()
+        if len(parts) >= 8:
+            iface = parts[0]
+            try:
+                oper_idx = headers.index("Oper")
+                speed_idx = headers.index("Speed")
+                status_data[iface] = {'link': parts[oper_idx], 'speed': parts[speed_idx]}
+            except (ValueError, IndexError):
+                status_data[iface] = {'link': parts[4], 'speed': parts[8] if len(parts) > 8 else parts[-1]}
+
+    return status_data
+
+
+def parse_ip(file_path):
+    """Parse 'show ip interfaces' output."""
+    ip_data = {}
+    json_path = file_path.replace('.txt', '.json')
+    json_data = try_parse_json(json_path)
+
+    if json_data:
+        for iface, data in json_data.items():
+            ip_addr = data.get('ipv4', data.get('ip', 'N/A'))
+            if isinstance(ip_addr, dict):
+                ip_addr = list(ip_addr.keys())[0] if ip_addr else 'N/A'
+            ip_data[iface] = ip_addr
+        return ip_data
+
+    try:
+        with open(file_path, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return ip_data
+
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].count('.') == 3 and '/' in parts[1]:
+            ip_data[parts[0]] = parts[1]
+
+    return ip_data
+
+
+def parse_counters_for_matrix(file_path):
+    """Parse counters for matrix generation."""
+    counters_data = {}
+    json_path = file_path.replace('.txt', '.json')
+    json_data = try_parse_json(json_path)
+
+    if json_data:
+        for iface, data in json_data.items():
+            counters_data[iface] = {
+                'RX_ERR': str(extract_counter_value(data, 'RX_ERR', 'rx_err')),
+                'TX_ERR': str(extract_counter_value(data, 'TX_ERR', 'tx_err')),
+                'RX_DRP': str(extract_counter_value(data, 'RX_DRP', 'rx_drp')),
+                'TX_DRP': str(extract_counter_value(data, 'TX_DRP', 'tx_drp')),
+                'RX_OVR': str(extract_counter_value(data, 'RX_OVR', 'rx_ovr')),
+                'TX_OVR': str(extract_counter_value(data, 'TX_OVR', 'tx_ovr'))
+            }
+        return counters_data
+
+    try:
+        with open(file_path, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return counters_data
+
+    header_idx = find_table_header(lines, header_markers=['IFACE', 'Interface', 'Port'])
+    if header_idx < 0:
+        return counters_data
+
+    headers = parse_table_headers(lines[header_idx])
+    header_map = {}
+    for idx, h in enumerate(headers):
+        key = normalize_counter_key(h)
+        if key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR']:
+            header_map[key] = idx
+
+    for line in lines[header_idx+2:]:
+        line = clean_ansi_codes(line)
+        line = clean_numeric_units(line)
+        parts = line.split()
+        if not parts:
+            continue
+
+        iface = parts[0]
+        iface_counters = {}
+        for key, idx in header_map.items():
+            iface_counters[key] = sanitize_numeric_value(parts[idx]) if idx < len(parts) else "0"
+        counters_data[iface] = iface_counters
+
+    return counters_data
+
+
+def parse_matrix(status_file, ip_file, counters_file, output_file):
+    """Generate switch matrix from status, IP, and counter files."""
+    status = parse_status(status_file)
+    ips = parse_ip(ip_file)
+    counters = parse_counters_for_matrix(counters_file)
+
+    matrix = []
+    all_ifaces = sorted(list(set(status.keys()) | set(ips.keys()) | set(counters.keys())))
+
+    for iface in all_ifaces:
+        if not iface.startswith("Ethernet"):
+            continue
+
+        row = {
+            "interface": iface,
+            "ip_address": ips.get(iface, "N/A"),
+            "link_status": status.get(iface, {}).get('link', "N/A"),
+            "speed": status.get(iface, {}).get('speed', "N/A"),
+            "RX_ERR": counters.get(iface, {}).get("RX_ERR", "0"),
+            "TX_ERR": counters.get(iface, {}).get("TX_ERR", "0"),
+            "RX_DRP": counters.get(iface, {}).get("RX_DRP", "0"),
+            "TX_DRP": counters.get(iface, {}).get("TX_DRP", "0"),
+            "RX_OVR": counters.get(iface, {}).get("RX_OVR", "0"),
+            "TX_OVR": counters.get(iface, {}).get("TX_OVR", "0")
+        }
+
+        if row['link_status'].lower() == 'down':
+            row['status'] = 'DOWN'
+        else:
+            is_bad = any(int(float(row[k])) > 0 for k in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR'])
+            row['status'] = 'BAD' if is_bad else 'GOOD'
+
+        matrix.append(row)
+
+    with open(output_file, 'w') as f:
+        json.dump(matrix, f, indent=2)
+    print(f"Generated matrix with {len(matrix)} interfaces")
+
+
+# ============================================================
+# Port Info (from switch_port_info.py)
+# ============================================================
+
+def generate_port_info():
+    """Generate port info JSON (SONiC command wrapper)."""
+    try:
+        result = subprocess.run(['show', 'interfaces', 'status'],
+                              capture_output=True, text=True, timeout=30)
+        print(json.dumps({"status": result.stdout}, indent=2))
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, indent=2))
+        sys.exit(1)
+
+
+# ============================================================
+# Main Entry Point
+# ============================================================
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(1)
+
+    command = sys.argv[1]
+
+    if command == "counters":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py counters <input> <output>")
+            sys.exit(1)
+        parse_counters(sys.argv[2], sys.argv[3])
+
+    elif command == "pfc":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py pfc <input> <output>")
+            sys.exit(1)
+        parse_pfc(sys.argv[2], sys.argv[3])
+
+    elif command == "matrix":
+        if len(sys.argv) != 6:
+            print("Usage: sonic_parser.py matrix <status> <ip> <counters> <output>")
+            sys.exit(1)
+        parse_matrix(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+
+    elif command == "port-info":
+        generate_port_info()
+
+    else:
+        print(f"Unknown command: {command}")
+        print(__doc__)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
