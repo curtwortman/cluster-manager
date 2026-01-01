@@ -43,7 +43,13 @@ OOB_IF=${OOB_IF:-"enp196s0"}
 
 # Compute nodes array
 if [ -z "${COMPUTE_NODES+x}" ]; then
-  COMPUTE_NODES=${COMPUTE_NODES:-( "10.235.58.227", "10.235.58.247", "10.235.58.248", "10.235.58.249", "10.235.58.218", "10.235.58.242", "10.235.58.205", "10.235.24.254", "10.235.58.246",)}
+  COMPUTE_NODES=("10.235.58.227" "10.235.58.247" "10.235.58.248" "10.235.58.249" "10.235.58.218" "10.235.58.242" "10.235.58.205" "10.235.24.254" "10.235.58.246")
+fi
+
+# Sanitize COMPUTE_NODES if it was passed as a string representation of a list
+if [[ -n "${COMPUTE_NODES[*]}" ]]; then
+  CLEAN_NODES=$(echo "${COMPUTE_NODES[*]}" | tr ',' ' ' | tr -d '()')
+  IFS=' ' read -r -a COMPUTE_NODES <<< "$CLEAN_NODES"
 fi
 
 # Defaults
