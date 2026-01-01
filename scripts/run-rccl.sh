@@ -17,7 +17,7 @@
 #   ./run-rccl.sh --nodes 4 --collective all_reduce
 #
 
-[[-f .env ]] & source .env
+[[ -f .env ]] && source .env
 
 # Default paths
 OMPI_INSTALL_DIR=${OMPI_INSTALL_DIR:-"/opt/ompi-5.0.8/install"}
@@ -27,7 +27,7 @@ RCCL_TESTS=${RCCL_TESTS:-"/opt/rccl-tests"}
 ROCM_PATH=${ROCM_PATH:-"/opt/rocm"}
 
 # Benchmark parameters
-START_SIZE=${START_SIZE:-8}
+START_SIZE=${START_SIZE:-1M}
 END_SIZE=${END_SIZE:-16G}
 NUM_ITER=${NUM_ITER:-20}
 NUM_WARMUP=${NUM_WARMUP:-5}
@@ -36,22 +36,15 @@ NUM_WARMUP=${NUM_WARMUP:-5}
 NCCL_IB_TC=${NCCL_IB_TC:-104}
 NCCL_IB_FIFO_TC=${NCCL_IB_FIFO_TC:-192}
 NUM_QP_PER_CHANNEL=${NUM_QP_PER_CHANNEL:-1}
+NUM_CHANNEL=${NUM_CHANNEL:-64}
 GID=${GID:-1}
-NCCL_IB_HCA_LIST=${NCCL_IB_HCA_LIST:-"ionic_0:$GID,ionic_1:$GID,ionic_2:$GID,ionic_3:$GID,ionic_4:$GID,ionic_5:$GID,ionic_5:$GID,ionic_7:$GID,ionic_8:$GID"}
-OOB_IF=${OOB_IF:-"enp81s0f1np1"}
+NCCL_IB_HCA_LIST=${NCCL_IB_HCA_LIST:-"ionic_0:$GID,ionic_1:$GID,ionic_2:$GID,ionic_3:$GID,ionic_4:$GID,ionic_5:$GID,ionic_7:$GID,ionic_8:$GID"}
+OOB_IF=${OOB_IF:-"enp196s0"}
 
 # Compute nodes array
-COMPUTE_NODES=${COMPUTE_NODES:-"(
-  "172.30.160.127"
-  "172.30.160.126"
-  "172.30.160.165"
-  "172.30.160.201"
-  "172.30.160.131"
-  "172.30.160.111"
-  "172.30.160.119"
-  "172.30.160.193"
-  "172.30.160.204"
-)"}
+if [ -z "${COMPUTE_NODES+x}" ]; then
+  COMPUTE_NODES=("172.30.160.127" "172.30.160.126" "172.30.160.165" "172.30.160.201" "172.30.160.131" "172.30.160.111" "172.30.160.119" "172.30.160.193" "172.30.160.204")
+fi
 
 # Defaults
 COLLECTIVE=${COLLECTIVE:-"all_reduce"}
@@ -91,7 +84,13 @@ build_host_string_with_gpus() {
 }
 
 main() {
-  local host_string=$(build_host_string_with_gpus "${COMPUTE_NODES[@]:0:$NODES}")
+  local target_nodes=()
+  local total_available=${#COMPUTE_NODES[@]}
+  for ((i=0; i<NODES; i++)); do
+    local idx=$(( (START_NODE + i) % total_available ))
+    target_nodes+=("${COMPUTE_NODES[idx]}")
+  done
+  local host_string=$(build_host_string_with_gpus "${target_nodes[@]}")
 
   echo "INFO: Host strings: $host_string"
   echo "INFO: Num nodes: $NODES"
@@ -104,7 +103,7 @@ main() {
   local PER_NET_PEER_ARG_OPT_STR=""
   local EXT_STR=""
 
-  if [[ "$num_nodes" -eq "2" ]]; then
+  if [[ "$NODES" -eq "2" ]]; then
     if [[ "$COLLECTIVE" == "alltoall" ]] || [[ "$COLLECTIVE" == "alltoallv" ]]; then
       PER_NET_PEER_ARG_OPT_STR="-x RCCL_DISABLE_RAIL_TREES=1"
     fi
@@ -130,12 +129,17 @@ main() {
    --bind-to numa \
    -x NCCL_IB_GID_INDEX=1 \
    -x NCCL_GDR_FLUSH_DISABLE=1 \
-   -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
+   -x IONIC_RCQ_NUM_PATHS=255 \
+   -x IONIC_PRIVATE_SERVICE_FORCE=1 \
+   -x IONIC_RCQ_SIGN_BIT=15 \
+   -x NCCL_IB_TIMEOUT=5 \
+   -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=1 \
    -x NCCL_GDRCOPY_ENABLE=0 \
    -x PATH=${PATH} \
    -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
    -x NCCL_IB_HCA=${NCCL_IB_HCA_LIST} \
    --mca btl ^vader,openib \
+   --mca oob_tcp_if_include ${OOB_IF} \
    --mca btl_tcp_if_include ${OOB_IF} \
    -x NCCL_IB_QPS_PER_CONNECTION=${NUM_QP_PER_CHANNEL} \
    -x NCCL_TOPO_DUMP_FILE=/tmp/system_run2.txt \
@@ -149,6 +153,7 @@ main() {
    -x NCCL_SOCKET_IFNAME=${OOB_IF} \
    -x IONIC_LOCKFREE=all \
    -x NCCL_PXN_DISABLE=0 \
+   -x NCCL_GRAPH_DUMP_FILE=/tmp/dump_graph.txt \
    ${PER_NET_PEER_ARG_OPT_STR} \
    ${EXT_STR} \
    -x LD_PRELOAD="${LD_PRELOAD}" \
