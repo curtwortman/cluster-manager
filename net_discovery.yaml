@@ -1,0 +1,191 @@
+---
+# Playbook: Network Discovery and Topology Visualization
+#
+# Description:
+#   Collects network data from Linux nodes and switches to generate a physical topology map.
+#   1. Runs discovery commands on Nodes (ip, lldp).
+#   2. Runs discovery commands on Switches (show lldp, etc.).
+#   3. Aggregates data on Localhost.
+#   4. Normalizes data using a Python script.
+#   5. Generates a Graphviz DOT file.
+#
+# Usage:
+#   ansible-playbook -i config/inventory.ini net_discovery.yml
+#
+# Outputs:
+#   - results/net_discovery/hostvars_dump.json: Raw collected data.
+#   - results/net_discovery/topology.json: Normalized topology data.
+#   - results/net_discovery/connections.csv: Connection table.
+#   - results/net_discovery/topology.dot: Graphviz visualization file.
+
+- name: Discovery on Linux Nodes
+  hosts: ubuntu_servers
+  gather_facts: yes
+  tasks:
+    - name: Get IP Address Information (JSON)
+      command: ip -j addr show
+      register: ip_addr_out
+      changed_when: false
+
+    - name: Get LLDP Neighbors (JSON)
+      # Uses lldpcli. Ensure lldpd is installed and running.
+      # Fallback to empty JSON if command fails.
+      shell: lldpcli show neighbors -f json || echo "{}"
+      register: lldp_out
+      changed_when: false
+      become: yes
+
+    - name: Parse and Register Node Facts
+      set_fact:
+        ip_info: "{{ ip_addr_out.stdout | from_json }}"
+        lldp_info: "{{ lldp_out.stdout | from_json }}"
+
+- name: Discovery on Switches
+  hosts: switch_servers
+  gather_facts: no
+  vars:
+    remote_results_dir: "/tmp/net_discovery_logs"
+    local_results_dir: "./results/net_discovery"
+
+  tasks:
+    - name: Create Remote Results Directory
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+
+    - name: Copy Parser Script
+      copy:
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
+        mode: "0755"
+
+    - name: "[Phase 1] Capture LLDP Neighbors"
+      shell: |
+        # Try LLDP verbose
+        CMD="show lldp neighbors --verbose"
+        if eval "$CMD" > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null; then
+             # Parse using python parser
+             python3 {{ remote_results_dir }}/sonic_parser.py lldp {{ remote_results_dir }}/lldp_detail.txt {{ remote_results_dir }}/lldp_switch_neighbors.json
+        else
+             # Try CDP if LLDP fails
+             CMD="show cdp neighbors detail"
+             eval "$CMD" > {{ remote_results_dir }}/cdp_detail.txt 2>/dev/null
+             echo "{}" > {{ remote_results_dir }}/lldp_switch_neighbors.json
+        fi
+
+        # Also capture table format for readability
+        eval "show lldp table" > {{ remote_results_dir }}/lldp_table.txt 2>/dev/null || true
+      register: capture_out
+      ignore_errors: yes
+
+    - name: "[Phase 1] Fetch LLDP Neighbors JSON"
+      fetch:
+        src: "{{ remote_results_dir }}/lldp_switch_neighbors.json"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_switch_neighbors.json"
+        flat: yes
+
+    - name: "[Phase 1] Fetch LLDP Verbose Output"
+      fetch:
+        src: "{{ remote_results_dir }}/lldp_detail.txt"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_verbose.txt"
+        flat: yes
+      ignore_errors: yes
+
+    - name: "[Phase 1] Fetch LLDP Table Output"
+      fetch:
+        src: "{{ remote_results_dir }}/lldp_table.txt"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_table.txt"
+        flat: yes
+      ignore_errors: yes
+
+    - name: "[Phase 1] Parse LLDP Verbose to JSON (Local)"
+      command: python3 scripts/sonic_parser.py lldp {{ local_results_dir }}/{{ inventory_hostname }}/lldp_verbose.txt {{ local_results_dir }}/{{ inventory_hostname }}/lldp_neighbors_parsed.json
+      delegate_to: localhost
+      ignore_errors: yes
+      changed_when: false
+
+    - name: Read Captured LLDP Neighbors JSON
+      slurp:
+        src: "{{ remote_results_dir }}/lldp_switch_neighbors.json"
+      register: switch_lldp_file
+      ignore_errors: yes
+
+    - name: Read Parsed LLDP Neighbors JSON (Local)
+      slurp:
+        src: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_neighbors_parsed.json"
+      register: switch_parsed_lldp_file
+      delegate_to: localhost
+      ignore_errors: yes
+
+    - name: Register Switch Neighbor Data
+      set_fact:
+        # Use the parsed JSON from sonic_parser.py (preferred)
+        switch_neighbors: "{{ (switch_parsed_lldp_file.content | b64decode | from_json) if switch_parsed_lldp_file.content is defined else [] }}"
+        # Saving raw JSON for fallback
+        switch_neighbors_raw: "{{ switch_lldp_file.content | b64decode | from_json | default({}) }}"
+
+- name: Aggregate and Generate Topology
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    playname: "net_discovery"
+    local_results_dir: "./results/{{ playname }}"
+
+  pre_tasks:
+    - name: Set deterministic timestamp for filenames
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+
+  tasks:
+    - name: Ensure Results Directory Exists
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+
+    - name: Dump All Hostvars to JSON
+      copy:
+        content: "{{ hostvars | to_nice_json }}"
+        dest: "{{ local_results_dir }}/hostvars_dump.json"
+
+    - name: Run Python Parser to Normalize Topology
+      command: >
+        python3 scripts/topology_parser.py
+        --input {{ local_results_dir }}/hostvars_dump.json
+        --output-dir {{ local_results_dir }}
+      register: parser_out
+
+    - name: Display Parser Summary
+      debug:
+        msg: "{{ parser_out.stdout }}"
+
+    - name: Load Normalized Topology Data
+      slurp:
+        src: "{{ local_results_dir }}/topology.json"
+      register: topology_file
+
+    - name: Decode Topology JSON
+      set_fact:
+        topology: "{{ topology_file.content | b64decode | from_json }}"
+
+    - name: Allow Extension to Multiple Rails/Tiers (Note)
+      debug:
+        msg: >
+          The topology.json file now contains full object models.
+          To extend to rails/tiers, modify 'scripts/topology_parser.py' to inspect
+          'topology.nodes[].interfaces' and tag edges based on 'ifname' pattern (e.g., eth1 -> Rail 1).
+
+    - name: Generate Graphviz DOT File
+      template:
+        src: templates/topology.dot.j2
+        dest: "{{ local_results_dir }}/topology.dot"
+
+    - name: Final Instructions
+      debug:
+        msg: |
+          Topology generation complete.
+
+          1. View JSON data: {{ local_results_dir }}/topology.json
+          2. View Connections Table: {{ local_results_dir }}/connections.csv
+          3. Render Graph: dot -Tpng {{ local_results_dir }}/topology.dot -o {{ local_results_dir }}/topology.png

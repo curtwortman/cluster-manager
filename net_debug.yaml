@@ -951,10 +951,42 @@
         done < <(eval "$CMD" | grep "active_mtu")
 
         exit $fail
-      register: mtu_check
+            echo "Recommended Actions:"
+            echo "  1. Increase Ethernet MTU first (see above)"
+            echo "  2. Restart RDMA services: sudo systemctl restart rdma-core"
+            echo "  3. Verify with: ibv_devinfo | grep active_mtu"
+            echo "  4. Check subnet manager settings if using IB"
+          } >> {{ detail_log }}
+        fi
       tags: [phase3, nic]
-      changed_when: false
-      failed_when: false
+      when: mtu_check.rc is defined
+
+    - name: "[Phase 3] Capture LLDP Neighbors"
+      shell: |
+        echo -e "\n--- [Phase 3] lldpcli show neighbors ---" >> {{ detail_log }}
+        CMD="lldpcli show neighbors"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        # Log text output
+        eval "$CMD" >> {{ detail_log }} 2>/dev/null || echo "lldpcli failed or not installed" >> {{ detail_log }}
+
+        # Capture JSON output
+        # lldpcli show neighbors -f json
+        if lldpcli show neighbors -f json > {{ remote_results_dir }}/lldp_neighbors.json 2>/dev/null; then
+             echo "Captured LLDP JSON" >> {{ detail_log }}
+        else
+             echo "Failed to capture LLDP JSON" >> {{ detail_log }}
+             echo "{}" > {{ remote_results_dir }}/lldp_neighbors.json
+        fi
+      tags: [phase3, nic]
+      ignore_errors: yes
+
+    - name: "[Phase 3] Fetch LLDP Neighbors JSON"
+      fetch:
+        src: "{{ remote_results_dir }}/lldp_neighbors.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/lldp_neighbors.{{ datetime }}.json"
+        flat: yes
+      tags: [phase3, nic]
 
     - name: "[Phase 3] Log RDMA MTU Diagnostics"
       shell: |
@@ -1315,6 +1347,7 @@
         # Mode-specific evaluation
         fail=0
         warn=0
+
 
         # PAUSE is always a warning in both modes
         if [ $pause_rx -gt 0 ] || [ $pause_tx -gt 0 ]; then
@@ -1882,6 +1915,13 @@
           - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
       tags: [always]
 
+    - name: "Read Captured LLDP Neighbors JSON"
+      slurp:
+        src: "{{ remote_results_dir }}/lldp_neighbors.json"
+      register: lldp_json_slurp
+      ignore_errors: true
+      tags: [always]
+
     # Build comprehensive debug data structure
     - name: Build Comprehensive Report Data
       set_fact:
@@ -1899,6 +1939,7 @@
           port: "{{ ansible_local.scaleout_net.port | default({}) }}"
           port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
           interface_matrix: "{{ matrix_json_slurp['content'] | b64decode | from_json }}"
+          lldp_neighbors: "{{ lldp_json_slurp['content'] | b64decode | from_json | default({}) }}"
       tags: [always]
 
     # Write comprehensive report to JSON file (one per node)

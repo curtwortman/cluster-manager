@@ -154,6 +154,41 @@
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + ('FAIL - links down, check cables/transceivers' if zombie_links.stdout != '' else 'PASS')] }}"
       tags: [phase1, physical]
 
+    - name: "[Phase 1] Capture LLDP Neighbors"
+      shell: |
+        echo -e "\n--- [Phase 1] show lldp neighbors --verbose ---" >> {{ detail_log }}
+        # Try LLDP verbose
+        CMD="show lldp neighbors --verbose"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        if eval "$CMD" > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null; then
+             # Append to detail log
+             cat {{ remote_results_dir }}/lldp_detail.txt >> {{ detail_log }}
+
+             # Parse using python parser
+             echo "Parsing LLDP text to JSON" >> {{ detail_log }}
+             python3 {{ remote_results_dir }}/sonic_parser.py lldp {{ remote_results_dir }}/lldp_detail.txt {{ remote_results_dir }}/lldp_switch_neighbors.json
+        else
+             # Try CDP if LLDP fails
+             echo "LLDP not available, trying CDP..." >> {{ detail_log }}
+             CMD="show cdp neighbors detail"
+             echo "CMD: $CMD" >> {{ detail_log }}
+             eval "$CMD" >> {{ detail_log }} 2>/dev/null
+             echo "{}" > {{ remote_results_dir }}/lldp_switch_neighbors.json
+        fi
+
+        # Also log table for readability
+        echo -e "\n--- [Phase 1] show lldp table ---" >> {{ detail_log }}
+        eval "show lldp table" >> {{ detail_log }} 2>/dev/null || true
+      tags: [phase1, physical]
+      ignore_errors: yes
+
+    - name: "[Phase 1] Fetch LLDP Neighbors JSON"
+      fetch:
+        src: "{{ remote_results_dir }}/lldp_switch_neighbors.json"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_switch_neighbors.{{ datetime }}.json"
+        flat: yes
+      tags: [phase1, physical]
+
     - name: "[Phase 1] Analyze Port Speeds"
       shell: |
         echo -e "\n--- [Phase 1] Port Speed Check (Expected {{ expected_speed }} on {{ port_name }}) ---" >> {{ detail_log }}

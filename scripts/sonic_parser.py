@@ -470,6 +470,119 @@ def generate_port_info():
 
 
 # ============================================================
+# LLDP Parsing
+# ============================================================
+
+def parse_text_lldp(lines):
+    """
+    Parse 'show lldp neighbors --verbose' text output.
+    SONiC style has indented blocks:
+    ------------------------------------------------
+    Interface:    Ethernet12, via: LLDP, RID: 506, ...
+      Chassis:
+        ChassisID:    mac 90:5a:08:9c:39:be
+        SysName:      smci355-ccs-aus-g12-10.cs-aus.dcgpu
+        SysDescr:     Ubuntu 22.04.5 LTS Linux...
+        MgmtIP:       172.17.0.1
+      Port:
+        PortID:       mac 04:90:81:63:dc:f8
+        PortDescr:    enp9s0
+        TTL:          120
+    """
+    data = []
+    entry = {}
+    in_chassis = False
+    in_port = False
+
+    for line in lines:
+        # Check for new interface entry
+        if line.startswith("Interface:"):
+            # Save previous entry if exists
+            if entry.get('local_if'):
+                data.append(entry)
+
+            # Start new entry
+            entry = {}
+            in_chassis = False
+            in_port = False
+
+            # Parse interface name: "Interface:    Ethernet12, via: LLDP, ..."
+            parts = line.split(',')
+            if parts:
+                iface_part = parts[0].split(':')
+                if len(iface_part) > 1:
+                    entry['local_if'] = iface_part[1].strip()
+
+        # Check for section markers
+        elif line.strip() == "Chassis:":
+            in_chassis = True
+            in_port = False
+
+        elif line.strip() == "Port:":
+            in_chassis = False
+            in_port = True
+
+        # Parse Chassis section attributes
+        elif in_chassis and ':' in line:
+            stripped = line.strip()
+            if stripped.startswith("SysName:"):
+                parts = stripped.split(':', 1)
+                if len(parts) > 1:
+                    entry['remote_device'] = parts[1].strip()
+            elif stripped.startswith("SysDescr:"):
+                parts = stripped.split(':', 1)
+                if len(parts) > 1:
+                    entry['remote_desc'] = parts[1].strip()
+            elif stripped.startswith("MgmtIP:") and 'mgmt_ip' not in entry:
+                # Take first MgmtIP
+                parts = stripped.split(':', 1)
+                if len(parts) > 1:
+                    entry['mgmt_ip'] = parts[1].strip()
+
+        # Parse Port section attributes
+        elif in_port and ':' in line:
+            stripped = line.strip()
+            if stripped.startswith("PortDescr:"):
+                parts = stripped.split(':', 1)
+                if len(parts) > 1:
+                    entry['remote_port'] = parts[1].strip()
+            elif stripped.startswith("PortID:") and 'remote_port' not in entry:
+                # Use PortID as fallback if no PortDescr
+                parts = stripped.split(':', 1)
+                if len(parts) > 1:
+                    val = parts[1].strip()
+                    # Extract actual port from "mac <mac>" or "ifname <name>"
+                    if val.startswith("mac "):
+                        # Keep MAC as-is if no better option
+                        pass
+                    elif val.startswith("ifname "):
+                        entry['remote_port'] = val.replace("ifname ", "").strip()
+                    else:
+                        entry['remote_port'] = val
+
+    # Save last entry
+    if entry.get('local_if'):
+        data.append(entry)
+
+    return data
+
+def parse_lldp(input_file, output_file):
+    """Parse LLDP neighbors from text."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_lldp(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file} ({len(data)} neighbors)")
+
+
+# ============================================================
 # Main Entry Point
 # ============================================================
 
@@ -500,6 +613,12 @@ def main():
 
     elif command == "port-info":
         generate_port_info()
+
+    elif command == "lldp":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py lldp <input> <output>")
+            sys.exit(1)
+        parse_lldp(sys.argv[2], sys.argv[3])
 
     else:
         print(f"Unknown command: {command}")
