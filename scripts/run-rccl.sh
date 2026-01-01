@@ -48,9 +48,15 @@ fi
 
 # Sanitize COMPUTE_NODES if it was passed as a string representation of a list
 if [[ -n "${COMPUTE_NODES[*]}" ]]; then
-  CLEAN_NODES=$(echo "${COMPUTE_NODES[*]}" | tr ',' ' ' | tr -d '()')
+  # Remove parens, commas, and quotes.
+  CLEAN_NODES=$(echo "${COMPUTE_NODES[*]}" | tr ',' ' ' | tr -d '()""''')
   IFS=' ' read -r -a COMPUTE_NODES <<< "$CLEAN_NODES"
 fi
+
+echo "DEBUG: COMPUTE_NODES count: ${#COMPUTE_NODES[@]}"
+for node in "${COMPUTE_NODES[@]}"; do
+  echo "DEBUG: Node: [$node]"
+done
 
 # Defaults
 COLLECTIVE=${COLLECTIVE:-"all_reduce"}
@@ -121,7 +127,10 @@ main() {
     EXT_STR="-x RCCL_LL128_FORCE_ENABLE=1"
   fi
 
-  [[ -f host.list ]] && HOST_STR="--hostfile host.list" || HOST_STR="-H ${host_string}"
+  if [[ ! -f host.list ]]; then
+    echo "${host_string}" | tr ',' '\n' | sed 's/:\([0-9]*\)/ slots=\1/' > host.list
+  fi
+  HOST_STR="--hostfile host.list"
 
   set -x
 

@@ -25,13 +25,13 @@
   become: false
 
   vars:
-    playname: "benchmark-primus"
+    playname: "benchmark_primus"
     repo_url: "https://github.com/AMD-AGI/Primus"
     repo_version: "dev/ainic"
     repo_dest: "$HOME/workspace/Primus"
     docker_image: "rocm/primus:v25.9_gfx950"
-    local_results_dir: "./results/primus"
-    remote_results_dir: "/data/results/primus"
+    local_results_dir: "./results/{{ playname }}"
+    remote_results_dir: "/data/results/{{ playname }}"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     env_vars:
       - { key: "DOCKER_IMAGE", value: "\"{{ docker_image }}\"" }

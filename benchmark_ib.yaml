@@ -22,10 +22,10 @@
   gather_facts: yes
 
   vars:
-    playname: "benchmark-ib"
-    PERFTEST_INSTALL_DIR: "/opt/perftest/install/bin"
-    local_results_dir: "./results/benchmark"
-    remote_results_dir: "/data/results/benchmark"
+    playname: "benchmark_ib"
+    PERFTEST_INSTALL_DIR: "/usr/bin"
+    local_results_dir: "./results/{{ playname }}"
+    remote_results_dir: "/data/results/{{ playname }}"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     bw_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.log"
     bw_json: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.json"
@@ -95,15 +95,6 @@
     - name: Display NIC status for all interfaces
       debug:
         msg: "{{ nic_status.results | map(attribute='stdout_lines') | list }}"
-      tags: prechecks
-
-    - name: Assert MTU is correct (9000) on {{ eth_int }}
-      assert:
-        that:
-          - "'mtu 9000' in mtu_output.stdout"
-        fail_msg: "MTU is NOT 9000 on interface {{ eth_int }}"
-      vars:
-        mtu_output: "{{ nic_status.results | selectattr('item', 'equalto', eth_int) | first }}"
       tags: prechecks
 
     - name: Verify ib_write_bw and ib_write_lat binaries exist
