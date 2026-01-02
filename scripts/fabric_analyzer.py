@@ -1,0 +1,797 @@
+#!/usr/bin/env python3
+"""
+Enhanced NVIDIA-Style Fabric Analyzer & Visualization Engine
+With Advanced Analytics, Multi-format Exports, and Rich Visualizations
+"""
+
+import json
+import argparse
+import sys
+import os
+import csv
+from collections import defaultdict, Counter
+from datetime import datetime
+import statistics
+import re
+
+# ==============================================================================
+# 1. Data Loading & Normalization
+# ==============================================================================
+
+def load_data(input_file):
+    with open(input_file, 'r') as f:
+        return json.load(f)
+
+def extract_port_number(ifname):
+    """Extract numeric port ID for sorting."""
+    nums = re.findall(r'\d+', ifname)
+    return int(nums[-1]) if nums else 0
+
+# ==============================================================================
+# 2. Topology Construction
+# ==============================================================================
+
+class FabricModel:
+    def __init__(self):
+        self.devices = {}
+        self.links = []
+        self.issues = []
+        self.tiers = defaultdict(list)
+        self.rail_mapping = defaultdict(dict)
+        self.port_errors = []
+
+    def add_device(self, hostname, role, mgmt_ip, metadata=None):
+        if hostname not in self.devices:
+            self.devices[hostname] = {
+                'id': hostname,
+                'role': role,
+                'mgmt_ip': mgmt_ip,
+                'metadata': metadata or {}
+            }
+            self.tiers[role].append(hostname)
+
+    def add_link(self, src, src_port, dst, dst_port, speed=0, status='up', **kwargs):
+        n1, p1 = (src, src_port)
+        n2, p2 = (dst, dst_port)
+
+        if n1 > n2:
+            n1, n2 = n2, n1
+            p1, p2 = p2, p1
+
+        link_id = f"{n1}:{p1}<->{n2}:{p2}"
+
+        for l in self.links:
+            if l['id'] == link_id:
+                return
+
+        link_data = {
+            'id': link_id,
+            'source': src, 'source_port': src_port,
+            'target': dst, 'target_port': dst_port,
+            'speed': speed,
+            'status': status
+        }
+        link_data.update(kwargs)
+        self.links.append(link_data)
+
+# ==============================================================================
+# 3. Analysis Logic
+# ==============================================================================
+
+def analyze_fabric(hostvars):
+    model = FabricModel()
+
+    # Phase 1: Ingest Hosts
+    for hostname, vars in hostvars.items():
+        if 'ubuntu_servers' in vars.get('group_names', []):
+            mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
+            model.add_device(hostname, 'host', mgmt_ip)
+
+            lldp = vars.get('lldp_info', {})
+            interfaces = lldp.get('lldp', {}).get('interface', [])
+            if isinstance(interfaces, dict): interfaces = [interfaces]
+
+            host_ifaces = []
+
+            for item in interfaces:
+                for ifname, data in item.items():
+                    host_ifaces.append(ifname)
+                    chassis = data.get('chassis', {})
+                    if isinstance(chassis, list): chassis = chassis[0]
+
+                    remote_sys = chassis.get('name', {}).get('value')
+
+                    port_data = data.get('port', {})
+                    if isinstance(port_data, list): port_data = port_data[0]
+
+                    remote_port_id = port_data.get('id', {}).get('value')
+                    remote_port_desc = port_data.get('descr', {}).get('value')
+
+                    remote_port = remote_port_desc if remote_port_desc else remote_port_id
+
+                    if remote_sys:
+                         model.add_link(hostname, ifname, remote_sys, remote_port, type='host-link')
+
+            host_ifaces.sort()
+            for idx, ifname in enumerate(host_ifaces):
+                model.rail_mapping[hostname][idx] = ifname
+                for l in model.links:
+                    if l['source'] == hostname and l['source_port'] == ifname:
+                        l['rail'] = idx
+                    elif l['target'] == hostname and l['target_port'] == ifname:
+                        l['rail'] = idx
+
+    # Phase 2: Ingest Switches
+    for hostname, vars in hostvars.items():
+        if 'switch_servers' in vars.get('group_names', []):
+            role = 'switch'
+            if 'SSP' in hostname or 'superspine' in hostname.lower(): role = 'superspine'
+            elif '-S' in hostname or 'spine' in hostname.lower(): role = 'spine'
+            elif '-L' in hostname or 'leaf' in hostname.lower(): role = 'leaf'
+
+            mgmt_ip = vars.get('ansible_host', '')
+
+            port_matrix = vars.get('switch_port_data', [])
+            lldp_data = vars.get('switch_lldp_data', [])
+
+            # Aggregate port errors
+            for port in port_matrix:
+                rx_err = int(port.get('RX_ERR', 0))
+                tx_err = int(port.get('TX_ERR', 0))
+                rx_drp = int(port.get('RX_DRP', 0))
+                tx_drp = int(port.get('TX_DRP', 0))
+
+                total_errors = rx_err + tx_err + rx_drp + tx_drp
+                if total_errors > 0:
+                    model.port_errors.append({
+                        'device': hostname,
+                        'port': port.get('interface'),
+                        'rx_err': rx_err,
+                        'tx_err': tx_err,
+                        'rx_drp': rx_drp,
+                        'tx_drp': tx_drp,
+                        'total': total_errors
+                    })
+
+            metadata = {'ports': port_matrix}
+            model.add_device(hostname, role, mgmt_ip, metadata)
+
+            for neighbor in lldp_data:
+                local_if = neighbor.get('local_if')
+                remote = neighbor.get('remote_device')
+                remote_port = neighbor.get('remote_port')
+
+                if local_if and remote and remote_port:
+                    speed = "Unknown"
+                    status = "Unknown"
+                    for p in port_matrix:
+                        if p['interface'] == local_if:
+                            speed = p.get('speed', 'Unknown')
+                            status = p.get('link_status', 'Unknown')
+                            break
+
+                    model.add_link(hostname, local_if, remote, remote_port,
+                                   speed=speed, status=status, type='switch-link')
+
+    return model
+
+# ==============================================================================
+# 4. Advanced Health & Validation
+# ==============================================================================
+
+def validate_fabric(model):
+    summary = {
+        'healthy_links': 0,
+        'warnings': 0,
+        'critical': 0,
+        'issues': [],
+        'speed_mismatches': [],
+        'duplicate_rail_landings': []
+    }
+
+    leaf_rail_map = defaultdict(lambda: defaultdict(int))
+
+    # 1. Rail Balance & Duplicate Detection
+    host_leaf_rails = defaultdict(lambda: defaultdict(list))  # host -> leaf -> [rails]
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            node = l['source']
+            leaf = l['target']
+
+            if model.devices.get(node, {}).get('role') != 'host':
+                node, leaf = leaf, node
+
+            if model.devices.get(node, {}).get('role') == 'host':
+                rail = l.get('rail')
+                if rail is None:
+                     ifname = l['source_port']
+                     for r_id, mapped_if in model.rail_mapping[node].items():
+                         if mapped_if == ifname:
+                             rail = r_id
+                             break
+
+                if rail is not None:
+                     leaf_rail_map[leaf][rail] += 1
+                     host_leaf_rails[node][leaf].append(rail)
+
+    # Check for duplicate rail landing
+    for host, leafs in host_leaf_rails.items():
+        for leaf, rails in leafs.items():
+            if len(rails) > 1:
+                issue = f"Host {host}: {len(rails)} rails land on {leaf} (rails: {sorted(rails)})"
+                summary['duplicate_rail_landings'].append(issue)
+                summary['issues'].append(f"⚠️ Duplicate Rail Landing: {issue}")
+                summary['warnings'] += 1
+
+    # 2. Link Health & Speed Mismatch
+    link_speed_map = defaultdict(list)  # link_id -> [speeds reported]
+
+    for l in model.links:
+        if l.get('status', 'up').lower() not in ['up', 'connected']:
+             summary['critical'] += 1
+             l['health'] = 'critical'
+             summary['issues'].append(f"❌ Link Down: {l['id']}")
+        else:
+             summary['healthy_links'] += 1
+             l['health'] = 'healthy'
+
+        # Track speeds for mismatch detection
+        speed = str(l.get('speed', 'Unknown'))
+        if speed != 'Unknown':
+            # Create normalized link ID for bidirectional matching
+            n1, n2 = sorted([l['source'], l['target']])
+            base_link = f"{n1}<->{n2}"
+            link_speed_map[base_link].append((l['id'], speed))
+
+    # Detect speed mismatches
+    for base_link, speed_records in link_speed_map.items():
+        if len(speed_records) > 1:
+            speeds = [s[1] for s in speed_records]
+            if len(set(speeds)) > 1:
+                issue = f"{base_link}: Asymmetric speeds {speeds}"
+                summary['speed_mismatches'].append(issue)
+                summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
+                summary['warnings'] += 1
+
+    # 3. Calculate Scores
+    total = len(model.links)
+    summary['healthy_percentage'] = (summary['healthy_links'] / total * 100) if total else 0
+    summary['warning_percentage'] = (summary['warnings'] / total * 100) if total else 0
+    summary['critical_percentage'] = (summary['critical'] / total * 100) if total else 0
+
+    return summary, leaf_rail_map
+
+# ==============================================================================
+# 5. Enhanced Report Generation
+# ==============================================================================
+
+def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
+    path = os.path.join(output_dir, "fabric_summary.md")
+
+    counts = Counter([d['role'] for d in model.devices.values()])
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # Top port errors
+    top_errors = sorted(model.port_errors, key=lambda x: x['total'], reverse=True)[:10]
+
+    content = f"""# 🔍 Fabric Health Summary
+**Generated**: {timestamp}
+
+## 📊 Overall Health
+- ✅ **{summary['healthy_links']}** healthy links ({summary['healthy_percentage']:.1f}%)
+- ⚠️ **{summary['warnings']}** warnings ({summary['warning_percentage']:.1f}%)
+- ❌ **{summary['critical']}** critical issues ({summary['critical_percentage']:.1f}%)
+- 🏗️ **Topology**: {counts['leaf']} leaf | {counts['spine']} spine | {counts['superspine']} superspine | {counts['host']} hosts
+
+## 🚨 Critical Issues ({len(summary['issues'])})
+| # | Issue | Severity |
+|---|-------|----------|
+"""
+    for i, issue in enumerate(summary['issues'][:20], 1):
+        severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+        content += f"| {i} | {issue} | {severity} |\n"
+
+    if len(summary['issues']) > 20:
+        content += f"\n*... and {len(summary['issues']) - 20} more issues*\n"
+
+    content += "\n## ⚖️ Rail Balance (Hosts per Leaf per Rail)\n"
+    content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
+    content += "|------|--------|--------|--------|--------|--------|\n"
+
+    for leaf in sorted(leaf_rail_map.keys()):
+        rails = leaf_rail_map[leaf]
+        r0, r1, r2, r3 = rails.get(0, 0), rails.get(1, 0), rails.get(2, 0), rails.get(3, 0)
+
+        vals = [v for v in [r0, r1, r2, r3] if v > 0]
+        status = "✅ Balanced"
+        if vals and (max(vals) - min(vals) > 1):
+            status = "⚠️ Imbalanced"
+
+        content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
+
+    content += "\n## 🔥 Top Port Errors\n"
+    content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
+    content += "|--------|------|--------|--------|--------|--------|-------|\n"
+
+    for err in top_errors:
+        content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
+
+    content += "\n## 📈 Statistics\n"
+    content += f"- **Total Devices**: {len(model.devices)}\n"
+    content += f"- **Total Links**: {len(model.links)}\n"
+    content += f"- **Ports with Errors**: {len(model.port_errors)}\n"
+    content += f"- **Duplicate Rail Landings**: {len(summary['duplicate_rail_landings'])}\n"
+    content += f"- **Speed Mismatches**: {len(summary['speed_mismatches'])}\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+def generate_csv_exports(model, summary, output_dir):
+    """Generate comprehensive CSV exports for analysis."""
+
+    # 1. Devices CSV
+    devices_path = os.path.join(output_dir, "exports/devices.csv")
+    os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
+
+    with open(devices_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Role', 'Management_IP', 'Tier'])
+        for dev_id, dev in sorted(model.devices.items()):
+            writer.writerow([dev_id, dev['role'], dev['mgmt_ip'], dev['role']])
+
+    # 2. Links CSV
+    links_path = os.path.join(output_dir, "exports/links.csv")
+    with open(links_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Link_ID', 'Source', 'Source_Port', 'Target', 'Target_Port', 'Speed', 'Status', 'Health', 'Rail', 'Type'])
+        for l in model.links:
+            writer.writerow([
+                l['id'], l['source'], l['source_port'], l['target'], l['target_port'],
+                l.get('speed', 'N/A'), l.get('status', 'N/A'), l.get('health', 'unknown'),
+                l.get('rail', 'N/A'), l.get('type', 'unknown')
+            ])
+
+    # 3. Issues CSV
+    issues_path = os.path.join(output_dir, "exports/issues.csv")
+    with open(issues_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Issue_Type', 'Description', 'Severity'])
+        for issue in summary['issues']:
+            severity = "Critical" if "❌" in issue else "Warning"
+            issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Rail Balance"
+            writer.writerow([issue_type, issue, severity])
+
+    # 4. Port Errors CSV
+    errors_path = os.path.join(output_dir, "exports/port_errors.csv")
+    with open(errors_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
+        for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
+            writer.writerow([err['device'], err['port'], err['rx_err'], err['tx_err'],
+                           err['rx_drp'], err['tx_drp'], err['total']])
+
+def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
+    path = os.path.join(output_dir, "visualizations/fabric_dashboard.html")
+
+    nodes_json = json.dumps([{"id": n, "group": d['role']} for n, d in model.devices.items()])
+    links_json = json.dumps([{
+        "source": l['source'],
+        "target": l['target'],
+        "value": 1,
+        "health": l.get('health', 'unknown'),
+        "speed": str(l.get('speed', 'Unknown')),
+        "rail": l.get('rail', 'N/A')
+    } for l in model.links])
+
+    # Prepare rail balance data
+    rail_data = []
+    for leaf in sorted(leaf_rail_map.keys()):
+        rails = leaf_rail_map[leaf]
+        rail_data.append({
+            'leaf': leaf,
+            'rail0': rails.get(0, 0),
+            'rail1': rails.get(1, 0),
+            'rail2': rails.get(2, 0),
+            'rail3': rails.get(3, 0)
+        })
+    rail_json = json.dumps(rail_data)
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Fabric Dashboard - Enhanced</title>
+    <meta charset="UTF-8">
+    <style>
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }}
+        .container {{ max-width: 1600px; margin: 0 auto; }}
+        .header {{
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.1);
+            margin-bottom: 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        h1 {{ color: #333; font-size: 32px; }}
+        .timestamp {{ color: #666; font-size: 14px; }}
+        .stats-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }}
+        .card {{
+            background: white;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }}
+        .card:hover {{
+            transform: translateY(-5px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+        }}
+        .metric {{
+            font-size: 36px;
+            font-weight: bold;
+            color: #333;
+            margin-bottom: 8px;
+        }}
+        .label {{ color: #666; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; }}
+        .graph-container {{
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+            margin-bottom: 30px;
+        }}
+        h3 {{ color: #333; margin-bottom: 20px; font-size: 20px; }}
+        #network-graph {{ width: 100%; height: 600px; }}
+        .legend {{
+            display: flex;
+            gap: 20px;
+            margin-top: 15px;
+            flex-wrap: wrap;
+        }}
+        .legend-item {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: #666;
+        }}
+        .legend-dot {{
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }}
+        #rail-heatmap {{ margin-top: 20px; }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+        }}
+        th, td {{
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #eee;
+        }}
+        th {{
+            background: #f8f9fa;
+            font-weight: 600;
+            color: #333;
+        }}
+        tr:hover {{ background: #f8f9fa; }}
+        .health-good {{ color: #10b981; }}
+        .health-warning {{ color: #f59e0b; }}
+        .health-critical {{ color: #ef4444; }}
+        .rail-cell {{
+            padding: 8px 12px;
+            border-radius: 6px;
+            text-align: center;
+            font-weight: 600;
+        }}
+        .rail-balanced {{ background: #d1fae5; color: #065f46; }}
+        .rail-warning {{ background: #fef3c7; color: #92400e; }}
+        .rail-critical {{ background: #fee2e2; color: #991b1b; }}
+    </style>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div>
+                <h1>🚀 Network Fabric Dashboard</h1>
+                <p class="timestamp">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
+            </div>
+        </div>
+
+        <div class="stats-grid">
+            <div class="card">
+                <div class="metric">{len(model.devices)}</div>
+                <div class="label">Total Devices</div>
+            </div>
+            <div class="card">
+                <div class="metric">{len(model.links)}</div>
+                <div class="label">Total Links</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
+                <div class="label">Health Score</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #ef4444">{summary['critical']}</div>
+                <div class="label">Critical Issues</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #f59e0b">{summary['warnings']}</div>
+                <div class="label">Warnings</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #8b5cf6">{len(model.port_errors)}</div>
+                <div class="label">Ports with Errors</div>
+            </div>
+        </div>
+
+        <div class="graph-container">
+            <h3>📡 Network Topology</h3>
+            <div id="network-graph"></div>
+            <div class="legend">
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #3b82f6"></div>
+                    <span>Host</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #10b981"></div>
+                    <span>Leaf</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #f59e0b"></div>
+                    <span>Spine</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #ef4444"></div>
+                    <span>Superspine</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #000; border: 2px solid #ccc"></div>
+                    <span>Healthy Link</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #ef4444"></div>
+                    <span>Critical Link</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="graph-container">
+            <h3>⚖️ Rail Balance Heatmap</h3>
+            <div id="rail-heatmap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Leaf Switch</th>
+                            <th>Rail 0</th>
+                            <th>Rail 1</th>
+                            <th>Rail 2</th>
+                            <th>Rail 3</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rail-table-body"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const nodes = {nodes_json};
+        const links = {links_json};
+        const railData = {rail_json};
+
+        // Render Rail Heatmap
+        const tbody = document.getElementById('rail-table-body');
+        railData.forEach(row => {{
+            const vals = [row.rail0, row.rail1, row.rail2, row.rail3].filter(v => v > 0);
+            const isBalanced = vals.length === 0 || (Math.max(...vals) - Math.min(...vals) <= 1);
+
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><strong>${{row.leaf}}</strong></td>
+                <td class="rail-cell ${{row.rail0 >= 2 && row.rail0 <= 4 ? 'rail-balanced' : row.rail0 > 0 ? 'rail-warning' : ''}}">${{row.rail0}}</td>
+                <td class="rail-cell ${{row.rail1 >= 2 && row.rail1 <= 4 ? 'rail-balanced' : row.rail1 > 0 ? 'rail-warning' : ''}}">${{row.rail1}}</td>
+                <td class="rail-cell ${{row.rail2 >= 2 && row.rail2 <= 4 ? 'rail-balanced' : row.rail2 > 0 ? 'rail-warning' : ''}}">${{row.rail2}}</td>
+                <td class="rail-cell ${{row.rail3 >= 2 && row.rail3 <= 4 ? 'rail-balanced' : row.rail3 > 0 ? 'rail-warning' : ''}}">${{row.rail3}}</td>
+                <td>${{isBalanced ? '✅ Balanced' : '⚠️ Imbalanced'}}</td>
+            `;
+            tbody.appendChild(tr);
+        }});
+
+        // D3 Network Graph
+        const width = document.getElementById('network-graph').clientWidth;
+        const height = 600;
+
+        const svg = d3.select("#network-graph").append("svg")
+            .attr("width", width)
+            .attr("height", height);
+
+        const simulation = d3.forceSimulation(nodes)
+            .force("link", d3.forceLink(links).id(d => d.id).distance(100))
+            .force("charge", d3.forceManyBody().strength(-300))
+            .force("center", d3.forceCenter(width / 2, height / 2))
+            .force("collision", d3.forceCollide().radius(20));
+
+        const link = svg.append("g")
+            .selectAll("line")
+            .data(links)
+            .join("line")
+            .attr("stroke", d => d.health === 'critical' ? '#ef4444' : '#999')
+            .attr("stroke-width", d => d.health === 'critical' ? 3 : 1.5)
+            .attr("stroke-opacity", 0.6);
+
+        const node = svg.append("g")
+            .selectAll("circle")
+            .data(nodes)
+            .join("circle")
+            .attr("r", d => d.group === 'host' ? 8 : 10)
+            .attr("fill", d => {{
+                if(d.group === 'host') return '#3b82f6';
+                if(d.group === 'leaf') return '#10b981';
+                if(d.group === 'spine') return '#f59e0b';
+                return '#ef4444';
+            }})
+            .attr("stroke", "#fff")
+            .attr("stroke-width", 2)
+            .call(d3.drag()
+                .on("start", dragstarted)
+                .on("drag", dragged)
+                .on("end", dragended));
+
+        node.append("title").text(d => `${{d.id}}\\nRole: ${{d.group}}`);
+
+        const labels = svg.append("g")
+            .selectAll("text")
+            .data(nodes)
+            .join("text")
+            .text(d => d.id)
+            .attr("font-size", 10)
+            .attr("dx", 12)
+            .attr("dy", 4);
+
+        simulation.on("tick", () => {{
+            link
+                .attr("x1", d => d.source.x)
+                .attr("y1", d => d.source.y)
+                .attr("x2", d => d.target.x)
+                .attr("y2", d => d.target.y);
+            node
+                .attr("cx", d => d.x)
+                .attr("cy", d => d.y);
+            labels
+                .attr("x", d => d.x)
+                .attr("y", d => d.y);
+        }});
+
+        function dragstarted(event) {{
+            if (!event.active) simulation.alphaTarget(0.3).restart();
+            event.subject.fx = event.subject.x;
+            event.subject.fy = event.subject.y;
+        }}
+
+        function dragged(event) {{
+            event.subject.fx = event.x;
+            event.subject.fy = event.y;
+        }}
+
+        function dragended(event) {{
+            if (!event.active) simulation.alphaTarget(0);
+            event.subject.fx = null;
+            event.subject.fy = null;
+        }}
+    </script>
+</body>
+</html>
+"""
+    with open(path, 'w') as f:
+        f.write(html)
+
+def generate_ascii_diagram(model, output_dir):
+    path = os.path.join(output_dir, "topology_ascii.txt")
+
+    content = "╔════════════════════════════════════════════════════════════╗\n"
+    content += "║          FABRIC TOPOLOGY (ASCII REPRESENTATION)            ║\n"
+    content += "╚════════════════════════════════════════════════════════════╝\n\n"
+
+    for tier in ['superspine', 'spine', 'leaf', 'host']:
+        nodes = sorted(model.tiers[tier])
+        if not nodes: continue
+        content += f"[{tier.upper()} TIER]\n"
+        content += "─" * 60 + "\n"
+        for i in range(0, len(nodes), 6):
+             content += "  ".join(f"{n:20}" for n in nodes[i:i+6]) + "\n"
+        content += "\n"
+        if tier != 'host':
+            content += "  ↓ ↓ ↓ ↓ ↓\n\n"
+
+    content += f"\nTotal: {len(model.devices)} devices, {len(model.links)} links\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+# ==============================================================================
+# Main
+# ==============================================================================
+
+def main():
+    parser = argparse.ArgumentParser(description="Enhanced Fabric Analyzer")
+    parser.add_argument("--input", required=True, help="Input hostvars JSON file")
+    parser.add_argument("--output-dir", required=True, help="Output directory")
+    args = parser.parse_args()
+
+    print("🔍 Loading fabric data...")
+    hostvars = load_data(args.input)
+
+    print("🏗️  Analyzing topology...")
+    model = analyze_fabric(hostvars)
+
+    print("✅ Validating fabric health...")
+    summary, leaf_rail_map = validate_fabric(model)
+
+    print("📊 Generating reports...")
+    os.makedirs(args.output_dir, exist_ok=True)
+    os.makedirs(os.path.join(args.output_dir, "visualizations"), exist_ok=True)
+    os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
+
+    # JSON Model
+    with open(os.path.join(args.output_dir, "topology.json"), 'w') as f:
+        json.dump({
+            "devices": model.devices,
+            "links": model.links,
+            "summary": summary,
+            "timestamp": datetime.now().isoformat()
+        }, f, indent=2)
+
+    # Generate all reports
+    generate_markdown_summary(model, summary, leaf_rail_map, args.output_dir)
+    generate_csv_exports(model, summary, args.output_dir)
+    generate_enhanced_dashboard(model, summary, leaf_rail_map, args.output_dir)
+    generate_ascii_diagram(model, args.output_dir)
+
+    # Graphviz DOT
+    dot_path = os.path.join(args.output_dir, "topology_debug.dot")
+    with open(dot_path, 'w') as f:
+        f.write("digraph fabric {\\n")
+        f.write("  rankdir=TB;\\n")
+        f.write("  node [style=filled];\\n")
+        for node, data in model.devices.items():
+             color = "lightblue" if data['role'] == 'host' else "lightgreen" if data['role'] == 'leaf' else "orange"
+             f.write(f'  "{node}" [fillcolor={color}, label="{node}\\\\n{data["role"]}"];\\n')
+        for l in model.links:
+             color = "red" if l.get('health') == 'critical' else "black"
+             f.write(f'  "{l["source"]}" -> "{l["target"]}" [color={color}];\\n')
+        f.write("}\\n")
+
+    print("\\n✨ Fabric analysis complete!")
+    print(f"📈 Statistics:")
+    print(f"   • Devices: {len(model.devices)}")
+    print(f"   • Links: {len(model.links)}")
+    print(f"   • Health: {summary['healthy_percentage']:.1f}%")
+    print(f"   • Issues: {len(summary['issues'])}")
+    print(f"   • Port Errors: {len(model.port_errors)}")
+    print(f"\\n📂 Output files:")
+    print(f"   • {args.output_dir}/fabric_summary.md")
+    print(f"   • {args.output_dir}/visualizations/fabric_dashboard.html")
+    print(f"   • {args.output_dir}/exports/*.csv")
+    print(f"   • {args.output_dir}/topology.json")
+
+if __name__ == "__main__":
+    main()

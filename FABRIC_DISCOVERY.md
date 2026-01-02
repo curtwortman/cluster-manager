@@ -1,0 +1,923 @@
+# Fabric Discovery Documentation
+
+**NVIDIA-Style Network Topology Discovery & Analytics for HPC Fabrics**
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Requirements](#requirements)
+- [Quick Start](#quick-start)
+- [Usage Examples](#usage-examples)
+- [Output Files](#output-files)
+- [Advanced Analytics](#advanced-analytics)
+- [Troubleshooting](#troubleshooting)
+- [Integration Examples](#integration-examples)
+- [Best Practices](#best-practices)
+- [FAQ](#faq)
+
+---
+
+## Overview
+
+The **Fabric Discovery** toolset provides comprehensive network topology discovery and health analytics for HPC clusters with SONiC-based Ethernet fabrics. It replicates core functionality of commercial tools like NVIDIA UFM, Topograph, and NEO Network Map while remaining fully open-source and customizable.
+
+### Key Capabilities
+
+- **Automated Discovery**: Collects LLDP, interface status, and error counters from all devices
+- **Multi-Tier Topology**: Automatically identifies Host → Leaf → Spine → Superspine hierarchies
+- **Rail-Aware Analytics**: Tracks multi-rail connections and validates balance
+- **Health Validation**: Detects link failures, speed mismatches, duplicate rail landings, port errors
+- **Rich Visualizations**: Interactive HTML dashboards, heatmaps, Graphviz diagrams, ASCII art
+- **Multi-Format Export**: JSON, CSV (4 files), Markdown, HTML, DOT, ASCII
+
+---
+
+## Features
+
+### Discovery & Collection
+
+| Feature | Description | Data Source |
+|---------|-------------|-------------|
+| **Host Discovery** | IP addresses, interfaces, LLDP neighbors | `ip -j addr`, `lldpcli` |
+| **Switch Discovery** | Interface status, counters, LLDP neighbors, IP config | SONiC CLI commands |
+| **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + hostname patterns |
+| **Rail Mapping** | Assigns rail IDs to host NICs | Interface enumeration |
+| **Bidirectional Link Dedup** | Removes duplicate A↔B and B↔A entries | Link normalization |
+
+### Health & Validation
+
+| Check | Description | Severity |
+|-------|-------------|----------|
+| **Link Status** | Detects down/failed links | 🔴 Critical |
+| **Speed Mismatch** | Finds asymmetric speed reporting (e.g., 100G vs 200G) | 🟡 Warning |
+| **Duplicate Rail Landing** | Detects multiple rails from same host on same leaf | 🟡 Warning |
+| **Port Error Aggregation** | Ranks ports by RX_ERR, TX_ERR, RX_DRP, TX_DRP | 🟡 Info |
+| **Rail Balance** | Validates even distribution of host connections | 🟡 Warning |
+
+### Visualization & Export
+
+| Format | File | Description | Primary Use Case |
+|--------|------|-------------|------------------|
+| **HTML Dashboard** | `visualizations/fabric_dashboard.html` | Interactive graph, KPIs, rail heatmap | Daily health monitoring |
+| **Markdown Summary** | `fabric_summary.md` | Executive report with tables | Team sharing, reports |
+| **JSON Topology** | `topology.json` | Complete structured model | API integration, automation |
+| **CSV Suite** | `exports/*.csv` | 4 files: devices, links, issues, port_errors | Excel analysis, CMDB import |
+| **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
+| **ASCII Diagram** | `topology_ascii.txt` | Terminal-friendly tree | Remote SSH sessions |
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                  fabric_discovery.yaml                      │
+│                    (Ansible Playbook)                       │
+└────────────────────┬────────────────────────────────────────┘
+                     │
+        ┌────────────┴────────────┐
+        │                         │
+        ▼                         ▼
+┌───────────────┐         ┌──────────────┐
+│  Ubuntu       │         │   SONiC      │
+│  Servers      │         │   Switches   │
+│               │         │              │
+│ • ip -j addr  │         │ • show lldp  │
+│ • lldpcli     │         │ • show int   │
+└───────┬───────┘         └──────┬───────┘
+        │                        │
+        │    sonic_parser.py     │
+        │         ▼              │
+        └────────┬───────────────┘
+                 │
+                 ▼
+        ┌────────────────┐
+        │   hostvars     │
+        │   dump.json    │
+        └────────┬───────┘
+                 │
+                 ▼
+        ┌─────────────────┐
+        │ fabric_analyzer │
+        │      .py        │
+        └────────┬────────┘
+                 │
+     ┌───────────┼───────────┐
+     ▼           ▼           ▼
+┌─────────┐ ┌────────┐ ┌──────────┐
+│ HTML    │ │ CSV    │ │ Markdown │
+│ JSON    │ │ DOT    │ │ ASCII    │
+└─────────┘ └────────┘ └──────────┘
+```
+
+---
+
+## Requirements
+
+### Software Dependencies
+
+**Control Node** (where Ansible runs):
+- Python 3.6+
+- Ansible 2.9+
+- Standard library only (no pip packages required)
+
+**Target Hosts** (Ubuntu servers):
+- `lldpd` package installed (`sudo apt install lldpd`)
+- `lldpd` service running (`sudo systemctl start lldpd`)
+
+**Target Switches** (SONiC):
+- SONiC OS with CLI access
+- SSH enabled with key-based auth
+
+### Inventory Setup
+
+Ensure your `config/inventory.ini` has two groups:
+
+```ini
+[ubuntu_servers]
+node01 ansible_host=10.1.1.1
+node02 ansible_host=10.1.1.2
+# ... more hosts
+
+[switch_servers]
+Rail1-L1 ansible_host=10.2.1.1
+Rail1-S1 ansible_host=10.2.2.1
+SSP1 ansible_host=10.2.3.1
+# ... more switches
+```
+
+**Naming Conventions** (for auto-role detection):
+- Leaf switches: `*-L*` or `*leaf*`
+- Spine switches: `*-S*` or `*spine*`
+- Superspine switches: `*SSP*` or `*superspine*`
+
+---
+
+## Quick Start
+
+### 1. Run Discovery
+
+```bash
+cd /path/to/scaleout-utils
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+```
+
+**Expected Output:**
+```
+PLAY [Discovery on Linux Nodes] ************************************************
+ok: [node01]
+ok: [node02]
+...
+
+PLAY [Discovery on Switches] ***************************************************
+ok: [Rail1-L1]
+ok: [Rail1-S1]
+...
+
+PLAY [Aggregate, Analyze and Visualize] ***************************************
+TASK [Execute Advanced Fabric Analytics Engine] *******************************
+🔍 Loading fabric data...
+🏗️  Analyzing topology...
+✅ Validating fabric health...
+📊 Generating reports...
+✨ Fabric analysis complete!
+
+📈 Statistics:
+   • Devices: 13
+   • Links: 48
+   • Health: 98.5%
+   • Issues: 1
+   • Port Errors: 3
+```
+
+### 2. Review Results
+
+**Quick Health Check:**
+```bash
+cat artifacts/fabric_summary.md
+```
+
+**Interactive Dashboard:**
+```bash
+# Open in browser
+xdg-open artifacts/visualizations/fabric_dashboard.html
+# Or on macOS:
+open artifacts/visualizations/fabric_dashboard.html
+```
+
+**Terminal View:**
+```bash
+cat artifacts/topology_ascii.txt
+```
+
+---
+
+## Usage Examples
+
+### Example 1: Daily Health Monitoring
+
+**Scenario**: Quick daily check for fabric issues
+
+```bash
+# Run discovery
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Check health score
+grep "Health" artifacts/fabric_summary.md
+```
+
+**Sample Output:**
+```markdown
+## 📊 Overall Health
+- ✅ **47** healthy links (97.9%)
+- ⚠️ **1** warnings (2.1%)
+- ❌ **0** critical issues (0.0%)
+```
+
+### Example 2: Troubleshooting Link Issues
+
+**Scenario**: Identify and fix a reported connectivity problem
+
+```bash
+# Run discovery
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Check critical issues
+grep "Critical Issues" artifacts/fabric_summary.md -A 10
+```
+
+**Sample Output:**
+```markdown
+## 🚨 Critical Issues (2)
+| # | Issue | Severity |
+|---|-------|----------|
+| 1 | ❌ Link Down: Rail1-L1:Ethernet0<->node01:enp1s0 | 🔴 Critical |
+| 2 | ⚠️ Speed Mismatch: Rail1-S1<->SSP1: Asymmetric speeds ['200000', '100000'] | 🟡 Warning |
+```
+
+**Remediation:**
+1. Check physical cable on Rail1-L1 port Ethernet0
+2. Verify speed configuration on Rail1-S1 and SSP1 (set both to 200G)
+
+### Example 3: Cable Replacement Planning
+
+**Scenario**: Identify cables/ports with high error rates for replacement
+
+```bash
+# Export port errors
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Sort by total errors
+sort -t',' -k7 -nr artifacts/exports/port_errors.csv | head -10
+```
+
+**Sample Output:**
+```csv
+Device,Port,RX_ERR,TX_ERR,RX_DRP,TX_DRP,Total_Errors
+Rail1-L1,Ethernet16,1234,567,89,12,1902
+Rail2-S1,Ethernet48,890,234,45,6,1175
+Rail1-L2,Ethernet8,456,123,34,2,615
+```
+
+**Action**: Replace cables on top 3 ports
+
+### Example 4: Validate Post-Maintenance
+
+**Scenario**: Ensure no new issues after firmware upgrade
+
+```bash
+# Backup current state
+cp artifacts/topology.json artifacts/topology_pre_upgrade.json
+
+# Perform maintenance (upgrade firmware, etc.)
+# ...
+
+# Re-run discovery
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Compare link counts
+jq '.links | length' artifacts/topology_pre_upgrade.json
+jq '.links | length' artifacts/topology.json
+
+# Check for new issues
+diff <(jq -r '.summary.issues[]' artifacts/topology_pre_upgrade.json | sort) \
+     <(jq -r '.summary.issues[]' artifacts/topology.json | sort)
+```
+
+### Example 5: Rail Balance Validation
+
+**Scenario**: Ensure rails are evenly distributed across leaf switches
+
+```bash
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Check rail balance section
+grep "Rail Balance" artifacts/fabric_summary.md -A 20
+```
+
+**Sample Output:**
+```markdown
+## ⚖️ Rail Balance (Hosts per Leaf per Rail)
+| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |
+|------|--------|--------|--------|--------|--------|
+| Rail1-L1 | 3 | 3 | 3 | 0 | ✅ Balanced |
+| Rail1-L2 | 3 | 3 | 3 | 0 | ✅ Balanced |
+| Rail2-L1 | 3 | 2 | 3 | 0 | ⚠️ Imbalanced |
+| Rail2-L2 | 3 | 3 | 3 | 0 | ✅ Balanced |
+```
+
+**Action**: Investigate Rail2-L1 - one host may have a disconnected NIC on Rail 1
+
+### Example 6: Export for CMDB Integration
+
+**Scenario**: Import device inventory into ServiceNow
+
+```bash
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Use devices.csv for CMDB import
+cat artifacts/exports/devices.csv
+```
+
+**Sample CSV:**
+```csv
+Device,Role,Management_IP,Tier
+node01,host,10.1.1.1,host
+node02,host,10.1.1.2,host
+Rail1-L1,leaf,10.2.1.1,leaf
+Rail1-S1,spine,10.2.2.1,spine
+SSP1,superspine,10.2.3.1,superspine
+```
+
+### Example 7: Generate Printable Topology Diagram
+
+**Scenario**: Create a PDF diagram for documentation
+
+```bash
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+
+# Render DOT to SVG
+dot -Tsvg artifacts/topology_debug.dot -o topology.svg
+
+# Render DOT to PDF
+dot -Tpdf artifacts/topology_debug.dot -o topology.pdf
+```
+
+**Result**: `topology.pdf` with color-coded nodes and health-aware link colors
+
+---
+
+## Output Files
+
+### Directory Structure
+
+```
+artifacts/
+├── fabric_summary.md                      # 📄 Executive summary
+├── topology.json                          # 📊 Complete topology model
+├── topology_debug.dot                     # 🖼️  Graphviz source
+├── topology_ascii.txt                     # 📟 Terminal diagram
+├── visualizations/
+│   └── fabric_dashboard.html              # 🌐 Interactive dashboard
+├── exports/
+│   ├── devices.csv                        # Device inventory
+│   ├── links.csv                          # Link details
+│   ├── issues.csv                         # Detected issues
+│   └── port_errors.csv                    # Port error statistics
+└── raw_data/
+    └── hostvars_dump.json                 # Raw Ansible data
+```
+
+### File Details
+
+#### 1. `fabric_summary.md`
+
+**Purpose**: Human-readable executive summary
+**Format**: GitHub-flavored Markdown
+**Sections**:
+- Overall Health (links, warnings, critical issues)
+- Critical Issues table (up to 20)
+- Rail Balance table
+- Top Port Errors table
+- Statistics summary
+
+**Sample Content:**
+```markdown
+# 🔍 Fabric Health Summary
+**Generated**: 2026-01-02 11:45:00
+
+## 📊 Overall Health
+- ✅ **48** healthy links (100.0%)
+- ⚠️ **0** warnings (0.0%)
+- ❌ **0** critical issues (0.0%)
+- 🏗️ **Topology**: 4 leaf | 4 spine | 2 superspine | 9 hosts
+```
+
+#### 2. `visualizations/fabric_dashboard.html`
+
+**Purpose**: Interactive web-based dashboard
+**Features**:
+- D3.js force-directed topology graph
+- 6 KPI metric cards
+- Rail balance heatmap table
+- Drag-and-drop node positioning
+- Color-coded nodes and links by role/health
+
+**Usage**: Open directly in any modern browser (Chrome, Firefox, Safari)
+
+#### 3. `topology.json`
+
+**Purpose**: Machine-readable topology model
+**Schema**:
+```json
+{
+  "devices": {
+    "node01": {
+      "id": "node01",
+      "role": "host",
+      "mgmt_ip": "10.1.1.1",
+      "metadata": {...}
+    },
+    ...
+  },
+  "links": [
+    {
+      "id": "node01:eth0<->Rail1-L1:Ethernet0",
+      "source": "node01",
+      "source_port": "eth0",
+      "target": "Rail1-L1",
+      "target_port": "Ethernet0",
+      "speed": "200000",
+      "status": "up",
+      "health": "healthy",
+      "rail": 0,
+      "type": "host-link"
+    },
+    ...
+  ],
+  "summary": {
+    "healthy_links": 48,
+    "warnings": 0,
+    "critical": 0,
+    "issues": [],
+    "speed_mismatches": [],
+    "duplicate_rail_landings": []
+  },
+  "timestamp": "2026-01-02T11:45:00"
+}
+```
+
+#### 4. CSV Export Files
+
+##### `exports/devices.csv`
+```csv
+Device,Role,Management_IP,Tier
+node01,host,10.1.1.1,host
+Rail1-L1,leaf,10.2.1.1,leaf
+```
+
+##### `exports/links.csv`
+```csv
+Link_ID,Source,Source_Port,Target,Target_Port,Speed,Status,Health,Rail,Type
+node01:eth0<->Rail1-L1:Ethernet0,node01,eth0,Rail1-L1,Ethernet0,200000,up,healthy,0,host-link
+```
+
+##### `exports/issues.csv`
+```csv
+Issue_Type,Description,Severity
+Link Down,❌ Link Down: Rail1-L1:Ethernet0<->node01:eth0,Critical
+Speed Mismatch,⚠️ Speed Mismatch: Rail1-S1<->SSP1: Asymmetric speeds ['200000' '100000'],Warning
+```
+
+##### `exports/port_errors.csv`
+```csv
+Device,Port,RX_ERR,TX_ERR,RX_DRP,TX_DRP,Total_Errors
+Rail1-L1,Ethernet16,1234,567,89,12,1902
+```
+
+#### 5. `topology_debug.dot`
+
+**Purpose**: Graphviz diagram source
+**Rendering**:
+```bash
+# SVG (web viewing)
+dot -Tsvg topology_debug.dot -o topology.svg
+
+# PNG (embedding in docs)
+dot -Tpng topology_debug.dot -o topology.png -Gdpi=300
+
+# PDF (printing)
+dot -Tpdf topology_debug.dot -o topology.pdf
+```
+
+**Sample DOT:**
+```dot
+digraph fabric {
+  rankdir=TB;
+  node [style=filled];
+  "node01" [fillcolor=lightblue, label="node01\nhost"];
+  "Rail1-L1" [fillcolor=lightgreen, label="Rail1-L1\nleaf"];
+  "node01" -> "Rail1-L1" [color=black];
+}
+```
+
+#### 6. `topology_ascii.txt`
+
+**Purpose**: Terminal-friendly topology view
+**Sample:**
+```
+╔════════════════════════════════════════════════════════════╗
+║          FABRIC TOPOLOGY (ASCII REPRESENTATION)            ║
+╚════════════════════════════════════════════════════════════╝
+
+[SUPERSPINE TIER]
+────────────────────────────────────────────────────────────
+  SSP1                  SSP2
+
+  ↓ ↓ ↓ ↓ ↓
+
+[SPINE TIER]
+────────────────────────────────────────────────────────────
+  Rail1-S1              Rail1-S2              Rail2-S1              Rail2-S2
+
+  ↓ ↓ ↓ ↓ ↓
+
+[LEAF TIER]
+────────────────────────────────────────────────────────────
+  Rail1-L1              Rail1-L2              Rail2-L1              Rail2-L2
+
+  ↓ ↓ ↓ ↓ ↓
+
+[HOST TIER]
+────────────────────────────────────────────────────────────
+  node01                node02                node03                node04
+  node05                node06                node07                node08
+  node09
+
+Total: 13 devices, 48 links
+```
+
+---
+
+## Advanced Analytics
+
+### Health Scoring Algorithm
+
+**Link Health**: Each link is scored individually
+```python
+if status.lower() not in ['up', 'connected']:
+    health = 'critical'  # Red flag
+else:
+    health = 'healthy'   # Green
+```
+
+**Fabric Health Score**:
+```
+Health % = (healthy_links / total_links) * 100
+```
+
+**Sample Output:**
+- 100% = Perfect fabric
+- 95-99% = Good (minor warnings)
+- 90-94% = Fair (investigate warnings)
+- <90% = Poor (immediate action required)
+
+### Rail Balance Scoring
+
+**Definition**: Standard deviation of host counts per rail across all leafs
+
+**Formula**:
+```
+For each leaf L:
+  counts = [hosts_on_rail_0, hosts_on_rail_1, hosts_on_rail_2, ...]
+  stddev = standard_deviation(counts)
+
+Status:
+  ✅ Balanced: stddev <= 1
+  ⚠️ Imbalanced: stddev > 1
+```
+
+**Example**:
+```
+Leaf01: [3, 3, 3, 0] → stddev=1.5 → ⚠️ Imbalanced
+Leaf02: [3, 3, 3, 0] → stddev=1.5 → ⚠️ Imbalanced
+Leaf03: [2, 2, 2, 2] → stddev=0.0 → ✅ Balanced
+```
+
+### Speed Mismatch Detection
+
+**Logic**: Compare speeds reported by both endpoints of a link
+
+```python
+# Normalized link: sort endpoints alphabetically
+link_key = f"{min(dev1,dev2)}<->{max(dev1,dev2)}"
+
+# Collect speeds from both directions
+speeds[link_key].append(speed_from_dev1)
+speeds[link_key].append(speed_from_dev2)
+
+# Check for mismatch
+if len(set(speeds[link_key])) > 1:
+    issue = f"Speed Mismatch: {link_key}: {speeds[link_key]}"
+```
+
+**Common Causes**:
+- One port auto-negotiated to lower speed
+- Configuration mismatch (one side 100G, other 200G)
+- Faulty cable/transceiver
+
+### Duplicate Rail Landing Detection
+
+**Logic**: Track which rails from each host connect to each leaf
+
+```python
+for link in host_links:
+    host = link['source']
+    leaf = link['target']
+    rail = link['rail']
+
+    host_leaf_rails[host][leaf].append(rail)
+
+# Check for duplicates
+for host, leafs in host_leaf_rails.items():
+    for leaf, rails in leafs.items():
+        if len(rails) > 1:
+            issue = f"Host {host}: {len(rails)} rails land on {leaf}"
+```
+
+**Impact**:
+- Loss of fault tolerance (single leaf failure affects multiple rails)
+- Reduced aggregate bandwidth
+- Violates best practices for multi-rail fabrics
+
+---
+
+## Troubleshooting
+
+### Issue: "No LLDP neighbors found on hosts"
+
+**Symptoms**: Empty `lldp_info` in hostvars, no host-to-switch links
+
+**Causes**:
+1. `lldpd` not installed
+2. `lldpd` service not running
+3. LLDP disabled on switch ports
+
+**Fix**:
+```bash
+# On each host
+sudo apt install lldpd
+sudo systemctl enable lldpd
+sudo systemctl start lldpd
+
+# Wait 30 seconds for LLDP advertisements
+sleep 30
+
+# Verify
+lldpcli show neighbors
+```
+
+### Issue: "Switch data collection fails"
+
+**Symptoms**: Empty `switch_lldp_data`, error in Ansible output
+
+**Causes**:
+1. SSH authentication failure
+2. SONiC CLI commands not available
+3. Insufficient permissions
+
+**Fix**:
+```bash
+# Test SSH connectivity
+ssh admin@<switch_ip> "show version"
+
+# Verify SONiC CLI works
+ssh admin@<switch_ip> "show lldp neighbors --verbose"
+
+# Check Ansible can reach switch
+ansible -i config/inventory.ini Rail1-L1 -m ping
+```
+
+### Issue: "Speed mismatch warnings on correct links"
+
+**Symptoms**: Warnings for links known to be configured correctly
+
+**Cause**: Speed reporting inconsistency (e.g., "200000" vs "200G")
+
+**Fix**: Normalize speed representations in `fabric_analyzer.py`:
+```python
+def normalize_speed(speed_str):
+    # Convert "200G" -> "200000", "100000" -> "100G", etc.
+    ...
+```
+
+### Issue: "Dashboard doesn't load in browser"
+
+**Symptoms**: Blank page or JavaScript errors
+
+**Causes**:
+1. Browser blocks external scripts (D3.js from CDN)
+2. File opened with `file://` protocol
+
+**Fix**:
+```bash
+# Option 1: Use a local web server
+cd artifacts/visualizations
+python3 -m http.server 8000
+# Open http://localhost:8000/fabric_dashboard.html
+
+# Option 2: Download D3.js locally
+wget https://d3js.org/d3.v7.min.js -O d3.min.js
+# Update HTML to use local D3
+```
+
+---
+
+## Integration Examples
+
+### Integration 1: Daily Cron Job
+
+**Objective**: Run discovery daily, alert on issues
+
+```bash
+#!/bin/bash
+# /etc/cron.daily/fabric-discovery
+
+cd /opt/scaleout-utils
+ansible-playbook -i config/inventory.ini fabric_discovery.yaml > /tmp/fabric.log 2>&1
+
+# Check for critical issues
+CRITICAL=$(jq -r '.summary.critical' artifacts/topology.json)
+
+if [ "$CRITICAL" -gt 0 ]; then
+    # Send alert
+    echo "Fabric has $CRITICAL critical issues!" | \
+        mail -s "Fabric Alert" ops@example.com -A artifacts/fabric_summary.md
+fi
+```
+
+### Integration 2: Grafana Dashboard
+
+**Objective**: Visualize fabric health over time
+
+```bash
+#!/bin/bash
+# Extract metrics and push to Prometheus pushgateway
+
+TIMESTAMP=$(date +%s)
+HEALTH=$(jq -r '.summary.healthy_percentage' artifacts/topology.json)
+ISSUES=$(jq -r '.summary.issues | length' artifacts/topology.json)
+DEVICES=$(jq -r '.devices | length' artifacts/topology.json)
+
+cat <<EOF | curl --data-binary @- http://pushgateway:9091/metrics/job/fabric_discovery
+fabric_health_percentage{cluster="hpc01"} $HEALTH $TIMESTAMP
+fabric_issues_total{cluster="hpc01"} $ISSUES $TIMESTAMP
+fabric_devices_total{cluster="hpc01"} $DEVICES $TIMESTAMP
+EOF
+```
+
+### Integration 3: ServiceNow CMDB Sync
+
+**Objective**: Keep CMDB updated with discovered devices
+
+```python
+#!/usr/bin/env python3
+import csv
+import requests
+
+# Read devices.csv
+with open('artifacts/exports/devices.csv') as f:
+    reader = csv.DictReader(f)
+    devices = list(reader)
+
+# Update ServiceNow CMDB
+for device in devices:
+    payload = {
+        'name': device['Device'],
+        'u_role': device['Role'],
+        'ip_address': device['Management_IP']
+    }
+
+    response = requests.post(
+        'https://instance.service-now.com/api/now/table/cmdb_ci_netgear',
+        auth=('admin', 'password'),
+        json=payload
+    )
+
+    print(f"Updated {device['Device']}: {response.status_code}")
+```
+
+---
+
+## Best Practices
+
+### 1. Run Regularly
+
+**Recommendation**: Daily automated runs
+- Detect issues before they impact workloads
+- Track topology changes
+- Build historical trends
+
+### 2. Archive Results
+
+**Recommendation**: Keep last 30 days of topology.json
+```bash
+# In playbook or cron job
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+cp artifacts/topology.json archives/topology_${TIMESTAMP}.json
+
+# Keep last 30 days
+find archives/ -name "topology_*.json" -mtime +30 -delete
+```
+
+### 3. Validate After Changes
+
+**Recommendation**: Always run after:
+- Firmware upgrades
+- Cable replacements
+- Configuration changes
+- Adding/removing nodes
+
+### 4. Review Warnings Promptly
+
+**Recommendation**: Don't ignore yellow flags
+- Speed mismatches → performance degradation
+- Rail imbalance → reduced fault tolerance
+- Port errors → cable/transceiver issues
+
+### 5. Export for Stakeholders
+
+**Recommendation**: Share appropriate formats
+- Network engineers → `fabric_dashboard.html`
+- Management → `fabric_summary.md`
+- Automation teams → `topology.json`
+- Cable techs → `port_errors.csv`
+
+---
+
+## FAQ
+
+### Q: How long does a discovery run take?
+
+**A**: Typically 2-5 minutes for a 100-device fabric, depending on network latency and switch response times.
+
+### Q: Can I discover non-SONiC switches?
+
+**A**: Partially. The playbook would need modifications to use different CLI commands (e.g., Cisco IOS, Arista EOS). The `sonic_parser.py` script is SONiC-specific.
+
+### Q: What if I have more than 4 rails?
+
+**A**: The analyzer supports unlimited rails. The rail balance table shows Rail 0-3 by default but can be extended by modifying the heatmap generation code.
+
+### Q: Can I customize the HTML dashboard?
+
+**A**: Yes! Edit `scripts/fabric_analyzer.py` in the `generate_enhanced_dashboard()` function. It's standard HTML/CSS/JavaScript.
+
+### Q: How do I add custom health checks?
+
+**A**: Extend the `validate_fabric()` function in `fabric_analyzer.py`. Add your check logic and append issues to `summary['issues']`.
+
+### Q: Does this work with InfiniBand fabrics?
+
+**A**: No, this is designed for Ethernet/SONiC. For InfiniBand, use `ibdiagnet` or similar tools.
+
+### Q: Can I run discovery from a remote location?
+
+**A**: Yes, as long as the Ansible control node can SSH to all targets. Use VPN or jump host if needed.
+
+### Q: What if a switch doesn't support JSON output?
+
+**A**: The `sonic_parser.py` script falls back to text parsing. Most features will still work, though accuracy may vary.
+
+---
+
+## Support & Contributing
+
+### Getting Help
+
+1. **Check logs**: Review Ansible output for errors
+2. **Validate inventory**: Ensure all devices are reachable
+3. **Test manually**: Run discovery commands manually on a few devices
+4. **Review documentation**: Check this file and inline code comments
+
+### Reporting Issues
+
+Include in your report:
+- Ansible version: `ansible --version`
+- Playbook output (sanitize IPs/hostnames if sensitive)
+- Sample of affected device CLI output
+- Expected vs actual behavior
+
+### Enhancement Requests
+
+See `.agent/fabric_discovery_enhancements.md` for planned features and roadmap.
+
+---
+
+**Last Updated**: 2026-01-02
+**Version**: 2.0
+**Maintainer**: HPC Fabric Team

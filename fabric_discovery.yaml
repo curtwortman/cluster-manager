@@ -1,0 +1,173 @@
+---
+# Playbook: NVIDIA-Style Fabric Discovery and Topology Visualization
+#
+# Description:
+#   Collects deep network data from Linux nodes and SONiC switches to generate
+#   a comprehensive physical topology map with health analytics and visualization.
+#
+# Usage:
+#   ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+#
+
+- name: Discovery on Linux Nodes
+  hosts: ubuntu_servers
+  gather_facts: yes
+  tasks:
+    - name: Get IP Address Information (JSON)
+      command: ip -j addr show
+      register: ip_addr_out
+      changed_when: false
+
+    - name: Get LLDP Neighbors (JSON)
+      # Uses lldpcli. Ensure lldpd is installed and running.
+      shell: lldpcli show neighbors -f json || echo "{}"
+      register: lldp_out
+      changed_when: false
+      become: yes
+
+    - name: Parse and Register Node Facts
+      set_fact:
+        ip_info: "{{ ip_addr_out.stdout | from_json }}"
+        lldp_info: "{{ lldp_out.stdout | from_json }}"
+
+- name: Discovery on Switches
+  hosts: switch_servers
+  gather_facts: no
+  vars:
+    remote_results_dir: "/tmp/fabric_discovery_logs"
+    local_results_dir: "./results/fabric_discovery"
+
+  tasks:
+    - name: Create Remote Results Directory
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+
+    - name: Copy Parser Script
+      copy:
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
+        mode: "0755"
+
+    - name: "[Phase 1] Capture Switch Data"
+      shell: |
+        # LLDP Verbose
+        show lldp neighbors --verbose > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null || true
+
+        # Interface Status
+        show interfaces status > {{ remote_results_dir }}/int_status.txt 2>/dev/null || true
+
+        # Interface Counters
+        show interfaces counters > {{ remote_results_dir }}/int_counters.txt 2>/dev/null || true
+
+        # IP Interfaces
+        show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
+      register: capture_out
+      ignore_errors: yes
+
+    - name: "[Phase 2] Parse Switch Data to JSON"
+      shell: |
+        CMD="python3 {{ remote_results_dir }}/sonic_parser.py"
+        Dir="{{ remote_results_dir }}"
+
+        # Parse LLDP
+        $CMD lldp $Dir/lldp_detail.txt $Dir/lldp.json
+
+        # Parse Counters
+        $CMD counters $Dir/int_counters.txt $Dir/counters.json
+
+        # Generate Matrix (Status + IP + Counters)
+        $CMD matrix $Dir/int_status.txt $Dir/ip_interfaces.txt $Dir/int_counters.txt $Dir/port_matrix.json
+      args:
+        executable: /bin/bash
+
+    - name: "[Phase 3] Fetch JSON Artifacts"
+      fetch:
+        src: "{{ remote_results_dir }}/{{ item }}"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
+        flat: yes
+      loop:
+        - lldp.json
+        - port_matrix.json
+        - counters.json
+
+    - name: Register Switch Data
+      # Read the files we just fetched into Ansible facts for the local aggregator to use
+      # (Ideally we'd read locally in the next play, but registering here makes them available in hostvars)
+      slurp:
+        src: "{{ remote_results_dir }}/{{ item }}"
+      register: switch_files
+      loop:
+        - lldp.json
+        - port_matrix.json
+      ignore_errors: yes
+
+    - name: Decode Switch Facts
+      set_fact:
+        switch_lldp_data: "{{ (switch_files.results[0].content | b64decode | from_json) if switch_files.results[0].content is defined else [] }}"
+        switch_port_data: "{{ (switch_files.results[1].content | b64decode | from_json) if switch_files.results[1].content is defined else [] }}"
+
+- name: Aggregate, Analyze and Visualize
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    playname: "fabric_discovery"
+    local_results_dir: "./results/{{ playname }}"
+    artifacts_dir: "./artifacts"
+
+  pre_tasks:
+    - name: Set timestamp
+      set_fact:
+        ansible_date_time: "{{ lookup('pipe', 'date -Iseconds') }}"
+
+  tasks:
+    - name: Ensure Directories Exist
+      file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ local_results_dir }}"
+        - "{{ artifacts_dir }}"
+        - "{{ artifacts_dir }}/visualizations"
+        - "{{ artifacts_dir }}/raw_data"
+
+    - name: Dump All Hostvars to JSON (Raw Data)
+      copy:
+        content: "{{ hostvars | to_nice_json }}"
+        dest: "{{ artifacts_dir }}/raw_data/hostvars_dump.json"
+
+    - name: Execute Advanced Fabric Analytics Engine
+      command: >
+        python3 scripts/fabric_analyzer.py
+        --input {{ artifacts_dir }}/raw_data/hostvars_dump.json
+        --output-dir {{ artifacts_dir }}
+      register: analyzer_out
+
+    - name: Display Analytics Summary
+      debug:
+        msg: "{{ analyzer_out.stdout_lines }}"
+
+    - name: Final Report
+      debug:
+        msg: |
+          ===============================================================
+          NVIDIA-Style Fabric Discovery Complete
+          ===============================================================
+
+          Interactive Dashboard:
+            {{ artifacts_dir }}/visualizations/fabric_dashboard.html
+
+          Executive Summary:
+            {{ artifacts_dir }}/fabric_summary.md
+
+          Topology Graph:
+            {{ artifacts_dir }}/topology_debug.dot (Render with: dot -Tsvg ...)
+
+          ASCII Diagram:
+            {{ artifacts_dir }}/topology_ascii.txt
+
+          Structured Data:
+            {{ artifacts_dir }}/topology.json
+          ===============================================================
