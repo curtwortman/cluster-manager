@@ -182,13 +182,12 @@ ok: [Rail1-S1]
 
 PLAY [Aggregate, Analyze and Visualize] ***************************************
 TASK [Execute Advanced Fabric Analytics Engine] *******************************
-🔍 Loading fabric data...
-🏗️  Analyzing topology...
-✅ Validating fabric health...
-📊 Generating reports...
-✨ Fabric analysis complete!
-
-📈 Statistics:
+Loading fabric data...
+Analyzing topology...
+Validating fabric health...
+Generating reports...
+Fabric analysis complete!
+Statistics:
    • Devices: 13
    • Links: 48
    • Health: 98.5%
@@ -200,20 +199,20 @@ TASK [Execute Advanced Fabric Analytics Engine] *******************************
 
 **Quick Health Check:**
 ```bash
-cat artifacts/fabric_summary.md
+cat results/fabric_discovery/fabric_summary.md
 ```
 
 **Interactive Dashboard:**
 ```bash
 # Open in browser
-xdg-open artifacts/visualizations/fabric_dashboard.html
+xdg-open results/fabric_discovery/fabric_dashboard.html
 # Or on macOS:
-open artifacts/visualizations/fabric_dashboard.html
+open results/fabric_discovery/fabric_dashboard.html
 ```
 
 **Terminal View:**
 ```bash
-cat artifacts/topology_ascii.txt
+cat results/fabric_discovery/topology_ascii.txt
 ```
 
 ---
@@ -229,7 +228,7 @@ cat artifacts/topology_ascii.txt
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Check health score
-grep "Health" artifacts/fabric_summary.md
+grep "Health" results/fabric_discovery/fabric_summary.md
 ```
 
 **Sample Output:**
@@ -249,7 +248,7 @@ grep "Health" artifacts/fabric_summary.md
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Check critical issues
-grep "Critical Issues" artifacts/fabric_summary.md -A 10
+grep "Critical Issues" results/fabric_discovery/fabric_summary.md -A 10
 ```
 
 **Sample Output:**
@@ -274,7 +273,7 @@ grep "Critical Issues" artifacts/fabric_summary.md -A 10
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Sort by total errors
-sort -t',' -k7 -nr artifacts/exports/port_errors.csv | head -10
+sort -t',' -k7 -nr results/fabric_discovery/exports/port_errors.csv | head -10
 ```
 
 **Sample Output:**
@@ -293,7 +292,7 @@ Rail1-L2,Ethernet8,456,123,34,2,615
 
 ```bash
 # Backup current state
-cp artifacts/topology.json artifacts/topology_pre_upgrade.json
+cp results/fabric_discovery/topology.json results/fabric_discovery/topology_pre_upgrade.json
 
 # Perform maintenance (upgrade firmware, etc.)
 # ...
@@ -302,12 +301,12 @@ cp artifacts/topology.json artifacts/topology_pre_upgrade.json
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Compare link counts
-jq '.links | length' artifacts/topology_pre_upgrade.json
-jq '.links | length' artifacts/topology.json
+jq '.links | length' results/fabric_discovery/topology_pre_upgrade.json
+jq '.links | length' results/fabric_discovery/topology.json
 
 # Check for new issues
-diff <(jq -r '.summary.issues[]' artifacts/topology_pre_upgrade.json | sort) \
-     <(jq -r '.summary.issues[]' artifacts/topology.json | sort)
+diff <(jq -r '.summary.issues[]' results/fabric_discovery/topology_pre_upgrade.json | sort) \
+     <(jq -r '.summary.issues[]' results/fabric_discovery/topology.json | sort)
 ```
 
 ### Example 5: Rail Balance Validation
@@ -318,7 +317,7 @@ diff <(jq -r '.summary.issues[]' artifacts/topology_pre_upgrade.json | sort) \
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Check rail balance section
-grep "Rail Balance" artifacts/fabric_summary.md -A 20
+grep "Rail Balance" results/fabric_discovery/fabric_summary.md -A 20
 ```
 
 **Sample Output:**
@@ -342,7 +341,7 @@ grep "Rail Balance" artifacts/fabric_summary.md -A 20
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Use devices.csv for CMDB import
-cat artifacts/exports/devices.csv
+cat results/fabric_discovery/exports/devices.csv
 ```
 
 **Sample CSV:**
@@ -363,10 +362,10 @@ SSP1,superspine,10.2.3.1,superspine
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 
 # Render DOT to SVG
-dot -Tsvg artifacts/topology_debug.dot -o topology.svg
+dot -Tsvg results/fabric_discovery/topology_debug.dot -o topology.svg
 
 # Render DOT to PDF
-dot -Tpdf artifacts/topology_debug.dot -o topology.pdf
+dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 ```
 
 **Result**: `topology.pdf` with color-coded nodes and health-aware link colors
@@ -378,7 +377,7 @@ dot -Tpdf artifacts/topology_debug.dot -o topology.pdf
 ### Directory Structure
 
 ```
-artifacts/
+results/fabric_discovery/
 ├── fabric_dashboard.html              # 🌐 Interactive dashboard
 ├── fabric_summary.md                  # 📄 Executive summary
 ├── topology.json                      # 📊 Complete topology model
@@ -731,7 +730,7 @@ def normalize_speed(speed_str):
 **Fix**:
 ```bash
 # Option 1: Use a local web server
-cd artifacts/visualizations
+cd results/fabric_discovery
 python3 -m http.server 8000
 # Open http://localhost:8000/fabric_dashboard.html
 
@@ -756,12 +755,12 @@ cd /opt/scaleout-utils
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml > /tmp/fabric.log 2>&1
 
 # Check for critical issues
-CRITICAL=$(jq -r '.summary.critical' artifacts/topology.json)
+CRITICAL=$(jq -r '.summary.critical' results/fabric_discovery/topology.json)
 
 if [ "$CRITICAL" -gt 0 ]; then
     # Send alert
     echo "Fabric has $CRITICAL critical issues!" | \
-        mail -s "Fabric Alert" ops@example.com -A artifacts/fabric_summary.md
+        mail -s "Fabric Alert" ops@example.com -A results/fabric_discovery/fabric_summary.md
 fi
 ```
 
@@ -774,9 +773,9 @@ fi
 # Extract metrics and push to Prometheus pushgateway
 
 TIMESTAMP=$(date +%s)
-HEALTH=$(jq -r '.summary.healthy_percentage' artifacts/topology.json)
-ISSUES=$(jq -r '.summary.issues | length' artifacts/topology.json)
-DEVICES=$(jq -r '.devices | length' artifacts/topology.json)
+HEALTH=$(jq -r '.summary.healthy_percentage' results/fabric_discovery/topology.json)
+ISSUES=$(jq -r '.summary.issues | length' results/fabric_discovery/topology.json)
+DEVICES=$(jq -r '.devices | length' results/fabric_discovery/topology.json)
 
 cat <<EOF | curl --data-binary @- http://pushgateway:9091/metrics/job/fabric_discovery
 fabric_health_percentage{cluster="hpc01"} $HEALTH $TIMESTAMP
@@ -795,7 +794,7 @@ import csv
 import requests
 
 # Read devices.csv
-with open('artifacts/exports/devices.csv') as f:
+with open('results/fabric_discovery/exports/devices.csv') as f:
     reader = csv.DictReader(f)
     devices = list(reader)
 

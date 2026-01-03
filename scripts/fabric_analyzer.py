@@ -390,11 +390,17 @@ def validate_fabric(model):
     # Check for duplicate rail landing
     for host, leafs in host_leaf_rails.items():
         for leaf, rails in leafs.items():
-            if len(rails) > 1:
-                issue = f"Host {host}: {len(rails)} rails land on {leaf} (rails: {sorted(rails)})"
-                summary['duplicate_rail_landings'].append(issue)
-                summary['issues'].append(f"⚠️ Duplicate Rail Landing: {issue}")
-                summary['warnings'] += 1
+            count = len(rails)
+            if count > 1:
+                if count == 4:
+                    # Intended Split Rail-Optimized Topology
+                    # Do not flag as warning, maybe log as info if needed, but definitely not a Duplicate Rail Warning
+                    pass
+                else:
+                    issue = f"Host {host}: {count} rails land on {leaf} (rails: {sorted(rails)})"
+                    summary['duplicate_rail_landings'].append(issue)
+                    summary['issues'].append(f"⚠️ Duplicate Rail Landing: {issue}")
+                    summary['warnings'] += 1
 
     # 2. Link Health & Speed Mismatch
     link_speed_map = defaultdict(list)  # link_id -> [speeds reported]
@@ -426,7 +432,58 @@ def validate_fabric(model):
                 summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
                 summary['warnings'] += 1
 
-    # 3. Calculate Scores
+    # 3. RDMA Consistency Check
+    # Map: Interface Name -> set(RDMA Devices)
+    iface_rdma_map = defaultdict(set)
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            # Identify host side
+            host = l['source']
+            if model.devices.get(host, {}).get('role') != 'host':
+                 host = l['target']
+
+            # Extract details
+            details = l.get('details', {}).get('Host Interface', {})
+            iface = details.get('Interface')
+            rdma = details.get('RDMA Dev')
+
+            if iface and rdma and rdma != 'N/A':
+                 iface_rdma_map[iface].add(rdma)
+
+    summary['rdma_mapping'] = {k: list(v) for k, v in iface_rdma_map.items()}
+    for iface, rdmas in iface_rdma_map.items():
+        if len(rdmas) > 1:
+            issue = f"Interface {iface} maps to multiple RDMA devices: {sorted(rdmas)}"
+            summary['issues'].append(f"⚠️ Inconsistent RDMA Mapping: {issue}")
+            summary['warnings'] += 1
+
+    # 4. Detect Topology Type
+    topo_votes = []
+    total_leaves = len([d for d in model.devices.values() if d['role'] == 'leaf'])
+
+    for host, leafs in host_leaf_rails.items():
+        connected_count = len(leafs)
+        # Assuming homogeneous uniform connection, check one sample leaf for rail count
+        max_rails = 0
+        if leafs:
+            max_rails = max([len(r) for r in leafs.values()])
+
+        if total_leaves > 1:
+             if connected_count < total_leaves and max_rails >= 4:
+                 topo_votes.append("Split Rail-Optimized")
+             elif connected_count >= total_leaves:
+                 topo_votes.append("Rail-Optimized")
+             else:
+                 topo_votes.append("Fat-Tree / Other")
+        else:
+             topo_votes.append("Fat-Tree / Single-Leaf")
+
+    if topo_votes:
+        summary['topology_type'] = Counter(topo_votes).most_common(1)[0][0]
+    else:
+        summary['topology_type'] = "Unknown"
+
+    # 4. Calculate Scores
     total = len(model.links)
     summary['healthy_percentage'] = (summary['healthy_links'] / total * 100) if total else 0
     summary['warning_percentage'] = (summary['warnings'] / total * 100) if total else 0
@@ -455,17 +512,15 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
 - ⚠️ **{summary['warnings']}** warnings ({summary['warning_percentage']:.1f}%)
 - ❌ **{summary['critical']}** critical issues ({summary['critical_percentage']:.1f}%)
 - **Topology**: {counts['leaf']} leaf | {counts['spine']} spine | {counts['superspine']} superspine | {counts['host']} hosts
+- **Architecture**: {summary['topology_type']}
 
 ## Critical Issues ({len(summary['issues'])})
 | # | Issue | Severity |
 |---|-------|----------|
 """
-    for i, issue in enumerate(summary['issues'][:20], 1):
+    for i, issue in enumerate(summary['issues'], 1):
         severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
         content += f"| {i} | {issue} | {severity} |\n"
-
-    if len(summary['issues']) > 20:
-        content += f"\n*... and {len(summary['issues']) - 20} more issues*\n"
 
     content += "\n## Rail Balance (Hosts per Leaf per Rail)\n"
     content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
@@ -477,10 +532,29 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
 
         vals = [v for v in [r0, r1, r2, r3] if v > 0]
         status = "✅ Balanced"
+
+        # Check for standard balance (equal distribution)
         if vals and (max(vals) - min(vals) > 1):
-            status = "⚠️ Imbalanced"
+             # Filter out Split Rail case where some rails are 0 and others are 4
+             # e.g. R0=4, R1=4, R2=0, R3=0 -> Imbalance of 4? No, "vals" only includes >0.
+             # So if vals=[4, 4], max-min = 0. Balanced.
+             # If vals=[4, 3], max-min = 1. Balanced.
+             # If vals=[4, 2], max-min = 2. Imbalanced.
+             status = "⚠️ Imbalanced"
 
         content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
+
+    # 5. RDMA Mapping Consistency
+    content += "\n## RDMA Custom Mapping Consistency\n"
+    content += "| Interface | Mapped RDMA Device | Status |\n"
+    content += "|-----------|--------------------|--------|\n"
+
+    rdma_map = summary.get('rdma_mapping', {})
+    for iface in sorted(rdma_map.keys()):
+        rdmas = rdma_map[iface]
+        rdma_str = ", ".join(sorted(rdmas))
+        status = "✅ Consistent" if len(rdmas) == 1 else "⚠️ Inconsistent"
+        content += f"| {iface} | {rdma_str} | {status} |\n"
 
     content += "\n## Top Port Errors\n"
     content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
@@ -1308,7 +1382,6 @@ def main():
 
     print("Generating reports...")
     os.makedirs(args.output_dir, exist_ok=True)
-    os.makedirs(os.path.join(args.output_dir, "visualizations"), exist_ok=True)
     os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
 
     # JSON Model
@@ -1340,16 +1413,16 @@ def main():
              f.write(f'  "{l["source"]}" -> "{l["target"]}" [color={color}];\\n')
         f.write("}\\n")
 
-    print("\\nFabric analysis complete!")
+    print(f"Fabric analysis complete!")
     print(f"Statistics:")
     print(f"   • Devices: {len(model.devices)}")
     print(f"   • Links: {len(model.links)}")
     print(f"   • Health: {summary['healthy_percentage']:.1f}%")
     print(f"   • Issues: {len(summary['issues'])}")
     print(f"   • Port Errors: {len(model.port_errors)}")
-    print(f"\\nOutput files:")
+    print(f"Output files:")
     print(f"   • {args.output_dir}/fabric_summary.md")
-    print(f"   • {args.output_dir}/visualizations/fabric_dashboard.html")
+    print(f"   • {args.output_dir}/fabric_dashboard.html")
     print(f"   • {args.output_dir}/exports/*.csv")
     print(f"   • {args.output_dir}/topology.json")
 
