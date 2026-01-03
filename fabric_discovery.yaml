@@ -1,5 +1,5 @@
 ---
-# Playbook: NVIDIA-Style Fabric Discovery and Topology Visualization
+# Playbook: Fabric Discovery and Topology Visualization
 #
 # Description:
 #   Collects deep network data from Linux nodes and SONiC switches to generate
@@ -34,7 +34,7 @@
   hosts: switch_servers
   gather_facts: no
   vars:
-    remote_results_dir: "/tmp/fabric_discovery_logs"
+    remote_results_dir: "/tmp/fabric_discovery"
     local_results_dir: "./results/fabric_discovery"
 
   tasks:
@@ -115,7 +115,7 @@
   vars:
     playname: "fabric_discovery"
     local_results_dir: "./results/{{ playname }}"
-    artifacts_dir: "./artifacts"
+    artifacts_dir: "./results/{{ playname }}"
 
   pre_tasks:
     - name: Set timestamp
@@ -130,7 +130,6 @@
       loop:
         - "{{ local_results_dir }}"
         - "{{ artifacts_dir }}"
-        - "{{ artifacts_dir }}/visualizations"
         - "{{ artifacts_dir }}/raw_data"
 
     - name: Dump All Hostvars to JSON (Raw Data)
@@ -149,25 +148,25 @@
       debug:
         msg: "{{ analyzer_out.stdout_lines }}"
 
+    - name: Generate Connection Breakdown
+      command: >
+        python3 scripts/connection_breakdown.py
+        --input {{ artifacts_dir }}/topology.json
+      register: conn_breakdown_out
+
+    - name: Display Connection Breakdown
+      debug:
+        msg: "{{ conn_breakdown_out.stdout_lines }}"
+
     - name: Final Report
       debug:
-        msg: |
-          ===============================================================
-          NVIDIA-Style Fabric Discovery Complete
-          ===============================================================
-
-          Interactive Dashboard:
-            {{ artifacts_dir }}/visualizations/fabric_dashboard.html
-
-          Executive Summary:
-            {{ artifacts_dir }}/fabric_summary.md
-
-          Topology Graph:
-            {{ artifacts_dir }}/topology_debug.dot (Render with: dot -Tsvg ...)
-
-          ASCII Diagram:
-            {{ artifacts_dir }}/topology_ascii.txt
-
-          Structured Data:
-            {{ artifacts_dir }}/topology.json
-          ===============================================================
+        msg:
+          - "==============================================================="
+          - "Fabric Discovery Complete"
+          - "==============================================================="
+          - "Interactive Dashboard: {{ artifacts_dir }}/fabric_dashboard.html"
+          - "Executive Summary: {{ artifacts_dir }}/fabric_summary.md"
+          - "Topology Graph: {{ artifacts_dir }}/topology_debug.dot (Render with: dot -Tsvg ...)"
+          - "ASCII Diagram: {{ artifacts_dir }}/topology_ascii.txt"
+          - "Structured Data: {{ artifacts_dir }}/topology.json"
+          - "==============================================================="

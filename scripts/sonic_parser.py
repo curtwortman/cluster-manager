@@ -502,7 +502,7 @@ def parse_text_lldp(lines):
                 data.append(entry)
 
             # Start new entry
-            entry = {}
+            entry = {'details': {}}
             in_chassis = False
             in_port = False
 
@@ -512,6 +512,7 @@ def parse_text_lldp(lines):
                 iface_part = parts[0].split(':')
                 if len(iface_part) > 1:
                     entry['local_if'] = iface_part[1].strip()
+                    entry['details']['Interface Line'] = line.strip()
 
         # Check for section markers
         elif line.strip() == "Chassis:":
@@ -525,40 +526,36 @@ def parse_text_lldp(lines):
         # Parse Chassis section attributes
         elif in_chassis and ':' in line:
             stripped = line.strip()
-            if stripped.startswith("SysName:"):
-                parts = stripped.split(':', 1)
-                if len(parts) > 1:
-                    entry['remote_device'] = parts[1].strip()
-            elif stripped.startswith("SysDescr:"):
-                parts = stripped.split(':', 1)
-                if len(parts) > 1:
-                    entry['remote_desc'] = parts[1].strip()
-            elif stripped.startswith("MgmtIP:") and 'mgmt_ip' not in entry:
-                # Take first MgmtIP
-                parts = stripped.split(':', 1)
-                if len(parts) > 1:
-                    entry['mgmt_ip'] = parts[1].strip()
+            parts = stripped.split(':', 1)
+            if len(parts) > 1:
+                key = parts[0].strip()
+                val = parts[1].strip()
+                entry['details'][f"Chassis {key}"] = val
+
+                if key == "SysName":
+                    entry['remote_device'] = val
+                elif key == "SysDescr":
+                    entry['remote_desc'] = val
+                elif key == "MgmtIP" and 'mgmt_ip' not in entry:
+                    entry['mgmt_ip'] = val
 
         # Parse Port section attributes
         elif in_port and ':' in line:
             stripped = line.strip()
-            if stripped.startswith("PortDescr:"):
-                parts = stripped.split(':', 1)
-                if len(parts) > 1:
-                    entry['remote_port'] = parts[1].strip()
-            elif stripped.startswith("PortID:") and 'remote_port' not in entry:
-                # Use PortID as fallback if no PortDescr
-                parts = stripped.split(':', 1)
-                if len(parts) > 1:
-                    val = parts[1].strip()
-                    # Extract actual port from "mac <mac>" or "ifname <name>"
-                    if val.startswith("mac "):
-                        # Keep MAC as-is if no better option
-                        pass
-                    elif val.startswith("ifname "):
+            parts = stripped.split(':', 1)
+            if len(parts) > 1:
+                key = parts[0].strip()
+                val = parts[1].strip()
+                entry['details'][f"Port {key}"] = val
+
+                if key == "PortDescr":
+                    entry['remote_port'] = val
+                elif key == "PortID" and 'remote_port' not in entry:
+                    # Fallback logic for PortID
+                    if val.startswith("ifname "):
                         entry['remote_port'] = val.replace("ifname ", "").strip()
-                    else:
-                        entry['remote_port'] = val
+                    elif not val.startswith("mac "):
+                         entry['remote_port'] = val
 
     # Save last entry
     if entry.get('local_if'):

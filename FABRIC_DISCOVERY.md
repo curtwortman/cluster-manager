@@ -42,11 +42,12 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 
 | Feature | Description | Data Source |
 |---------|-------------|-------------|
-| **Host Discovery** | IP addresses, interfaces, LLDP neighbors | `ip -j addr`, `lldpcli` |
+| **Host Discovery** | IPs, interfaces, LLDP neighbors (with full chassis/port details) | `ip -j addr`, `lldpcli` |
 | **Switch Discovery** | Interface status, counters, LLDP neighbors, IP config | SONiC CLI commands |
 | **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + hostname patterns |
 | **Rail Mapping** | Assigns rail IDs to host NICs | Interface enumeration |
-| **Bidirectional Link Dedup** | Removes duplicate A↔B and B↔A entries | Link normalization |
+| **Link Deduplication** | Consolidates bidirectional links and merges LLDP details | fabric_analyzer.py |
+| **Name Normalization** | Standardizes host/switch names (removes FQDN) | fabric_analyzer.py |
 
 ### Health & Validation
 
@@ -62,7 +63,7 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 
 | Format | File | Description | Primary Use Case |
 |--------|------|-------------|------------------|
-| **HTML Dashboard** | `visualizations/fabric_dashboard.html` | Interactive graph, KPIs, rail heatmap | Daily health monitoring |
+| **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, KPIs, rail heatmap, nested breakdown | Daily health monitoring |
 | **Markdown Summary** | `fabric_summary.md` | Executive report with tables | Team sharing, reports |
 | **JSON Topology** | `topology.json` | Complete structured model | API integration, automation |
 | **CSV Suite** | `exports/*.csv` | 4 files: devices, links, issues, port_errors | Excel analysis, CMDB import |
@@ -377,19 +378,18 @@ dot -Tpdf artifacts/topology_debug.dot -o topology.pdf
 
 ```
 artifacts/
-├── fabric_summary.md                      # 📄 Executive summary
-├── topology.json                          # 📊 Complete topology model
-├── topology_debug.dot                     # 🖼️  Graphviz source
-├── topology_ascii.txt                     # 📟 Terminal diagram
-├── visualizations/
-│   └── fabric_dashboard.html              # 🌐 Interactive dashboard
+├── fabric_dashboard.html              # 🌐 Interactive dashboard
+├── fabric_summary.md                  # 📄 Executive summary
+├── topology.json                      # 📊 Complete topology model
+├── topology_debug.dot                 # 🖼️  Graphviz source
+├── topology_ascii.txt                 # 📟 Terminal diagram
 ├── exports/
-│   ├── devices.csv                        # Device inventory
-│   ├── links.csv                          # Link details
-│   ├── issues.csv                         # Detected issues
-│   └── port_errors.csv                    # Port error statistics
+│   ├── devices.csv                    # Device inventory
+│   ├── links.csv                      # Link details
+│   ├── issues.csv                     # Detected issues
+│   └── port_errors.csv                # Port error statistics
 └── raw_data/
-    └── hostvars_dump.json                 # Raw Ansible data
+    └── hostvars_dump.json             # Raw Ansible data
 ```
 
 ### File Details
@@ -417,13 +417,14 @@ artifacts/
 - 🏗️ **Topology**: 4 leaf | 4 spine | 2 superspine | 9 hosts
 ```
 
-#### 2. `visualizations/fabric_dashboard.html`
+#### 2. `fabric_dashboard.html`
 
 **Purpose**: Interactive web-based dashboard
 **Features**:
 - D3.js force-directed topology graph
 - 6 KPI metric cards
 - Rail balance heatmap table
+- **Nested Connection Breakdown**: Collapsible device/neighbor/port views with full LLDP details
 - Drag-and-drop node positioning
 - Color-coded nodes and links by role/health
 
