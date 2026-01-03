@@ -42,7 +42,7 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 
 | Feature | Description | Data Source |
 |---------|-------------|-------------|
-| **Host Discovery** | IPs, interfaces, LLDP neighbors (with full chassis/port details) | `ip -j addr`, `lldpcli` |
+| **Host Discovery** | IPs, interfaces, LLDP neighbors (with full chassis/port details), Deep NIC Stats | `ip -j addr`, `lldpcli`, `nicctl` (custom fact) |
 | **Switch Discovery** | Interface status, counters, LLDP neighbors, IP config | SONiC CLI commands |
 | **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + hostname patterns |
 | **Rail Mapping** | Assigns rail IDs to host NICs | Interface enumeration |
@@ -75,44 +75,45 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                  fabric_discovery.yaml                      │
-│                    (Ansible Playbook)                       │
-└────────────────────┬────────────────────────────────────────┘
+┌─────────────────────────────────────────┐
+│          fabric_discovery.yaml          │
+│            (Ansible Playbook)           │
+└────────────────────┬────────────────────┘
                      │
         ┌────────────┴────────────┐
         │                         │
         ▼                         ▼
-┌───────────────┐         ┌──────────────┐
-│  Ubuntu       │         │   SONiC      │
-│  Servers      │         │   Switches   │
-│               │         │              │
-│ • ip -j addr  │         │ • show lldp  │
-│ • lldpcli     │         │ • show int   │
-└───────┬───────┘         └──────┬───────┘
-        │                        │
-        │    sonic_parser.py     │
-        │         ▼              │
-        └────────┬───────────────┘
-                 │
-                 ▼
-        ┌────────────────┐
-        │   hostvars     │
-        │   dump.json    │
-        └────────┬───────┘
-                 │
-                 ▼
-        ┌─────────────────┐
-        │ fabric_analyzer │
-        │      .py        │
-        └────────┬────────┘
-                 │
-     ┌───────────┼───────────┐
-     ▼           ▼           ▼
-┌─────────┐ ┌────────┐ ┌──────────┐
-│ HTML    │ │ CSV    │ │ Markdown │
-│ JSON    │ │ DOT    │ │ ASCII    │
-└─────────┘ └────────┘ └──────────┘
+┌───────────────┐          ┌──────────────┐
+│   Ubuntu      │          │   SONiC      │
+│   Servers     │          │   Switches   │
+│               │          │              │
+│ • lldpcli     │          │ • show lldp  │
+│ • nicctl      │          │ • show int   │
+│ • ip -j addr  │          │              │
+└───────┬───────┘          └──────┬───────┘
+        │                         │
+        │     sonic_parser.py     │
+        │            ▼            │
+        └────────────┬────────────┘
+                     │
+                     ▼
+            ┌────────────────┐
+            │   hostvars     │
+            │   dump.json    │
+            └────────┬───────┘
+                     │
+                     ▼
+            ┌─────────────────┐
+            │ fabric_analyzer │
+            │       .py       │
+            └────────┬────────┘
+                     │
+         ┌───────────┼───────────┐
+         ▼           ▼           ▼
+    ┌─────────┐ ┌─────────┐ ┌──────────┐
+    │   HTML  │ │   CSV   │ │ Markdown │
+    │   JSON  │ │   DOT   │ │  ASCII   │
+    └─────────┘ └─────────┘ └──────────┘
 ```
 
 ---
@@ -424,7 +425,10 @@ artifacts/
 - D3.js force-directed topology graph
 - 6 KPI metric cards
 - Rail balance heatmap table
-- **Nested Connection Breakdown**: Collapsible device/neighbor/port views with full LLDP details
+- **Nested Connection Details**: Collapsible device/neighbor/port views with full LLDP details
+- **Expanded Port Statistics**: Includes RX/TX OK, Bandwidth (BPS), and Utilization metrics along with error counters
+- **Detailed Host Interface Metrics**: Grid layout displaying Interface, RDMA Device, and IP Address for every host connection
+- **Interactive UX**: Custom expand/collapse markers and global control buttons
 - Drag-and-drop node positioning
 - Color-coded nodes and links by role/health
 

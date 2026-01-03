@@ -57,8 +57,8 @@ def main():
     for key in ordered_keys:
         print(f"{key.capitalize()}: {counts[key]}")
 
-    # 2. Connection Breakdown (Device Pairs)
-    print("\nConnection Breakdown (Device <--> Device):")
+    # 2. Connection Details (Device Pairs)
+    print("\nConnection Details (Device <--> Device):")
     pair_counts = {}
 
     for row in rows:

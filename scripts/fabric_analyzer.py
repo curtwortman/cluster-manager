@@ -101,6 +101,81 @@ def analyze_fabric(hostvars):
             interfaces = lldp.get('lldp', {}).get('interface', [])
             if isinstance(interfaces, dict): interfaces = [interfaces]
 
+            # Extract custom network facts if available
+            scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
+            net_interfaces = scaleout_net.get('interfaces', [])
+
+            # Helper to find metrics for an interface
+            def get_iface_metrics(if_name):
+                # Basic info from sysfs scan
+                net_info = next((i for i in net_interfaces if i.get('iface') == if_name), None)
+                identity = {}
+                stats = {}
+
+                if net_info:
+                    bdf = net_info.get('pci', '').lower() # e.g. 0000:41:00.0
+
+                    # 1. basic Identity
+                    identity.update({
+                        'Hostname': hostname,
+                        'Interface': if_name,
+                        'BDF': bdf,
+                        'MAC Address': net_info.get('mac', 'N/A'),
+                        'RDMA Dev': net_info.get('rdma_dev', 'N/A'),
+                        'IP Address': net_info.get('ip', 'N/A'),
+                        'Status': 'Active'
+                    })
+
+                    # 2. Find Port UUID via properties matching (mirrors net_summary.py)
+                    # nicctl output structure: {'nic': [{'id': 'uuid', 'port': [{'status': {'mac_address': '...', ...}}]}]}
+                    port_data = scaleout_net.get('port', {})
+                    matched_uuid = None
+                    matched_status = {}
+
+                    target_mac = net_info.get('mac', '').strip().lower()
+
+                    for nic in port_data.get('nic', []):
+                        pid = nic.get('id')
+                        # Check ports inside this nic
+                        for p in nic.get('port', []):
+                            status = p.get('status', {})
+                            pmac = status.get('mac_address', '').strip().lower()
+
+                            if pmac and pmac == target_mac:
+                                matched_uuid = pid
+                                matched_status = status
+                                break
+                        if matched_uuid:
+                            break
+
+                    if matched_uuid:
+                        identity['Port UUID'] = matched_uuid
+                        identity['Link'] = matched_status.get('operational_status', 'Unknown')
+                        identity['Speed'] = matched_status.get('port_speed', 'N/A')
+
+                        # 3. Stats - Structure: {'nic': [{'id': 'uuid', 'port': [{'statistics': {...}}]}]}
+                        stats_data = scaleout_net.get('port_stats', {})
+                        matched_stats = {}
+
+                        for nic in stats_data.get('nic', []):
+                            if nic.get('id') == matched_uuid:
+                                if nic.get('port'):
+                                    matched_stats = nic['port'][0].get('statistics', {})
+                                break
+
+                        if matched_stats:
+                             stats['FEC Uncorr'] = matched_stats.get('rsfec_uncorrectable_word', '0')
+                             stats['TxBad'] = matched_stats.get('frames_tx_bad', '0')
+                             stats['RxBad'] = matched_stats.get('frames_rx_bad_all', '0')
+                             stats['TxPause'] = matched_stats.get('frames_tx_pause', '0')
+                             stats['RxPause'] = matched_stats.get('frames_rx_pause', '0')
+                        else:
+                             stats['Note'] = "Stats not found for UUID"
+                    else:
+                        identity['Port UUID'] = 'Not Found (Non-Pollara?)'
+
+                return identity, stats
+
             host_ifaces = []
 
             for item in interfaces:
@@ -111,13 +186,24 @@ def analyze_fabric(hostvars):
 
                     # Extract details
                     details = {}
+                    chassis_details = {}
                     if isinstance(chassis, dict):
                         for k, v in chassis.items():
                             if isinstance(v, (str, int, float)):
-                                details[f"Chassis {k}"] = v
+                                chassis_details[k] = v
                             elif isinstance(v, dict):
                                 for vk, vv in v.items():
-                                    details[f"Chassis {k} {vk}"] = str(vv)
+                                    chassis_details[f"{k} {vk}"] = str(vv)
+
+                    if chassis_details:
+                        details['Chassis Details'] = chassis_details
+
+                    # Inject Host Network Metrics
+                    host_identity, host_stats = get_iface_metrics(ifname)
+                    if host_identity:
+                        details['Host Interface'] = host_identity
+                    if host_stats:
+                        details['Port Statistics'] = host_stats
 
                     port_data = data.get('port', {})
                     if isinstance(port_data, list): port_data = port_data[0]
@@ -140,8 +226,9 @@ def analyze_fabric(hostvars):
                                   remote_sys = chassis['name']['value'] if isinstance(chassis['name'], dict) else chassis['name']
 
                     # Fallback for remote_sys
-                    if not remote_sys:
-                        remote_sys = details.get('Chassis name', details.get('Chassis id'))
+                    if not remote_sys and 'Chassis Details' in details:
+                        cd = details['Chassis Details']
+                        remote_sys = cd.get('name', cd.get('id', cd.get('Chassis name', cd.get('Chassis id'))))
 
                     remote_port_id = get_safe_value(port_data, 'id')
                     remote_port_desc = get_safe_value(port_data, 'descr')
@@ -208,15 +295,55 @@ def analyze_fabric(hostvars):
                 if local_if and remote and remote_port:
                     speed = "Unknown"
                     status = "Unknown"
+                    port_stats = {}
+
                     for p in port_matrix:
                         if p['interface'] == local_if:
                             speed = p.get('speed', 'Unknown')
                             status = p.get('link_status', 'Unknown')
+
+                            # Extract Stats
+                            port_stats['RX Error'] = p.get('RX_ERR', '0')
+                            port_stats['TX Error'] = p.get('TX_ERR', '0')
+                            port_stats['RX Drop'] = p.get('RX_DRP', '0')
+                            port_stats['TX Drop'] = p.get('TX_DRP', '0')
+                            port_stats['RX Overrun'] = p.get('RX_OVR', '0')
+                            port_stats['TX Overrun'] = p.get('TX_OVR', '0')
+                            port_stats['RX OK'] = p.get('RX_OK', '0')
+                            port_stats['TX OK'] = p.get('TX_OK', '0')
+                            port_stats['RX BPS'] = p.get('RX_BPS', '0')
+                            port_stats['TX BPS'] = p.get('TX_BPS', '0')
+                            port_stats['RX Util'] = p.get('RX_UTIL', '0')
+                            port_stats['TX Util'] = p.get('TX_UTIL', '0')
                             break
+
+                    details = {}
+
+                    # Group LLDP info into Chassis Details
+                    chassis_details = {}
+                    for k, v in neighbor.items():
+                        if k not in ['local_if', 'remote_device', 'remote_port', 'remote_desc']:
+                            chassis_details[k] = v
+
+                    if chassis_details:
+                         details['Chassis Details'] = chassis_details
+
+                    # Port Details
+                    port_details = {
+                        'Interface': local_if,
+                        'Remote Port': remote_port,
+                        'Remote Description': neighbor.get('remote_desc', 'N/A'),
+                        'Speed': speed,
+                        'Status': status
+                    }
+                    details['Switch Port'] = port_details
+
+                    if port_stats:
+                        details['Port Statistics'] = port_stats
 
                     model.add_link(hostname, local_if, remote, remote_port,
                                    speed=speed, status=status, type='switch-link',
-                                   details=neighbor.get('details', {}))
+                                   details=details)
 
     return model
 
@@ -370,8 +497,8 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
     content += f"- **Duplicate Rail Landings**: {len(summary['duplicate_rail_landings'])}\n"
     content += f"- **Speed Mismatches**: {len(summary['speed_mismatches'])}\n"
 
-    # Connection Breakdown
-    content += "\n## Connection Breakdown\n"
+    # Connection Details
+    content += "\n## Connection Details\n"
     content += "```text\n"
 
     # Calculate adjacency (logic from connection_breakdown.py)
@@ -511,8 +638,8 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
         })
     rail_json = json.dumps(rail_data)
 
-    # Prepare Connection Breakdown Data
-    # Prepare Connection Breakdown Data
+    # Prepare Connection Details Data
+    # Prepare Connection Details Data
     adj_details = defaultdict(lambda: defaultdict(list))
     total_conns = defaultdict(int)
 
@@ -575,8 +702,20 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
              # formatting port pairs with details
              port_pairs = []
              for c in connections:
-                 label = f"{c['local']} -> {c['remote']}"
-                 port_pairs.append({'label': label, 'details': c['details']})
+                 port_item = {'details': c['details']}
+                 if role == 'host':
+                     h_details = c['details'].get('Host Interface', {})
+                     port_item['type'] = 'host'
+                     port_item['local'] = c['local']
+                     port_item['remote'] = c['remote']
+                     port_item['rdma'] = h_details.get('RDMA Dev', 'N/A')
+                     port_item['ip'] = h_details.get('IP Address', 'N/A')
+                     port_item['label'] = f"{c['local']}"
+                 else:
+                     port_item['type'] = 'switch'
+                     port_item['label'] = f"{c['local']} <-> {c['remote']}"
+
+                 port_pairs.append(port_item)
 
              # Sort by label
              port_pairs.sort(key=lambda x: x['label'])
@@ -616,6 +755,20 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
             --tr-hover: #334155;
             --link-color: #64748b;
             --rail-text-color: #ffffff;
+        }}
+
+        summary::-webkit-details-marker {{
+            display: none;
+        }}
+        .custom-marker {{
+            display: inline-block;
+            margin-right: 8px;
+            color: var(--text-muted);
+            font-size: 0.8em;
+            transition: transform 0.2s;
+        }}
+        details[open] > summary > .custom-marker {{
+            transform: rotate(90deg);
         }}
 
         body.light-mode {{
@@ -868,11 +1021,14 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
         </div>
 
         <div class="graph-container">
-            <h3>Connection Breakdown</h3>
-            <button type="button" class="collapsible">View Detailed Connection Breakdown</button>
-            <div class="content">
-                <div id="breakdown-list" style="margin-top: 15px;"></div>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                <h3>Connection Details</h3>
+                <div>
+                     <button onclick="expandAll()" style="padding: 5px 12px; cursor: pointer; border: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-color); border-radius: 4px; font-weight: bold; font-size: 1.2em;" title="Expand All">+</button>
+                     <button onclick="collapseAll()" style="padding: 5px 12px; cursor: pointer; border: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-color); border-radius: 4px; font-weight: bold; font-size: 1.2em;" title="Collapse All">-</button>
+                </div>
             </div>
+            <div id="breakdown-list"></div>
         </div>
     </div>
 
@@ -932,15 +1088,41 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
 
                 // Port mapping pairs
                 nContent.innerHTML = n.ports.map(p => {{
+                    let displayHtml = p.label;
+                    if (p.type === 'host') {{
+                         displayHtml = `<div style="display: grid; grid-template-columns: 80px 80px 120px 20px 1fr; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                            <span style="font-weight:600; color: #a5b4fc;">${{p.local}}</span>
+                                            <span style="color: #60a5fa;">${{p.rdma}}</span>
+                                            <span style="color: #c084fc;">${{p.ip}}</span>
+                                            <span style="color: #94a3b8;">&harr;</span>
+                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                        </div>`;
+                    }}
+
                     if (p.details && Object.keys(p.details).length > 0) {{
-                         const rows = Object.entries(p.details).map(([k, v]) => `<div style="margin-bottom: 2px;"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`).join('');
-                         const detailBlock = `<div style="padding: 8px 12px; background: rgba(0,0,0,0.2); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em;">${{rows}}</div>`;
+                         const rows = Object.entries(p.details).map(([k, v]) => {{
+                             if (typeof v === 'object' && v !== null) {{
+                                  // Nested object (e.g. Port Statistics)
+                                  const subRows = Object.entries(v).map(([sk, sv]) => `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.05); padding: 2px 0;"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`).join('');
+                                  return `<div style="margin-top: 8px; margin-bottom: 8px;">
+                                            <details open>
+                                                <summary style="opacity: 0.9; color: var(--accent-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
+                                                <div style="background: rgba(0,0,0,0.2); border-radius: 4px; padding: 8px; margin-top: 4px;">${{subRows}}</div>
+                                            </details>
+                                          </div>`;
+                             }}
+                             return `<div style="margin-bottom: 2px;"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
+                         }}).join('');
+                         const detailBlock = `<div style="padding: 8px 12px; background: rgba(0,0,0,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em;">${{rows}}</div>`;
                          return `<details style="margin-bottom: 4px;">
-                                     <summary style="cursor: pointer; outline: none; padding: 2px 0;">${{p.label}}</summary>
+                                     <summary style="display: flex; align-items: center; cursor: pointer; outline: none; padding: 2px 0; width: 100%; list-style: none;">
+                                         <span class="custom-marker">▶</span>
+                                         ${{displayHtml}}
+                                     </summary>
                                      ${{detailBlock}}
                                  </details>`;
                     }} else {{
-                         return `<div style="padding: 2px 0;">${{p.label}}</div>`;
+                         return `<div style="padding: 2px 0; width: 100%;">${{displayHtml}}</div>`;
                     }}
                 }}).join('');
 
@@ -954,18 +1136,15 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
             bdList.appendChild(details);
         }});
 
-        // Collapsible
-        const coll = document.getElementsByClassName("collapsible");
-        for (let i = 0; i < coll.length; i++) {{
-          coll[i].addEventListener("click", function() {{
-            this.classList.toggle("active");
-            const content = this.nextElementSibling;
-            if (content.style.display === "block") {{
-              content.style.display = "none";
-            }} else {{
-              content.style.display = "block";
-            }}
-          }});
+        // Global Expand/Collapse Functions
+        function expandAll() {{
+            const allDetails = document.querySelectorAll('details');
+            allDetails.forEach(el => el.open = true);
+        }}
+
+        function collapseAll() {{
+            const allDetails = document.querySelectorAll('details');
+            allDetails.forEach(el => el.open = false);
         }}
 
         // Render Rail Heatmap

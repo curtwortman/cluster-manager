@@ -378,7 +378,13 @@ def parse_counters_for_matrix(file_path):
                 'RX_DRP': str(extract_counter_value(data, 'RX_DRP', 'rx_drp')),
                 'TX_DRP': str(extract_counter_value(data, 'TX_DRP', 'tx_drp')),
                 'RX_OVR': str(extract_counter_value(data, 'RX_OVR', 'rx_ovr')),
-                'TX_OVR': str(extract_counter_value(data, 'TX_OVR', 'tx_ovr'))
+                'TX_OVR': str(extract_counter_value(data, 'TX_OVR', 'tx_ovr')),
+                'RX_OK': str(extract_counter_value(data, 'RX_OK', 'rx_ok')),
+                'TX_OK': str(extract_counter_value(data, 'TX_OK', 'tx_ok')),
+                'RX_BPS': str(extract_counter_value(data, 'RX_BPS', 'rx_bps')),
+                'TX_BPS': str(extract_counter_value(data, 'TX_BPS', 'tx_bps')),
+                'RX_UTIL': str(extract_counter_value(data, 'RX_UTIL', 'rx_util')),
+                'TX_UTIL': str(extract_counter_value(data, 'TX_UTIL', 'tx_util'))
             }
         return counters_data
 
@@ -396,7 +402,8 @@ def parse_counters_for_matrix(file_path):
     header_map = {}
     for idx, h in enumerate(headers):
         key = normalize_counter_key(h)
-        if key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR']:
+        # Map all relevant keys
+        if key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR', 'RX_OK', 'TX_OK', 'RX_BPS', 'TX_BPS', 'RX_UTIL', 'TX_UTIL']:
             header_map[key] = idx
 
     for line in lines[header_idx+2:]:
@@ -438,7 +445,13 @@ def parse_matrix(status_file, ip_file, counters_file, output_file):
             "RX_DRP": counters.get(iface, {}).get("RX_DRP", "0"),
             "TX_DRP": counters.get(iface, {}).get("TX_DRP", "0"),
             "RX_OVR": counters.get(iface, {}).get("RX_OVR", "0"),
-            "TX_OVR": counters.get(iface, {}).get("TX_OVR", "0")
+            "TX_OVR": counters.get(iface, {}).get("TX_OVR", "0"),
+            "RX_OK": counters.get(iface, {}).get("RX_OK", "0"),
+            "TX_OK": counters.get(iface, {}).get("TX_OK", "0"),
+            "RX_BPS": counters.get(iface, {}).get("RX_BPS", "0"),
+            "TX_BPS": counters.get(iface, {}).get("TX_BPS", "0"),
+            "RX_UTIL": counters.get(iface, {}).get("RX_UTIL", "0"),
+            "TX_UTIL": counters.get(iface, {}).get("TX_UTIL", "0")
         }
 
         if row['link_status'].lower() == 'down':

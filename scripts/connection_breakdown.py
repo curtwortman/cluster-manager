@@ -6,7 +6,7 @@ import os
 from collections import defaultdict
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate Connection Breakdown from Topology")
+    parser = argparse.ArgumentParser(description="Generate Connection Details from Topology")
     parser.add_argument("--input", required=True, help="Input topology.json file")
     args = parser.parse_args()
 
@@ -47,7 +47,7 @@ def main():
             total_conns[dst] += 1
 
     print("===============================================================")
-    print("FABRIC CONNECTION BREAKDOWN")
+    print("FABRIC Connection Details")
     print("===============================================================")
 
     # Sort devices by role if possible, else alphabetical
