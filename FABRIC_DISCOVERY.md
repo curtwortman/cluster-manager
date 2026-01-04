@@ -32,7 +32,7 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 - **Rail-Aware Analytics**: Tracks multi-rail connections and validates balance
 - **Health Validation**: Detects link failures, speed mismatches, duplicate rail landings, port errors
 - **Rich Visualizations**: Interactive HTML dashboards with status indicators, connection matrices, and heatmaps
-- **Multi-Format Export**: JSON, CSV (4 files), Markdown, HTML, DOT, ASCII
+- **Multi-Format Export**: JSON, CSV (5 files), Markdown, HTML, DOT, ASCII
 
 ---
 
@@ -53,21 +53,25 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 | Check | Description | Severity |
 |-------|-------------|----------|
 | **Link Status** | Detects down/failed links (Red/Green indicators) | 🔴 Critical |
-| **Speed Mismatch** | Finds asymmetric speed reporting | 🟡 Warning |
-| **Duplicate Rail Landing** | Detects multiple rails from same host on same leaf | 🟡 Warning |
-| **Port Error Aggregation** | Tracks Switch (Drops/Errors) and Host (FEC/Bad Packets) errors | 🟡/🔴 Info |
-| **Rail Balance** | Validates even distribution of host connections | 🟡 Warning |
+| **Deep NIC Health** | Monitors FEC Uncorrectable, Rx/Tx Bad packets on Hosts | 🔴 Critical |
+| **Switch Errors** | Aggregates RX/TX errors and drops from Switch counters | 🔴 Critical |
+| **Speed Mismatch** | Finds asymmetric speed reporting across link endpoints | 🟡 Warning |
+| **Duplicate Rail Landing** | Detects multiple rails from same host on same leaf (detects Split Rail) | 🟡 Warning |
+| **Rail Balance** | Validates even distribution of host connections; Summary count in dashboard | 🟡 Warning |
+| **RDMA Consistency** | Ensures interfaces map to correct RDMA devices across hosts | 🟡 Warning |
 
 ### Visualization & Export
 
 | Format | File | Description | Primary Use Case |
 |--------|------|-------------|------------------|
-| **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, status dots, rail heatmap, nested breakdown | Daily health monitoring |
+| **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, connection matrices, rail heatmap with info summary | Daily health monitoring |
 | **Markdown Summary** | `fabric_summary.md` | Executive report with matrices and detailed audits | Team sharing, reports |
-| **JSON Topology** | `topology.json` | Complete structured model | API integration |
-| **CSV Suite** | `exports/*.csv` | 4 files: devices, links, issues, port_errors | Excel analysis |
+| **Fabric Details** | `fabric_details.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
+| **Validation Report**| `fabric_validation.md`| Logic-driven deep dive analysis from Intelligence Engine | Advanced troubleshooting |
+| **JSON Topology** | `topology.json` | Complete structured model (Source of Truth) | API integration |
+| **CSV Suite** | `exports/*.csv` | 5 files: devices, links, issues, port_errors, connections_p2p | Excel/CMDB analysis |
 | **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
-| **ASCII Diagram** | `topology_ascii.txt` | Terminal-friendly tree | Remote SSH sessions |
+
 
 ---
 
@@ -98,41 +102,38 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
                      ▼
             ┌────────────────┐
             │   hostvars     │
-            │   dump.json    │
-            └────────┬───────┘
-                     │
-                     ▼
-            ┌─────────────────┐
-            │ fabric_analyzer │
-            │       .py       │
-            └────────┬────────┘
-                     │
-         ┌───────────┼───────────┐
-         ▼           ▼           ▼
-    ┌─────────┐ ┌─────────┐ ┌──────────┐
-    │   HTML  │ │   CSV   │ │ Markdown │
-    │   JSON  │ │   DOT   │ │  ASCII   │
-    └─────────┘ └─────────┘ └──────────┘
+            │    (JSON)      │
+            └───────┬────────┘
+                    │
+                    ▼
+          scripts/fabric_discovery.py ◄─── (Main Aggregator & Reporter)
+                    │
+        ┌───────────┴────────────────────────────┐
+        │                                        │
+        ▼                                        ▼
+  topology.json                          Reports & Dashboard
+(Source of Truth)                 (Summary, Details, HTML, CSVs)
+        │
+        ▼
+  scripts/fabric_analyzer.py ◄────────── (Intelligence Engine)
+        │
+        ▼
+  fabric_validation.md
+(Deep Dive Intelligence)
 ```
 
 ---
 
 ## Requirements
 
-### Software Dependencies
-
-**Control Node** (where Ansible runs):
-- Python 3.6+
+### Control Node
+- Python 3.8+
 - Ansible 2.9+
-- Standard library only (no pip packages required)
+- Python packages: `pandas`, `tabulate`, `networkx` (optional for advanced graph ops)
 
-**Target Hosts** (Ubuntu servers):
-- `lldpd` package installed (`sudo apt install lldpd`)
-- `lldpd` service running (`sudo systemctl start lldpd`)
-
-**Target Switches** (SONiC):
-- SONiC OS with CLI access
-- SSH enabled with key-based auth
+### Managed Nodes
+- **Servers**: Ubuntu 20.04/22.04 LTS, `lldpd` service, `nicctl` (proprietary tool, optional)
+- **Switches**: SONiC OS, `lldp` enabled
 
 ### Inventory Setup
 
@@ -211,10 +212,7 @@ xdg-open results/fabric_discovery/fabric_dashboard.html
 open results/fabric_discovery/fabric_dashboard.html
 ```
 
-**Terminal View:**
-```bash
-cat results/fabric_discovery/topology_ascii.txt
-```
+
 
 ---
 
@@ -402,7 +400,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 ### Key Statistics
 - **Total Devices**: 19
 - **Total Links**: 242
-- **Ports with Errors**: 68
+- **Port Errors**: 68
 
 ## Critical Issues (0)
 | # | Issue | Severity |
@@ -433,23 +431,47 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 | node01 | eth0 | 100 | 0 | 0 | **100** |
 ```
 
-#### 2. `fabric_dashboard.html`
+#### 2. `fabric_details.md`
 
-**Purpose**: Interactive web-based dashboard
+**Purpose**: Granular per-device topology breakdown and wiring patterns.
+**Format**: Markdown with detailed tables.
+**Sections**:
+1. **Devices and Roles**: Comprehensive inventory by tier.
+2. **Leaf–Spine Links**: Per-rail summaries with exact port ranges and wiring patterns.
+3. **Spine–SuperSpine Links**: Detailed uplink mappings including SSP port allocation.
+4. **Leaf–Host Links**: Per-leaf connectivity coverage.
+5. **Per-Host Patterns**: Logical view of how each host is cabled across rails (e.g., nodeX → Rail1-L1 & Rail2-L1).
+
+#### 3. `fabric_validation.md`
+
+**Purpose**: High-fidelity automated validation using the Fabric Intelligence Engine.
+**Format**: Markdown with actionable insights.
+**Key Features**:
+- **Impact Assessment**: Analyzes how failures affect fabric redundancy and bandwidth.
+- **Guidance & Recommendations**: Provides specific CLI commands or physical actions to resolve detected issues.
+- **Topology Verification**: Confirms the discovered physical state against intended architecture (e.g., verifying a "Split Rail-Optimized" topology).
+
+#### 4. `fabric_dashboard.html`
+
+**Purpose**: Interactive web-based dashboard for single-pane-of-glass fabric visibility.
 **Features**:
-- D3.js force-directed topology graph
-- 6 KPI metric cards
-- Rail balance heatmap table
-- **Nested Connection Details**: Collapsible device/neighbor/port views with full LLDP details
-- **Expanded Port Statistics**: Includes RX/TX OK, Bandwidth (BPS), and Utilization metrics along with error counters
-- **Detailed Host Interface Metrics**: Grid layout displaying Interface, RDMA Device, and IP Address for every host connection
-- **Interactive UX**: Custom expand/collapse markers and global control buttons
-- Drag-and-drop node positioning
-- Color-coded nodes and links by role/health
+- **D3.js Topology Graph**: Force-directed layout with role-based node coloring and health-based link coloring.
+- **KPI Cards**: 6 high-level metrics (Total Devices, Links, Health Score, Critical Issues, Warnings, Port Errors) with one-click CSV drill-down.
+- **Connectivity Matrices**:
+    - **Switch-to-Switch**: Heatmap of inter-switch link density.
+    - **Host-to-Leaf**: Visualization of compute-to-fabric edge connectivity.
+- **Rail Balance Heatmap**:
+    - Per-leaf distribution of host rails (Rail 0–3).
+    - **Rail-Info Summary**: Real-time count of "Balanced" vs "Imbalanced" leaf switches.
+- **Nested Connection Details**:
+    - Multi-level collapsible view (Device → Neighbor → Port Pair).
+    - **Deep Stats**: Includes Link Speed, Status, and full counter sets (RX/TX OK, BPS, Utilization).
+    - **Host Specifics**: Dedicated grid view for Interface, RDMA Device, and IP Address mappings.
+- **UX Controls**: Theme toggle (Dark/Light), Global Expand/Collapse, and interactive tooltips.
 
 **Usage**: Open directly in any modern browser (Chrome, Firefox, Safari)
 
-#### 3. `topology.json`
+#### 5. `topology.json`
 
 **Purpose**: Machine-readable topology model
 **Schema**:
@@ -491,7 +513,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 }
 ```
 
-#### 4. CSV Export Files
+#### 6. CSV Export Files
 
 ##### `exports/devices.csv`
 ```csv
@@ -519,7 +541,14 @@ Device,Port,RX_ERR,TX_ERR,RX_DRP,TX_DRP,Total_Errors
 Rail1-L1,Ethernet16,1234,567,89,12,1902
 ```
 
-#### 5. `topology_debug.dot`
+##### `exports/connections_p2p.csv`
+```csv
+a_node,a_port,a_portname,a_type,z_node,z_port,z_portname,z_type
+Rail1-L1,1,Ethernet0,Leaf,smci355-06,enp1s0,,Host
+Rail1-S1,33,Ethernet32,Spine,SSP1,1,Ethernet0,Superspine
+```
+
+#### 7. `topology_debug.dot`
 
 **Purpose**: Graphviz diagram source
 **Rendering**:
@@ -545,41 +574,7 @@ digraph fabric {
 }
 ```
 
-#### 6. `topology_ascii.txt`
 
-**Purpose**: Terminal-friendly topology view
-**Sample:**
-```
-╔════════════════════════════════════════════════════════════╗
-║          FABRIC TOPOLOGY (ASCII REPRESENTATION)            ║
-╚════════════════════════════════════════════════════════════╝
-
-[SUPERSPINE TIER]
-────────────────────────────────────────────────────────────
-  SSP1                  SSP2
-
-  ↓ ↓ ↓ ↓ ↓
-
-[SPINE TIER]
-────────────────────────────────────────────────────────────
-  Rail1-S1              Rail1-S2              Rail2-S1              Rail2-S2
-
-  ↓ ↓ ↓ ↓ ↓
-
-[LEAF TIER]
-────────────────────────────────────────────────────────────
-  Rail1-L1              Rail1-L2              Rail2-L1              Rail2-L2
-
-  ↓ ↓ ↓ ↓ ↓
-
-[HOST TIER]
-────────────────────────────────────────────────────────────
-  node01                node02                node03                node04
-  node05                node06                node07                node08
-  node09
-
-Total: 13 devices, 48 links
-```
 
 ---
 
@@ -587,17 +582,22 @@ Total: 13 devices, 48 links
 
 ### Health Scoring Algorithm
 
-**Link Health**: Each link is scored individually
-```python
-if status.lower() not in ['up', 'connected']:
-    health = 'critical'  # Red flag
-else:
-    health = 'healthy'   # Green
-```
+The fabric health scoring uses a multi-tier status calculation to categorize links as **Healthy (Green)**, **Warning (Yellow)**, or **Critical (Red)**.
 
-**Fabric Health Score**:
+**Criteria for RED (Critical):**
+- **Link Status**: Reported as "Down" or "Disconnected" by either endpoint.
+- **Speed Mismatch**: Physical speed differs from expected (e.g., 200G port running at 100G).
+- **FEC Errors**: Any non-zero `rsfec_uncorrectable_word` on host interfaces.
+- **Packet Corruption**: Non-zero `TxBad` or `RxBad` frames.
+- **Switch Errors**: Non-zero `RX_ERR` or `TX_ERR` on switch ports.
+
+**Criteria for YELLOW (Warning):**
+- **Flow Control**: Presence of `TxPause` or `RxPause` frames (indicates congestion).
+- **Imbalance**: Detected rail imbalance or duplicate rail landings.
+
+**Fabric Health Score Calculation:**
 ```
-Health % = (healthy_links / total_links) * 100
+Health % = (Count(Green Links) / Total Links) * 100
 ```
 
 **Sample Output:**
@@ -608,25 +608,24 @@ Health % = (healthy_links / total_links) * 100
 
 ### Rail Balance Scoring
 
-**Definition**: Standard deviation of host counts per rail across all leafs
+**Definition**: Measures the distribution of host rail connections across a leaf switch.
 
 **Formula**:
 ```
 For each leaf L:
-  counts = [hosts_on_rail_0, hosts_on_rail_1, hosts_on_rail_2, ...]
-  stddev = standard_deviation(counts)
+  counts = [hosts_on_rail_0, hosts_on_rail_1, hosts_on_rail_2, hosts_on_rail_3]
+  non_zero_counts = [v for v in counts if v > 0]
+  imbalance = max(non_zero_counts) - min(non_zero_counts)
 
 Status:
-  ✅ Balanced: stddev <= 1
-  ⚠️ Imbalanced: stddev > 1
+  ✅ Balanced: imbalance <= 1
+  ⚠️ Imbalanced: imbalance > 1
 ```
 
 **Example**:
-```
-Leaf01: [3, 3, 3, 0] → stddev=1.5 → ⚠️ Imbalanced
-Leaf02: [3, 3, 3, 0] → stddev=1.5 → ⚠️ Imbalanced
-Leaf03: [2, 2, 2, 2] → stddev=0.0 → ✅ Balanced
-```
+- Leaf01: `[3, 3, 3, 0]` → `non_zero=[3, 3, 3]`, `diff=0` → ✅ Balanced
+- Leaf02: `[4, 2, 4, 4]` → `non_zero=[4, 2, 4, 4]`, `diff=2` → ⚠️ Imbalanced
+- Leaf03: `[2, 2, 2, 2]` → `non_zero=[2, 2, 2, 2]`, `diff=0` → ✅ Balanced
 
 ### Speed Mismatch Detection
 

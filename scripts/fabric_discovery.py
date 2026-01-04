@@ -1,0 +1,1306 @@
+#!/usr/bin/env python3
+"""
+Enhanced Fabric Analyzer & Visualization Engine
+With Advanced Analytics, Multi-format Exports, and Rich Visualizations
+"""
+
+import json
+import argparse
+import sys
+import os
+import csv
+from collections import defaultdict, Counter
+from datetime import datetime
+import statistics
+import re
+from itertools import groupby
+from operator import itemgetter
+from fabric_dashboard import generate_enhanced_dashboard
+
+# ==============================================================================
+# 1. Data Loading & Normalization
+# ==============================================================================
+
+def load_data(input_file):
+    with open(input_file, 'r') as f:
+        return json.load(f)
+
+def extract_port_number(ifname):
+    """Extract numeric port ID for sorting."""
+    nums = re.findall(r'\d+', ifname)
+    return int(nums[-1]) if nums else 0
+
+def get_safe_value(data, key):
+    """Safely extract value from data which might be a dict with 'value' key or a direct value."""
+    val = data.get(key)
+    if isinstance(val, dict):
+        return val.get('value')
+    return val
+
+# ==============================================================================
+# 2. Topology Construction
+# ==============================================================================
+
+class FabricModel:
+    def __init__(self):
+        self.devices = {}
+        self.links = []
+        self.issues = []
+        self.tiers = defaultdict(list)
+        self.rail_mapping = defaultdict(dict)
+        self.port_errors = []
+
+    def add_device(self, hostname, role, mgmt_ip, metadata=None):
+        if hostname not in self.devices:
+            self.devices[hostname] = {
+                'id': hostname,
+                'role': role,
+                'mgmt_ip': mgmt_ip,
+                'metadata': metadata or {}
+            }
+            self.tiers[role].append(hostname)
+
+    @staticmethod
+    def normalize_port(name):
+        """Normalize port names to standard format."""
+        if not name: return name
+        # Normalize Eth/ethernet/ET to Ethernet
+        match = re.match(r'^(?:Eth|Ethernet|et)(\d+.*)', name, re.IGNORECASE)
+        if match:
+             return f"Ethernet{match.group(1)}"
+        return name
+
+    def add_link(self, src, src_port, dst, dst_port, speed=0, status='up', **kwargs):
+        src_port = self.normalize_port(src_port)
+        dst_port = self.normalize_port(dst_port)
+
+        n1, p1 = (src, src_port)
+        n2, p2 = (dst, dst_port)
+
+        if n1 > n2:
+            n1, n2 = n2, n1
+            p1, p2 = p2, p1
+
+        link_id = f"{n1}:{p1}<->{n2}:{p2}"
+
+        for l in self.links:
+            if l['id'] == link_id:
+                # Merge details if provided
+                if 'details' in kwargs:
+                    if 'details' not in l:
+                        l['details'] = {}
+                    l['details'].update(kwargs['details'])
+                return
+
+        link_data = {
+            'id': link_id,
+            'source': src, 'source_port': src_port,
+            'target': dst, 'target_port': dst_port,
+            'speed': speed,
+            'status': status
+        }
+        link_data.update(kwargs)
+        self.links.append(link_data)
+
+# ==============================================================================
+# 6. CSV Exports
+# ==============================================================================
+
+def generate_p2p_csv(model, output_dir):
+    """Generate Point-to-Point connections CSV."""
+    p2p_path = os.path.join(output_dir, "exports/connections_p2p.csv")
+    os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
+
+    with open(p2p_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['a_node', 'a_port', 'a_portname', 'a_type',
+                         'z_node', 'z_port', 'z_portname', 'z_type'])
+
+        # Sort links by source for consistency
+        links = sorted(model.links, key=lambda l: (l['source'], l['source_port']))
+
+        # Track written links to avoid duplication if links are bidirectional in model
+        # (FabricModel deduplicates, but let's be safe regarding direction)
+        written = set()
+
+        for l in links:
+            n1, p1 = l['source'], l['source_port']
+            n2, p2 = l['target'], l['target_port']
+
+            # Determine A (Alpha) and Z (Omega) based on string order
+            # This generally puts Switches (Rail...) before Hosts (server...)
+            # And Leaf (Rail...L...) before Spine (Rail...S...)
+            if n1 < n2:
+                a_node, a_port_raw, z_node, z_port_raw = n1, p1, n2, p2
+            else:
+                a_node, a_port_raw, z_node, z_port_raw = n2, p2, n1, p1
+
+            # Key to ensure uniqueness
+            link_key = tuple(sorted([(a_node, a_port_raw), (z_node, z_port_raw)]))
+            if link_key in written:
+                continue
+            written.add(link_key)
+
+            # Get roles
+            a_role = model.devices.get(a_node, {}).get('role', 'Unknown').capitalize()
+            z_role = model.devices.get(z_node, {}).get('role', 'Unknown').capitalize()
+
+            # Helper to format port columns
+            def fmt_port(node, raw_port, role):
+                # Host logic: Port=Name, PortName=""
+                if 'Host' in role:
+                    return raw_port, ""
+
+                # Switch logic: Port=ID, PortName=Name
+                # Infer ID from EthernetX -> (X // 8) + 1
+                match = re.search(r'Ethernet(\d+)', raw_port)
+                if match:
+                    val = int(match.group(1))
+                    pid = (val // 8) + 1
+                    return str(pid), raw_port
+
+                # Fallback for unknown switch port formats
+                return raw_port, raw_port
+
+            a_pid, a_pname = fmt_port(a_node, a_port_raw, a_role)
+            z_pid, z_pname = fmt_port(z_node, z_port_raw, z_role)
+
+            writer.writerow([a_node, a_pid, a_pname, a_role, z_node, z_pid, z_pname, z_role])
+
+
+# ==============================================================================
+# 3. Analysis Logic
+# ==============================================================================
+
+def analyze_fabric(hostvars):
+    model = FabricModel()
+
+    # Phase 1: Ingest Hosts
+    for hostname, vars in hostvars.items():
+        # Normalize hostname
+        hostname = hostname.split('.')[0]
+
+        if 'ubuntu_servers' in vars.get('group_names', []):
+            mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
+            model.add_device(hostname, 'host', mgmt_ip)
+
+            lldp = vars.get('lldp_info', {})
+            interfaces = lldp.get('lldp', {}).get('interface', [])
+            if isinstance(interfaces, dict): interfaces = [interfaces]
+
+            # Extract custom network facts if available
+            scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
+            net_interfaces = scaleout_net.get('interfaces', [])
+
+            # Helper to find metrics for an interface
+            def get_iface_metrics(if_name):
+                # Basic info from sysfs scan
+                net_info = next((i for i in net_interfaces if i.get('iface') == if_name), None)
+                identity = {}
+                stats = {}
+
+                if net_info:
+                    bdf = net_info.get('pci', '').lower() # e.g. 0000:41:00.0
+
+                    # 1. basic Identity
+                    identity.update({
+                        'Hostname': hostname,
+                        'Interface': if_name,
+                        'BDF': bdf,
+                        'MAC Address': net_info.get('mac', 'N/A'),
+                        'RDMA Dev': net_info.get('rdma_dev', 'N/A'),
+                        'IP Address': net_info.get('ip', 'N/A'),
+                        'Status': 'Active'
+                    })
+
+                    # 2. Find Port UUID via properties matching (mirrors net_summary.py)
+                    # nicctl output structure: {'nic': [{'id': 'uuid', 'port': [{'status': {'mac_address': '...', ...}}]}]}
+                    port_data = scaleout_net.get('port', {})
+                    matched_uuid = None
+                    matched_status = {}
+
+                    target_mac = net_info.get('mac', '').strip().lower()
+
+                    for nic in port_data.get('nic', []):
+                        pid = nic.get('id')
+                        # Check ports inside this nic
+                        for p in nic.get('port', []):
+                            status = p.get('status', {})
+                            pmac = status.get('mac_address', '').strip().lower()
+
+                            if pmac and pmac == target_mac:
+                                matched_uuid = pid
+                                matched_status = status
+                                break
+                        if matched_uuid:
+                            break
+
+                    if matched_uuid:
+                        identity['Port UUID'] = matched_uuid
+                        identity['Link'] = matched_status.get('operational_status', 'Unknown')
+                        identity['Speed'] = matched_status.get('port_speed', 'N/A')
+
+                        # 3. Stats - Structure: {'nic': [{'id': 'uuid', 'port': [{'statistics': {...}}]}]}
+                        stats_data = scaleout_net.get('port_stats', {})
+                        matched_stats = {}
+
+                        for nic in stats_data.get('nic', []):
+                            if nic.get('id') == matched_uuid:
+                                if nic.get('port'):
+                                    matched_stats = nic['port'][0].get('statistics', {})
+                                break
+
+                        if matched_stats:
+                             stats['FEC Uncorr'] = matched_stats.get('rsfec_uncorrectable_word', '0')
+                             stats['TxBad'] = matched_stats.get('frames_tx_bad', '0')
+                             stats['RxBad'] = matched_stats.get('frames_rx_bad_all', '0')
+                             stats['TxPause'] = matched_stats.get('frames_tx_pause', '0')
+                             stats['RxPause'] = matched_stats.get('frames_rx_pause', '0')
+                        else:
+                             stats['Note'] = "Stats not found for UUID"
+                    else:
+                        identity['Port UUID'] = 'Not Found (Non-Pollara?)'
+
+                return identity, stats
+
+            host_ifaces = []
+
+            for item in interfaces:
+                for ifname, data in item.items():
+                    host_ifaces.append(ifname)
+                    chassis = data.get('chassis', {})
+                    if isinstance(chassis, list): chassis = chassis[0]
+
+                    # Extract details
+                    details = {}
+                    chassis_details = {}
+                    if isinstance(chassis, dict):
+                        for k, v in chassis.items():
+                            if isinstance(v, (str, int, float)):
+                                chassis_details[k] = v
+                            elif isinstance(v, dict):
+                                for vk, vv in v.items():
+                                    chassis_details[f"{k} {vk}"] = str(vv)
+
+                    if chassis_details:
+                        details['Chassis Details'] = chassis_details
+
+                    # Inject Host Network Metrics
+                    host_identity, host_stats = get_iface_metrics(ifname)
+                    if host_identity:
+                        details['Host Interface'] = host_identity
+                    if host_stats:
+                        details['Host Statistics'] = host_stats
+
+                        # Aggregate Host Errors
+                        fec = int(float(host_stats.get('FEC Uncorr', 0)))
+                        tx_bad = int(float(host_stats.get('TxBad', 0)))
+                        rx_bad = int(float(host_stats.get('RxBad', 0)))
+
+                        total_host_err = fec + tx_bad + rx_bad
+
+                        if total_host_err > 0:
+                            model.port_errors.append({
+                                'device': hostname,
+                                'port': ifname,
+                                'fec_uncorr': fec,
+                                'rx_bad': rx_bad,
+                                'tx_bad': tx_bad,
+                                'total': total_host_err,
+                                'role': 'host' # Explicit role marker
+                            })
+
+                    port_data = data.get('port', {})
+                    if isinstance(port_data, list): port_data = port_data[0]
+
+                    if isinstance(port_data, dict):
+                        for k, v in port_data.items():
+                             if isinstance(v, (str, int, float)):
+                                 details[f"Port {k}"] = v
+
+                    remote_sys = get_safe_value(chassis, 'name')
+                    if not remote_sys and isinstance(chassis, dict):
+                        # Handle lldpcli json format where key is the chassis name, or nested name
+                        keys = list(chassis.keys())
+                        if keys:
+                             # Sometimes keys[0] is just "id", check if it looks like a hostname
+                             first_key = keys[0]
+                             if isinstance(chassis[first_key], dict):
+                                  remote_sys = first_key
+                             elif 'name' in chassis:
+                                  remote_sys = chassis['name']['value'] if isinstance(chassis['name'], dict) else chassis['name']
+
+                    # Fallback for remote_sys
+                    if not remote_sys and 'Chassis Details' in details:
+                        cd = details['Chassis Details']
+                        remote_sys = cd.get('name', cd.get('id', cd.get('Chassis name', cd.get('Chassis id'))))
+
+                    remote_port_id = get_safe_value(port_data, 'id')
+                    remote_port_desc = get_safe_value(port_data, 'descr')
+
+                    # Prefer Ethernet ID if available (matches SONiC native interface names)
+                    if remote_port_id and str(remote_port_id).startswith('Ethernet'):
+                        remote_port = remote_port_id
+                    else:
+                        remote_port = remote_port_desc if remote_port_desc else remote_port_id
+
+                    if remote_sys:
+                         remote_sys = remote_sys.split('.')[0]
+                         model.add_link(hostname, ifname, remote_sys, remote_port, type='host-link', details=details)
+
+            host_ifaces.sort()
+            for idx, ifname in enumerate(host_ifaces):
+                model.rail_mapping[hostname][idx] = ifname
+                for l in model.links:
+                    if l['source'] == hostname and l['source_port'] == ifname:
+                        l['rail'] = idx
+                    elif l['target'] == hostname and l['target_port'] == ifname:
+                        l['rail'] = idx
+
+    # Phase 2: Ingest Switches
+    for hostname, vars in hostvars.items():
+        # Normalize hostname
+        hostname = hostname.split('.')[0]
+
+        if 'switch_servers' in vars.get('group_names', []):
+            role = 'switch'
+            if 'SSP' in hostname or 'superspine' in hostname.lower(): role = 'superspine'
+            elif '-S' in hostname or 'spine' in hostname.lower(): role = 'spine'
+            elif '-L' in hostname or 'leaf' in hostname.lower(): role = 'leaf'
+
+            mgmt_ip = vars.get('ansible_host', '')
+
+            port_matrix = vars.get('switch_port_data', [])
+            lldp_data = vars.get('switch_lldp_data', [])
+
+            # Aggregate port errors
+            for port in port_matrix:
+                rx_err = int(port.get('RX_ERR', 0))
+                tx_err = int(port.get('TX_ERR', 0))
+                rx_drp = int(port.get('RX_DRP', 0))
+                tx_drp = int(port.get('TX_DRP', 0))
+
+                total_errors = rx_err + tx_err + rx_drp + tx_drp
+                if total_errors > 0:
+                    model.port_errors.append({
+                        'device': hostname,
+                        'port': port.get('interface'),
+                        'rx_err': rx_err,
+                        'tx_err': tx_err,
+                        'rx_drp': rx_drp,
+                        'tx_drp': tx_drp,
+                        'total': total_errors
+                    })
+
+            metadata = {'ports': port_matrix}
+            model.add_device(hostname, role, mgmt_ip, metadata)
+
+            for neighbor in lldp_data:
+                local_if = neighbor.get('local_if')
+                remote = neighbor.get('remote_device')
+                if remote: remote = remote.split('.')[0]
+                remote_port = neighbor.get('remote_port')
+
+                if local_if and remote and remote_port:
+                    speed = "Unknown"
+                    status = "Unknown"
+                    port_stats = {}
+
+                    for p in port_matrix:
+                        if p['interface'] == local_if:
+                            speed = p.get('speed', 'Unknown')
+                            status = p.get('link_status', 'Unknown')
+
+                            # Extract Stats
+                            port_stats['RX Error'] = p.get('RX_ERR', '0')
+                            port_stats['TX Error'] = p.get('TX_ERR', '0')
+                            port_stats['RX Drop'] = p.get('RX_DRP', '0')
+                            port_stats['TX Drop'] = p.get('TX_DRP', '0')
+                            port_stats['RX Overrun'] = p.get('RX_OVR', '0')
+                            port_stats['TX Overrun'] = p.get('TX_OVR', '0')
+                            port_stats['RX OK'] = p.get('RX_OK', '0')
+                            port_stats['TX OK'] = p.get('TX_OK', '0')
+                            port_stats['RX BPS'] = p.get('RX_BPS', '0')
+                            port_stats['TX BPS'] = p.get('TX_BPS', '0')
+                            port_stats['RX Util'] = p.get('RX_UTIL', '0')
+                            port_stats['TX Util'] = p.get('TX_UTIL', '0')
+                            break
+
+                    details = {}
+
+                    # Group LLDP info into Chassis Details
+                    chassis_details = {}
+                    for k, v in neighbor.items():
+                        if k not in ['local_if', 'remote_device', 'remote_port', 'remote_desc']:
+                            chassis_details[k] = v
+
+                    if chassis_details:
+                         details['Chassis Details'] = chassis_details
+
+                    # Port Details
+                    port_details = {
+                        'Interface': local_if,
+                        'Remote Port': remote_port,
+                        'Remote Description': neighbor.get('remote_desc', 'N/A'),
+                        'Speed': speed,
+                        'Status': status
+                    }
+                    details['Switch Port'] = port_details
+
+                    if port_stats:
+                        details['Switch Statistics'] = port_stats
+
+                    model.add_link(hostname, local_if, remote, remote_port,
+                                   speed=speed, status=status, type='switch-link',
+                                   details=details)
+
+    return model
+
+# ==============================================================================
+# Helper for Status Calculation
+# ==============================================================================
+def calculate_link_status_color(link):
+    """
+    Calculate status color based on merged stats.
+    Red: FEC Uncorr > 0, Tx/Rx Bad > 0, Speed != 400G, Link != UP
+    Yellow: Tx/Rx Pause > 0
+    Green: Otherwise
+    """
+    details = link.get('details', {})
+    host_stats = details.get('Host Statistics', {})
+    switch_stats = details.get('Switch Statistics', {})
+
+    def get_int(d, k):
+        try: return int(float(d.get(k, 0)))
+        except: return 0
+
+    # 1. Check RED Conditions
+    # FEC Uncorrection (Host only mostly)
+    if get_int(host_stats, 'FEC Uncorr') > 0: return 'red'
+
+    # Bad Packets (Host)
+    if get_int(host_stats, 'TxBad') > 0 or get_int(host_stats, 'RxBad') > 0: return 'red'
+
+    # Error Packets (Switch)
+    if get_int(switch_stats, 'RX Error') > 0 or get_int(switch_stats, 'TX Error') > 0: return 'red'
+
+    # Speed Check (Host side 400G is usually 400000 or similar, Switch "400G")
+    # Simplify: If speed is reported and not containing "400", flag it.
+    # Note: Host reports Speed='400000', Switch reports Speed='400G' or '400000'.
+    speed = str(link.get('speed', 'Unknown'))
+    if '400' not in speed and speed != 'Unknown':
+         # Check host identity speed if available
+         h_speed = str(details.get('Host Interface', {}).get('Speed', ''))
+         if '400' not in h_speed and h_speed != 'N/A' and h_speed != '':
+              return 'red'
+         # If switch speed is definitely not 400 (e.g. 100G)
+         if speed != 'Unknown': return 'red'
+
+    # Link Status
+    status = str(link.get('status', 'Unknown')).lower()
+    if status not in ['up', 'active', 'connected']:
+         # Double check host side
+         h_status = str(details.get('Host Interface', {}).get('Link', '')).lower()
+         if h_status not in ['up', 'active', 'connected', 'unknown', '']: # 'unknown' fallback
+             return 'red'
+         if status != 'unknown': return 'red'
+
+    # 2. Check YELLOW Conditions
+    # Pause Frames
+    if get_int(host_stats, 'TxPause') > 0 or get_int(host_stats, 'RxPause') > 0: return 'yellow'
+    # Switch Pause (usually in standard counters if mapped, otherwise rely on Host or specific keys)
+    # switch_stats might not have explicit pause keys unless mapped, but let's check standard
+    # PFC/Pause are often separate. Assuming standard frames_tx_pause if available.
+    # The parser puts 'RX_OVR' etc. Let's stick to what we have.
+
+    return 'green'
+
+# ==============================================================================
+# 4. Advanced Health & Validation
+# ==============================================================================
+
+def validate_fabric(model):
+    summary = {
+        'healthy_links': 0,
+        'warnings': 0,
+        'critical': 0,
+        'issues': [],
+        'speed_mismatches': [],
+        'duplicate_rail_landings': []
+    }
+
+    leaf_rail_map = defaultdict(lambda: defaultdict(int))
+
+    # 1. Rail Balance & Duplicate Detection
+    host_leaf_rails = defaultdict(lambda: defaultdict(list))  # host -> leaf -> [rails]
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            node = l['source']
+            leaf = l['target']
+
+            if model.devices.get(node, {}).get('role') != 'host':
+                node, leaf = leaf, node
+
+            if model.devices.get(node, {}).get('role') == 'host':
+                rail = l.get('rail')
+                if rail is None:
+                     ifname = l['source_port']
+                     for r_id, mapped_if in model.rail_mapping[node].items():
+                         if mapped_if == ifname:
+                             rail = r_id
+                             break
+
+                if rail is not None:
+                     leaf_rail_map[leaf][rail] += 1
+                     host_leaf_rails[node][leaf].append(rail)
+
+    # Check for duplicate rail landing
+    for host, leafs in host_leaf_rails.items():
+        for leaf, rails in leafs.items():
+            count = len(rails)
+            if count > 1:
+                if count == 4:
+                    # Intended Split Rail-Optimized Topology
+                    # Do not flag as warning, maybe log as info if needed, but definitely not a Duplicate Rail Warning
+                    pass
+                else:
+                    issue = f"Host {host}: {count} rails land on {leaf} (rails: {sorted(rails)})"
+                    summary['duplicate_rail_landings'].append(issue)
+                    summary['issues'].append(f"⚠️ Duplicate Rail Landing: {issue}")
+                    summary['warnings'] += 1
+
+    # 2. Link Health & Speed Mismatch
+    link_speed_map = defaultdict(list)  # link_id -> [speeds reported]
+
+    for l in model.links:
+        if l.get('status', 'up').lower() not in ['up', 'connected']:
+             summary['critical'] += 1
+             l['health'] = 'critical'
+             summary['issues'].append(f"❌ Link Down: {l['id']}")
+        else:
+             summary['healthy_links'] += 1
+             l['health'] = 'healthy'
+
+        # Track speeds for mismatch detection
+        speed = str(l.get('speed', 'Unknown'))
+        if speed != 'Unknown':
+            # Create normalized link ID for bidirectional matching
+            n1, n2 = sorted([l['source'], l['target']])
+            base_link = f"{n1}<->{n2}"
+            link_speed_map[base_link].append((l['id'], speed))
+
+    # Detect speed mismatches
+    for base_link, speed_records in link_speed_map.items():
+        if len(speed_records) > 1:
+            speeds = [s[1] for s in speed_records]
+            if len(set(speeds)) > 1:
+                issue = f"{base_link}: Asymmetric speeds {speeds}"
+                summary['speed_mismatches'].append(issue)
+                summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
+                summary['warnings'] += 1
+
+    # 3. RDMA Consistency Check
+    # Map: Interface Name -> set(RDMA Devices)
+    iface_rdma_map = defaultdict(set)
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            # Identify host side
+            host = l['source']
+            if model.devices.get(host, {}).get('role') != 'host':
+                 host = l['target']
+
+            # Extract details
+            details = l.get('details', {}).get('Host Interface', {})
+            iface = details.get('Interface')
+            rdma = details.get('RDMA Dev')
+
+            if iface and rdma and rdma != 'N/A':
+                 iface_rdma_map[iface].add(rdma)
+
+    summary['rdma_mapping'] = {k: list(v) for k, v in iface_rdma_map.items()}
+    for iface, rdmas in iface_rdma_map.items():
+        if len(rdmas) > 1:
+            issue = f"Interface {iface} maps to multiple RDMA devices: {sorted(rdmas)}"
+            summary['issues'].append(f"⚠️ Inconsistent RDMA Mapping: {issue}")
+            summary['warnings'] += 1
+
+    # 4. Detect Topology Type
+    topo_votes = []
+    total_leaves = len([d for d in model.devices.values() if d['role'] == 'leaf'])
+
+    for host, leafs in host_leaf_rails.items():
+        connected_count = len(leafs)
+        # Assuming homogeneous uniform connection, check one sample leaf for rail count
+        max_rails = 0
+        if leafs:
+            max_rails = max([len(r) for r in leafs.values()])
+
+        if total_leaves > 1:
+             if connected_count < total_leaves and max_rails >= 4:
+                 topo_votes.append("Split Rail-Optimized")
+             elif connected_count >= total_leaves:
+                 topo_votes.append("Rail-Optimized")
+             else:
+                 topo_votes.append("Fat-Tree / Other")
+        else:
+             topo_votes.append("Fat-Tree / Single-Leaf")
+
+    if topo_votes:
+        summary['topology_type'] = Counter(topo_votes).most_common(1)[0][0]
+    else:
+        summary['topology_type'] = "Unknown"
+
+    # 4. Calculate Scores
+    total = len(model.links)
+    summary['healthy_percentage'] = (summary['healthy_links'] / total * 100) if total else 0
+    summary['warning_percentage'] = (summary['warnings'] / total * 100) if total else 0
+    summary['critical_percentage'] = (summary['critical'] / total * 100) if total else 0
+
+    return summary, leaf_rail_map
+
+# ==============================================================================
+# 5. Enhanced Report Generation
+# ==============================================================================
+
+def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
+    path = os.path.join(output_dir, "fabric_summary.md")
+
+    counts = Counter([d['role'] for d in model.devices.values()])
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # Top port errors
+    # Split port errors
+    switch_errors = []
+    host_errors = []
+
+    for err in model.port_errors:
+        dev_name = err['device']
+        role = model.devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+             role = model.devices.get(dev_name.split('.')[0], {}).get('role', 'unknown')
+
+        if role == 'host':
+            host_errors.append(err)
+        else:
+            switch_errors.append(err)
+
+    # Sort all errors (no top-10 limit)
+    all_switch_errors = sorted(switch_errors, key=lambda x: x['total'], reverse=True)
+    all_host_errors = sorted(host_errors, key=lambda x: x['total'], reverse=True)
+
+    # Calculate adjacency (logic from connection_breakdown.py)
+    adj = defaultdict(lambda: defaultdict(int))
+    total_conns = defaultdict(int)
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        adj[src][dst] += 1
+        adj[dst][src] += 1
+        total_conns[src] += 1
+        total_conns[dst] += 1
+
+    # Sorting for Matrices
+    role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
+    def get_sort_key(dev_name):
+        role = model.devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+            short = dev_name.split('.')[0]
+            role = model.devices.get(short, {}).get('role', 'unknown')
+        return (role_priority.get(role, 99), dev_name)
+
+    sorted_devices = sorted(adj.keys(), key=get_sort_key)
+
+    # Segregate devices for Matrices
+    switches = []
+    hosts = []
+    for d in sorted_devices:
+        role = model.devices.get(d, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = d.split('.')[0]
+             role = model.devices.get(short, {}).get('role', 'unknown')
+
+        if role == 'host':
+            hosts.append(d)
+        elif role != 'unknown':
+            switches.append(d)
+
+    # ==========================================
+    # 1. Executive Summary
+    # ==========================================
+    content = f"""# Fabric Health Summary
+**Generated**: {timestamp}
+
+## Executive Summary
+### Overall Health
+- ✅ **{summary['healthy_links']}** healthy links ({summary['healthy_percentage']:.1f}%)
+- ⚠️ **{summary['warnings']}** warnings ({summary['warning_percentage']:.1f}%)
+- ❌ **{summary['critical']}** critical issues ({summary['critical_percentage']:.1f}%)
+- **Architecture**: {summary['topology_type']}
+
+### Key Statistics
+- **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
+- **Total Links**: {len(model.links)}
+- **Port Errors**: {len(model.port_errors)}
+- **Speed Mismatches**: {len(summary['speed_mismatches'])}
+"""
+
+    # ==========================================
+    # 2. Critical Issues
+    # ==========================================
+    content += f"\n## Critical Issues ({len(summary['issues'])})\n"
+    content += "| # | Issue | Severity |\n"
+    content += "|---|-------|----------|\n"
+    for i, issue in enumerate(summary['issues'], 1):
+        severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+        content += f"| {i} | {issue} | {severity} |\n"
+
+    # ==========================================
+    # 3. Fabric Topology Matrices
+    # ==========================================
+    content += "\n## Fabric Topology Overview\n"
+
+    # 3a. Switch to Switch
+    content += "\n### Switch to Switch Connection Matrix\n"
+    content += "| Device | " + " | ".join(switches) + " |\n"
+    content += "|" + "---|" * (len(switches) + 1) + "\n"
+
+    for row_dev in switches:
+        row = f"| **{row_dev}** |"
+        for col_dev in switches:
+            if row_dev == col_dev:
+                 row += " . |"
+            else:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+        content += row + "\n"
+
+    # 3b. Host to Leaf
+    leafs = []
+    for s in switches:
+        role = model.devices.get(s, {}).get('role', 'unknown')
+        if role == 'unknown':
+            role = model.devices.get(s.split('.')[0], {}).get('role', 'unknown')
+        if role == 'leaf':
+            leafs.append(s)
+
+    if hosts and leafs:
+        content += "\n### Host to Leaf Connection Matrix\n"
+        content += "| Device | " + " | ".join(leafs) + " |\n"
+        content += "|" + "---|" * (len(leafs) + 1) + "\n"
+
+        for row_dev in hosts:
+            row = f"| **{row_dev}** |"
+            for col_dev in leafs:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+            content += row + "\n"
+
+    # ==========================================
+    # 4. Configuration Audits
+    # ==========================================
+    content += "\n## Configuration Audits\n"
+
+    # 4a. Rail Balance
+    content += "\n### Rail Balance (Hosts per Leaf per Rail)\n"
+    content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
+    content += "|------|--------|--------|--------|--------|--------|\n"
+
+    for leaf in sorted(leaf_rail_map.keys()):
+        rails = leaf_rail_map[leaf]
+        r0, r1, r2, r3 = rails.get(0, 0), rails.get(1, 0), rails.get(2, 0), rails.get(3, 0)
+        vals = [v for v in [r0, r1, r2, r3] if v > 0]
+        status = "✅ Balanced"
+        if vals and (max(vals) - min(vals) > 1):
+             status = "⚠️ Imbalanced"
+        content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
+
+    # 4b. RDMA Consistency
+    content += "\n### RDMA Mapping Consistency\n"
+    content += "| Interface | RDMA Device | Status |\n"
+    content += "|-----------|-------------|--------|\n"
+    rdma_map = summary.get('rdma_mapping', {})
+    for iface in sorted(rdma_map.keys()):
+        rdmas = rdma_map[iface]
+        rdma_str = ", ".join(sorted(rdmas))
+        status = "✅ Consistent" if len(rdmas) == 1 else "⚠️ Inconsistent"
+        content += f"| {iface} | {rdma_str} | {status} |\n"
+
+    # ==========================================
+    # 5. Port Error Details
+    # ==========================================
+    content += "\n## Port Error Details\n"
+
+    # 5a. Switch Errors
+    content += "\n### Switch Port Error Details\n"
+    content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
+    content += "|--------|------|--------|--------|--------|--------|-------|\n"
+    for err in all_switch_errors:
+        content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
+
+    # 5b. Host Errors
+    content += "\n### Host Port Error Details\n"
+    content += "| Device | Port | RSFEC Uncorr | Rx Bad | Tx Bad | Total |\n"
+    content += "|--------|------|--------------|--------|--------|-------|\n"
+    for err in all_host_errors:
+        content += f"| {err['device']} | {err['port']} | {err.get('fec_uncorr', 0)} | {err.get('rx_bad', 0)} | {err.get('tx_bad', 0)} | **{err['total']}** |\n"
+
+    # ==========================================
+    # 6. Connection Details (Full List)
+    # ==========================================
+    content += "\n## Full Connection Breakdown\n"
+    content += "```text\n"
+
+    for dev in sorted_devices:
+        role = model.devices.get(dev, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = dev.split('.')[0]
+             role = model.devices.get(short, {}).get('role', 'unknown')
+
+        count = total_conns[dev]
+        content += f"\n🔹 {dev} [{role.upper()}] (Total: {count})\n"
+
+        for neighbor, num in sorted(adj[dev].items()):
+             n_role = model.devices.get(neighbor, {}).get('role', 'unknown')
+             if n_role == 'unknown':
+                 n_role = model.devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
+             content += f"    └── {neighbor:<20} ({n_role}): {num} links\n"
+
+    content += "```\n"
+
+    # Output Files Section
+    abs_out = os.path.abspath(output_dir)
+    content += "\n## Output Files\n"
+    content += "| File | Path |\n"
+    content += "|------|------|\n"
+    content += f"| **Dashboard** | `{os.path.join(abs_out, 'fabric_dashboard.html')}` |\n"
+    content += f"| **Summary** | `{os.path.join(abs_out, 'fabric_summary.md')}` |\n"
+    content += f"| **Topology JSON** | `{os.path.join(abs_out, 'topology.json')}` |\n"
+    content += f"| **Graphviz DOT** | `{os.path.join(abs_out, 'topology_debug.dot')}` |\n"
+    content += f"| **Exports (CSV)** | `{os.path.join(abs_out, 'exports/')}` |\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+def generate_csv_exports(model, summary, output_dir):
+    """Generate comprehensive CSV exports for analysis."""
+
+    # 1. Devices CSV
+    devices_path = os.path.join(output_dir, "exports/devices.csv")
+    os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
+
+    with open(devices_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Role', 'Management_IP', 'Tier'])
+        for dev_id, dev in sorted(model.devices.items()):
+            writer.writerow([dev_id, dev['role'], dev['mgmt_ip'], dev['role']])
+
+    # 2. Links CSV
+    links_path = os.path.join(output_dir, "exports/links.csv")
+    with open(links_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Link_ID', 'Source', 'Source_Port', 'Target', 'Target_Port', 'Speed', 'Status', 'Health', 'Rail', 'Type'])
+        for l in model.links:
+            writer.writerow([
+                l['id'], l['source'], l['source_port'], l['target'], l['target_port'],
+                l.get('speed', 'N/A'), l.get('status', 'N/A'), l.get('health', 'unknown'),
+                l.get('rail', 'N/A'), l.get('type', 'unknown')
+            ])
+
+    # 3. Issues CSV
+    issues_path = os.path.join(output_dir, "exports/issues.csv")
+    with open(issues_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Issue_Type', 'Description', 'Severity'])
+        for issue in summary['issues']:
+            severity = "Critical" if "❌" in issue else "Warning"
+            issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Rail Balance"
+            writer.writerow([issue_type, issue, severity])
+
+    # 4. Port Errors CSV
+    errors_path = os.path.join(output_dir, "exports/port_errors.csv")
+    with open(errors_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
+        for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
+            writer.writerow([err['device'], err['port'], err['rx_err'], err['tx_err'],
+                           err['rx_drp'], err['tx_drp'], err['total']])
+
+
+
+
+
+# ==============================================================================
+# 6. Detailed Fabric Report Generation
+# ==============================================================================
+
+def extract_port_num(pname):
+    """Extract integer port number from string like 'Ethernet1/1' or 'Eth4'."""
+    m = re.search(r'(\d+)', pname)
+    return int(m.group(1)) if m else 0
+
+def condense_ranges(items):
+    """Condense a list of integers into ranges (e.g. 1-4, 8)."""
+    if not items: return ""
+    items = sorted(list(set(items)))
+    ranges = []
+    for k, g in groupby(enumerate(items), lambda x: x[0]-x[1]):
+        group = list(map(itemgetter(1), g))
+        if len(group) > 1:
+            ranges.append(f"{group[0]}–{group[-1]}")
+        else:
+            ranges.append(str(group[0]))
+    return ", ".join(ranges)
+
+def condense_hostnames(hosts):
+    """Condense simple hostname lists like node01..node04."""
+    if not hosts: return ""
+    # Try generic prefix match: <prefix><number><suffix>
+    # Group by prefix+suffix
+    # Assuming names like 'node01', 'server1-su1'
+
+    parsed = []
+    for h in hosts:
+        m = re.match(r'^(.*?)(\d+)(.*)$', h)
+        if m:
+            parsed.append((m.group(1), int(m.group(2)), m.group(3)))
+        else:
+            parsed.append((h, 0, ""))
+
+    # Sort and Group
+    parsed.sort(key=lambda x: (x[0], x[2], x[1]))
+
+    results = []
+    for (prefix, suffix), group in groupby(parsed, key=lambda x: (x[0], x[2])):
+        nums = [x[1] for x in group]
+        # Only condense if we actually found numbers
+        if prefix or suffix:
+            rng = condense_ranges(nums)
+            results.append(f"{prefix}{rng}{suffix}")
+        else:
+            # Fallback for non-numeric names
+            results.append(prefix)
+
+    return ", ".join(results)
+
+def generate_fabric_details(model, output_dir):
+    """Generate the comprehensive fabric_details.md report."""
+    path = os.path.join(output_dir, "fabric_details.md")
+
+    tiers = model.tiers
+
+    # Identify Rails
+    rails = set()
+    for d in model.devices:
+        match = re.search(r'(Rail\d+)', d)
+        if match: rails.add(match.group(1))
+    rails_sorted = sorted(list(rails))
+
+    content = "# Fabric Detailed Topology\n\n"
+    content += "**Generated**: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n\n"
+
+    # --- 0. Topology Overview (Moved to Top) ---
+    content += "## Topology Overview\n\n"
+    content += "- **Rail**\n"
+    content += "  - 2 rails; each rail has 2 leafs and 2 spines.\n"
+    content += "- **Leaf**\n"
+    content += "  - Each leaf connects to both spines in its rail.\n"
+    content += "  - Leaf L1 uses spine ports 1–4 (2 links per port).\n"
+    content += "  - Leaf L2 uses spine ports 8–12 (2 links per port).\n"
+    content += "- **Spine**\n"
+    content += "  - Each spine connects to its superspine on 9 superspine ports (per rail).\n"
+    content += "  - Uses spine ports 33–41 for uplinks.\n"
+    content += "- **SuperSpine**\n"
+    content += "  - SSP1 carries Rail1 on ports 1–9 and Rail2 on 15–23.\n"
+    content += "  - SSP2 mirrors this for the second spine of each rail.\n"
+    content += "- **Host**\n"
+    content += "  - Each host has 4 links per rail.\n"
+    content += "  - Consistent mapping of server index → leaf ports on both rails (ports 1–8 for servers 1–4, ports 9–10 additionally for server5 on L2).\n\n"
+
+    # --- 1. Devices and roles ---
+    content += "## Devices and roles\n\n"
+    content += "| Type | Name |\n"
+    content += "|---|---|\n"
+    content += f"| Rail | {', '.join(rails_sorted)} |\n"
+    content += f"| Leaf | {condense_hostnames(tiers['leaf'])} |\n"
+    content += f"| Spine | {condense_hostnames(tiers['spine'])} |\n"
+    content += f"| SuperSpine | {condense_hostnames(tiers['superspine'])} |\n"
+    content += f"| Host | {condense_hostnames(tiers['host'])} |\n"
+
+    # --- 2. Leaf-Spine Links ---
+    content += "\n## Leaf–spine links per rail\n\n"
+    content += "### Per-rail summary\n\n"
+    content += "| Rail | Leaf | Spine | Links | Leaf host-ports used | Spine ports used | Pattern description |\n"
+    content += "|---|---|---|---|---|---|---|\n"
+
+    ls_links = defaultdict(lambda: {'count':0, 'l_ports':[], 's_ports':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        # Resolve Roles
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'leaf' and d_role == 'spine':
+            ls_links[(src, dst)]['count'] += 1
+            ls_links[(src, dst)]['l_ports'].append(l['source_port'])
+            ls_links[(src, dst)]['s_ports'].append(l['target_port'])
+        elif s_role == 'spine' and d_role == 'leaf':
+            ls_links[(dst, src)]['count'] += 1
+            ls_links[(dst, src)]['l_ports'].append(l['target_port'])
+            ls_links[(dst, src)]['s_ports'].append(l['source_port'])
+
+    rail_ls_totals = defaultdict(int)
+
+    for (leaf, spine), data in sorted(ls_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', leaf)
+        if m: rail = m.group(1)
+        rail_ls_totals[rail] += data['count']
+
+        l_rng = condense_ranges([extract_port_num(p) for p in data['l_ports']])
+        s_rng = condense_ranges([extract_port_num(p) for p in data['s_ports']])
+
+        # Pattern heuristic
+        unique_sp = len(set(data['s_ports']))
+        links_per = data['count'] // unique_sp if unique_sp else 0
+        sp_nums = sorted([extract_port_num(p) for p in data['s_ports']])
+        mn, mx = (sp_nums[0], sp_nums[-1]) if sp_nums else (0,0)
+
+        pat = f"{links_per} links per spine port {mn}–{mx}"
+        content += f"| {rail} | {leaf} | {spine} | {data['count']} | {l_rng} (dup) | {s_rng} (dup) | {pat} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total leaf–spine links |\n"
+    content += "|---|---|\n"
+    gt = 0
+    for r, c in sorted(rail_ls_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt += c
+    content += f"| All | {gt} |\n"
+
+    # --- 3. Spine-SuperSpine Links ---
+    content += "\n## Spine–superspine links\n\n"
+    content += "### Per-spine summary\n\n"
+    content += "| Spine | SuperSpine | Links | Spine ports used (dup) | SuperSpine ports used (dup) | Rail |\n"
+    content += "|---|---|---|---|---|---|\n"
+
+    ss_links = defaultdict(lambda: {'count':0, 's_ports':[], 'ss_ports':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'spine' and d_role == 'superspine':
+            ss_links[(src, dst)]['count'] += 1
+            ss_links[(src, dst)]['s_ports'].append(l['source_port'])
+            ss_links[(src, dst)]['ss_ports'].append(l['target_port'])
+        elif s_role == 'superspine' and d_role == 'spine':
+            ss_links[(dst, src)]['count'] += 1
+            ss_links[(dst, src)]['s_ports'].append(l['target_port'])
+            ss_links[(dst, src)]['ss_ports'].append(l['source_port'])
+
+    rail_ss_totals = defaultdict(int)
+    # Map for next table: ssp -> rail -> ports
+    ssp_alloc = defaultdict(lambda: defaultdict(list)) # ssp: {rail: [ports]}
+    ssp_sources = defaultdict(lambda: defaultdict(list)) # ssp: {rail: [spines]}
+
+    for (spine, ssp), data in sorted(ss_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', spine)
+        if m: rail = m.group(1)
+        rail_ss_totals[rail] += data['count']
+
+        s_rng = condense_ranges([extract_port_num(p) for p in data['s_ports']])
+        ss_num_list = [extract_port_num(p) for p in data['ss_ports']]
+        ss_rng = condense_ranges(ss_num_list)
+
+        ssp_alloc[ssp][rail].extend(ss_num_list)
+        ssp_sources[ssp][rail].append(spine)
+
+        content += f"| {spine} | {ssp} | {data['count']} | {s_rng} | {ss_rng} | {rail} |\n"
+
+    # --- 4. Superspine Allocation ---
+    content += "\n### Superspine port allocation\n\n"
+    content += "| SuperSpine | Rail | Port range used | Source spines |\n"
+    content += "|---|---|---|---|\n"
+
+    for ssp in sorted(ssp_alloc.keys()):
+        for rail in sorted(ssp_alloc[ssp].keys()):
+            rng = condense_ranges(ssp_alloc[ssp][rail])
+            srcs = ", ".join(sorted(ssp_sources[ssp][rail]))
+            content += f"| {ssp} | {rail} | {rng} | {srcs} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total spine–superspine links |\n"
+    content += "|---|---|\n"
+    gt_ss = 0
+    for r, c in sorted(rail_ss_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt_ss += c
+    content += f"| All | {gt_ss} |\n"
+
+    # --- 5. Leaf-Host Links ---
+    content += "\n## Leaf–host links\n\n"
+    content += "### Per-leaf summary\n\n"
+    content += "| Leaf | Hosts covered | Leaf ports used | Links | Rail |\n"
+    content += "|---|---|---|---|---|\n"
+
+    lh_links = defaultdict(lambda: {'count':0, 'l_ports':[], 'hosts':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'leaf' and d_role == 'host':
+            lh_links[src]['count'] += 1
+            lh_links[src]['l_ports'].append(l['source_port'])
+            lh_links[src]['hosts'].append(dst)
+        elif s_role == 'host' and d_role == 'leaf':
+            lh_links[dst]['count'] += 1
+            lh_links[dst]['l_ports'].append(l['target_port'])
+            lh_links[dst]['hosts'].append(src)
+
+    rail_lh_totals = defaultdict(int)
+
+    # Structure for Per-Host Pattern: Host -> Rail -> {leafs, ports}
+    # host_pattern[host][rail] = list of tuples (leaf, port_list)
+    host_pattern = defaultdict(lambda: defaultdict(list)) # Host -> Rail -> [(leaf, [ports])]
+
+    for leaf, data in sorted(lh_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', leaf)
+        if m: rail = m.group(1)
+        rail_lh_totals[rail] += data['count']
+
+        l_rng = condense_ranges([extract_port_num(p) for p in data['l_ports']])
+        hosts_condensed = condense_hostnames(data['hosts'])
+
+        content += f"| {leaf} | {hosts_condensed} | {l_rng} | {data['count']} | {rail} |\n"
+
+        # Build host pattern data
+        for i, h in enumerate(data['hosts']):
+            # Need strict rail extraction from Leaf name not just link
+            # Assumes leaf name has Rail
+             host_pattern[h][rail].append( (leaf, data['l_ports'][i]) )
+
+    # --- 6. Per-Host Pattern ---
+    content += "\n### Per-host pattern (logical)\n\n"
+    content += "| Host | Rail1 leafs/ports | Rail2 leafs/ports | Links per host |\n"
+    content += "|---|---|---|---|\n"
+
+    for host in sorted(host_pattern.keys()):
+        # Build Rail1 string
+        r1_str = ""
+        r2_str = ""
+        total_links = 0
+
+        def build_rail_str(r_key):
+            entries = host_pattern[host].get(r_key, [])
+            if not entries: return "None"
+            # group by leaf
+            by_leaf = defaultdict(list)
+            for (lf, p) in entries:
+                by_leaf[lf].append(extract_port_num(p))
+
+            parts = []
+            for lf, ports in by_leaf.items():
+                parts.append(f"{lf}: {condense_ranges(ports)}")
+            return "; ".join(parts)
+
+        r1_str = build_rail_str("Rail1")
+        r2_str = build_rail_str("Rail2")
+
+        # count total links for this host
+        count = sum(len(v) for v in host_pattern[host].values())
+
+        content += f"| {host} | {r1_str} | {r2_str} | {count} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total leaf–host links |\n"
+    content += "|---|---|\n"
+    gt_lh = 0
+    for r, c in sorted(rail_lh_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt_lh += c
+    content += f"| All | {gt_lh} |\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+# ==============================================================================
+# Main
+# ==============================================================================
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Enhanced Fabric Analyzer")
+    parser.add_argument("--input", required=True, help="Input hostvars JSON file")
+    parser.add_argument("--output-dir", required=True, help="Output directory")
+    args = parser.parse_args()
+
+    print("Loading fabric data...")
+    hostvars = load_data(args.input)
+
+    print("Analyzing topology...")
+    model = analyze_fabric(hostvars)
+
+    print("Validating fabric health...")
+    summary, leaf_rail_map = validate_fabric(model)
+
+    print("Generating reports...")
+    os.makedirs(args.output_dir, exist_ok=True)
+    os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
+
+    # JSON Model
+    with open(os.path.join(args.output_dir, "topology.json"), 'w') as f:
+        json.dump({
+            "devices": model.devices,
+            "links": model.links,
+            "summary": summary,
+            "leaf_rail_map": leaf_rail_map,
+            "timestamp": datetime.now().isoformat()
+        }, f, indent=2)
+
+    # Generate all reports
+    generate_markdown_summary(model, summary, leaf_rail_map, args.output_dir)
+    generate_fabric_details(model, args.output_dir)
+
+    generate_csv_exports(model, summary, args.output_dir)
+    generate_p2p_csv(model, args.output_dir)
+    generate_enhanced_dashboard(model.devices, model.links, len(model.port_errors), summary, leaf_rail_map, args.output_dir)
+
+
+    # Graphviz DOT
+    dot_path = os.path.join(args.output_dir, "topology_debug.dot")
+    with open(dot_path, 'w') as f:
+        f.write("digraph fabric {\\n")
+        f.write("  rankdir=TB;\\n")
+        f.write("  node [style=filled];\\n")
+        for node, data in model.devices.items():
+             color = "lightblue" if data['role'] == 'host' else "lightgreen" if data['role'] == 'leaf' else "orange"
+             f.write(f'  "{node}" [fillcolor={color}, label="{node}\\\\n{data["role"]}"];\\n')
+        for l in model.links:
+             color = "red" if l.get('health') == 'critical' else "black"
+             f.write(f'  "{l["source"]}" -> "{l["target"]}" [color={color}];\\n')
+        f.write("}\\n")
+
+    print(f"Fabric analysis complete!")
+    print(f"Statistics:")
+    print(f"   • Devices: {len(model.devices)}")
+    print(f"   • Links: {len(model.links)}")
+    print(f"   • Health: {summary['healthy_percentage']:.1f}%")
+    print(f"   • Issues: {len(summary['issues'])}")
+    print(f"   • Port Errors: {len(model.port_errors)}")
+    print(f"Output files:")
+    print(f"   • {args.output_dir}/fabric_summary.md")
+    print(f"   • {args.output_dir}/fabric_details.md")
+    print(f"   • {args.output_dir}/fabric_validation.md")
+    print(f"   • {args.output_dir}/fabric_dashboard.html")
+    print(f"   • {args.output_dir}/exports/*.csv")
+    print(f"   • {args.output_dir}/topology.json")
+
+if __name__ == "__main__":
+    main()

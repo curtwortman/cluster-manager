@@ -155,14 +155,25 @@
         content: "{{ hostvars | to_nice_json }}"
         dest: "{{ local_results_dir }}/raw_data/hostvars_dump.json"
 
-    - name: Execute Advanced Fabric Analytics Engine
+    - name: Execute Fabric Discovery
+      command: >
+        python3 scripts/fabric_discovery.py
+        --input {{ local_results_dir }}/raw_data/hostvars_dump.json
+        --output-dir {{ local_results_dir }}
+      register: discovery_out
+
+    - name: Display Discovery Summary
+      debug:
+        msg: "{{ discovery_out.stdout_lines }}"
+
+    - name: Execute Deep Dive Validation
       command: >
         python3 scripts/fabric_analyzer.py
-        --input {{ local_results_dir }}/raw_data/hostvars_dump.json
+        --features {{ local_results_dir }}/topology.json
         --output-dir {{ local_results_dir }}
       register: analyzer_out
 
-    - name: Display Analytics Summary
+    - name: Display Validation Summary
       debug:
         msg: "{{ analyzer_out.stdout_lines }}"
 
@@ -184,7 +195,7 @@
           - "==============================================================="
           - "Interactive Dashboard: {{ local_results_dir }}/fabric_dashboard.html"
           - "Executive Summary: {{ local_results_dir }}/fabric_summary.md"
+          - "Validation Report: {{ local_results_dir }}/fabric_validation.md"
           - "Topology Graph (Render with: dot -Tsvg): {{ local_results_dir }}/topology_debug.dot"
-          - "ASCII Diagram: {{ local_results_dir }}/topology_ascii.txt"
           - "Structured Data: {{ local_results_dir }}/topology.json"
           - "==============================================================="

@@ -1,0 +1,1300 @@
+#!/usr/bin/env python3
+"""
+Fabric Dashboard Generator
+Separated from fabric_analyzer.py for modularity and JSON-first workflow.
+Enhanced with CSV data drill-down capabilities.
+"""
+
+import json
+import os
+from collections import defaultdict
+from datetime import datetime
+
+def calculate_link_status_color(link):
+    """
+    Calculate status color based on merged stats.
+    Red: FEC Uncorr > 0, Tx/Rx Bad > 0, Speed != 400G, Link != UP
+    Yellow: Tx/Rx Pause > 0
+    Green: Otherwise
+    """
+    details = link.get('details', {})
+    host_stats = details.get('Host Statistics', {})
+    switch_stats = details.get('Switch Statistics', {})
+
+    def get_int(d, k):
+        try: return int(float(d.get(k, 0)))
+        except: return 0
+
+    # 1. Check RED Conditions
+    # FEC Uncorrection (Host only mostly)
+    if get_int(host_stats, 'FEC Uncorr') > 0: return 'red'
+
+    # Bad Packets (Host)
+    if get_int(host_stats, 'TxBad') > 0 or get_int(host_stats, 'RxBad') > 0: return 'red'
+
+    # Error Packets (Switch)
+    if get_int(switch_stats, 'RX Error') > 0 or get_int(switch_stats, 'TX Error') > 0: return 'red'
+
+    # Speed Check (Host side 400G is usually 400000 or similar, Switch "400G")
+    # Simplify: If speed is reported and not containing "400", flag it.
+    # Note: Host reports Speed='400000', Switch reports Speed='400G' or '400000'.
+    speed = str(link.get('speed', 'Unknown'))
+    if '400' not in speed and speed != 'Unknown':
+         # Check host identity speed if available
+         h_speed = str(details.get('Host Interface', {}).get('Speed', ''))
+         if '400' not in h_speed and h_speed != 'N/A' and h_speed != '':
+              return 'red'
+         # If switch speed is definitely not 400 (e.g. 100G)
+         if speed != 'Unknown': return 'red'
+
+    # Link Status
+    status = str(link.get('status', 'Unknown')).lower()
+    if status not in ['up', 'active', 'connected']:
+         # Double check host side
+         h_status = str(details.get('Host Interface', {}).get('Link', '')).lower()
+         if h_status not in ['up', 'active', 'connected', 'unknown', '']: # 'unknown' fallback
+             return 'red'
+         if status != 'unknown': return 'red'
+
+    # 2. Check YELLOW Conditions
+    # Pause Frames
+    if get_int(host_stats, 'TxPause') > 0 or get_int(host_stats, 'RxPause') > 0: return 'yellow'
+
+    return 'green'
+
+def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf_rail_map, output_dir):
+    """Generate interactive HTML dashboard with embedded CSV data."""
+    path = os.path.join(output_dir, "fabric_dashboard.html")
+
+    # Load CSV data to embed in HTML (avoids CORS issues with file:// protocol)
+    import csv
+    csv_data_embedded = {}
+    csv_files = ['devices', 'links', 'issues', 'port_errors']
+
+    for csv_file in csv_files:
+        csv_path = os.path.join(output_dir, 'exports', f'{csv_file}.csv')
+        if os.path.exists(csv_path):
+            with open(csv_path, 'r') as f:
+                reader = csv.DictReader(f)
+                csv_data_embedded[csv_file] = list(reader)
+        else:
+            csv_data_embedded[csv_file] = []
+
+    csv_data_json = json.dumps(csv_data_embedded)
+
+
+    # Ensure all link endpoints are included in nodes
+    viz_nodes = set(devices.keys())
+    for l in links:
+        viz_nodes.add(l['source'])
+        viz_nodes.add(l['target'])
+
+    nodes_list = []
+    for n in viz_nodes:
+        if n in devices:
+            nodes_list.append({"id": n, "group": devices[n]['role']})
+        else:
+            nodes_list.append({"id": n, "group": "external"})
+
+    nodes_json = json.dumps(nodes_list)
+    links_json = json.dumps([{
+        "source": l['source'],
+        "target": l['target'],
+        "value": 1,
+        "health": l.get('health', 'unknown'),
+        "speed": str(l.get('speed', 'Unknown')),
+        "rail": l.get('rail', 'N/A')
+    } for l in links])
+
+    # Prepare rail balance data
+    rail_data = []
+    for leaf in sorted(leaf_rail_map.keys()):
+        rails = leaf_rail_map[leaf]
+        # Handle dict keys being strings in JSON but ints in original code if loaded from JSON
+        # Safely get rail counts assuming keys 0,1,2,3
+        r0 = rails.get(0) or rails.get('0') or 0
+        r1 = rails.get(1) or rails.get('1') or 0
+        r2 = rails.get(2) or rails.get('2') or 0
+        r3 = rails.get(3) or rails.get('3') or 0
+
+        rail_data.append({
+            'leaf': leaf,
+            'rail0': r0,
+            'rail1': r1,
+            'rail2': r2,
+            'rail3': r3
+        })
+    rail_json = json.dumps(rail_data)
+
+    # Prepare Connection Details Data
+    adj_details = defaultdict(lambda: defaultdict(list))
+    total_conns = defaultdict(int)
+
+    unique_links = {}
+    for l in links:
+        # Deduplicate based on physical link endpoints (direction agnostic)
+        endpoints = sorted([(l['source'], l['source_port']), (l['target'], l['target_port'])])
+        key = tuple(endpoints)
+
+        if key not in unique_links:
+            unique_links[key] = {
+                'source': endpoints[0][0],
+                'source_port': endpoints[0][1],
+                'target': endpoints[1][0],
+                'target_port': endpoints[1][1],
+                'details': l.get('details', {}).copy()
+            }
+        else:
+             # Merge details if available
+             if l.get('details'):
+                 unique_links[key]['details'].update(l['details'])
+
+    for l in unique_links.values():
+        src, dst = l['source'], l['target']
+        # Add to both sides
+        adj_details[src][dst].append({
+            'local': l['source_port'],
+            'remote': l['target_port'],
+            'details': l['details']
+        })
+        adj_details[dst][src].append({
+            'local': l['target_port'],
+            'remote': l['source_port'],
+            'details': l['details']
+        })
+        total_conns[src] += 1
+        total_conns[dst] += 1
+
+    breakdown_data = []
+    role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
+    def get_sort_key(dev_name):
+        role = devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+            short = dev_name.split('.')[0]
+            role = devices.get(short, {}).get('role', 'unknown')
+        return (role_priority.get(role, 99), dev_name)
+
+    for dev in sorted(adj_details.keys(), key=get_sort_key):
+        role = devices.get(dev, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = dev.split('.')[0]
+             role = devices.get(short, {}).get('role', 'unknown')
+
+        neighbors = []
+        for neighbor, connections in sorted(adj_details[dev].items()):
+             n_role = devices.get(neighbor, {}).get('role', 'unknown')
+             if n_role == 'unknown':
+                 n_role = devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
+
+             # formatting port pairs with details
+             port_pairs = []
+             for c in connections:
+                 port_item = {'details': c['details']}
+                 if role == 'host':
+                     h_details = c['details'].get('Host Interface', {})
+                     port_item['type'] = 'host'
+                     port_item['local'] = c['local']
+                     port_item['remote'] = c['remote']
+                     port_item['rdma'] = h_details.get('RDMA Dev', 'N/A')
+                     port_item['ip'] = h_details.get('IP Address', 'N/A')
+                     port_item['label'] = f"{c['local']}"
+                 else:
+                     port_item['type'] = 'switch'
+                     port_item['label'] = f"{c['local']} <-> {c['remote']}"
+
+                 # Calculate Status Color
+                 tmp_link = {
+                     'details': c['details'],
+                     'speed': c['details'].get('Switch Port', {}).get('Speed', 'Unknown'),
+                     'status': c['details'].get('Switch Port', {}).get('Status', 'Unknown')
+                 }
+                 port_item['status_color'] = calculate_link_status_color(tmp_link)
+
+                 port_pairs.append(port_item)
+
+             # Sort by label
+             port_pairs.sort(key=lambda x: x['label'])
+
+             neighbors.append({
+                 "name": neighbor,
+                 "role": n_role,
+                 "links": len(connections),
+                 "ports": port_pairs
+             })
+
+        breakdown_data.append({
+            "device": dev,
+            "role": role.upper(),
+            "total": total_conns[dev],
+            "neighbors": neighbors
+        })
+    breakdown_json = json.dumps(breakdown_data)
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Fabric Dashboard</title>
+    <meta charset="UTF-8">
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        :root {{
+            --bg-color: #1a1a1a;
+            --header-bg: #2a2a2a;
+            --card-bg: #2a2a2a;
+            --text-color: #e5e5e5;
+            --text-muted: #9ca3af;
+            --border-color: #404040;
+            --shadow-color: rgba(0,0,0,0.5);
+            --gradient: linear-gradient(135deg, #1a1a1a 0%, #2a2a2a 100%);
+            --th-bg: #353535;
+            --tr-hover: #404040;
+            --link-color: #6b7280;
+            --rail-text-color: #ffffff;
+        }}
+
+        summary::-webkit-details-marker {{
+            display: none;
+        }}
+        .custom-marker {{
+            display: inline-block;
+            margin-right: 8px;
+            color: var(--text-muted);
+            font-size: 0.8em;
+            transition: transform 0.2s;
+        }}
+        details[open] > summary > .custom-marker {{
+            transform: rotate(90deg);
+        }}
+
+        body.light-mode {{
+            --bg-color: #f0f2f5;
+            --header-bg: #ffffff;
+            --card-bg: #ffffff;
+            --text-color: #334155;
+            --text-muted: #64748b;
+            --border-color: #e2e8f0;
+            --shadow-color: rgba(0,0,0,0.1);
+            --gradient: linear-gradient(135deg, #f0f2f5 0%, #e2e8f0 100%);
+            --th-bg: #f8f9fa;
+            --tr-hover: #f8f9fa;
+            --link-color: #94a3b8;
+            --rail-text-color: #1e293b;
+        }}
+
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        body {{
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: var(--gradient);
+            color: var(--text-color);
+            min-height: 100vh;
+            padding: 20px;
+            transition: background 0.3s, color 0.3s;
+        }}
+        .container {{ max-width: 1600px; margin: 0 auto; }}
+        .header {{
+            background: var(--header-bg);
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px var(--shadow-color);
+            margin-bottom: 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        h1 {{ color: var(--text-color); font-size: 32px; }}
+        h3 {{ color: var(--text-color); margin-bottom: 20px; font-size: 20px; }}
+        .timestamp {{ color: var(--text-muted); font-size: 14px; }}
+        .stats-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }}
+        .card {{
+            background: var(--card-bg);
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px var(--shadow-color);
+            transition: transform 0.2s, box-shadow 0.2s;
+            cursor: pointer;
+            user-select: none;
+        }}
+        .card:hover {{
+            transform: translateY(-5px);
+            box-shadow: 0 8px 25px var(--shadow-color);
+        }}
+        .card:active {{
+            transform: translateY(-2px);
+        }}
+        .metric {{
+            font-size: 36px;
+            font-weight: bold;
+            color: var(--text-color);
+            margin-bottom: 8px;
+        }}
+        .label {{
+            color: var(--text-muted);
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }}
+        .graph-container {{
+            background: var(--card-bg);
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px var(--shadow-color);
+            border: 1px solid var(--border-color);
+        }}
+
+        .heatmap-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 20px;
+            margin-bottom: 20px;
+        }}
+
+        .heatmap-wrapper {{
+            flex: 1;
+            min-width: 300px;
+            background: var(--card-bg);
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 4px 6px var(--shadow-color);
+            border: 1px solid var(--border-color);
+            display: flex;
+            flex-direction: column;
+        }}
+        #network-graph {{ width: 100%; height: 600px; }}
+        .legend {{
+            display: flex;
+            gap: 20px;
+            margin-top: 15px;
+            flex-wrap: wrap;
+        }}
+        .legend-item {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: var(--text-muted);
+        }}
+        .legend-dot {{
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }}
+        #rail-heatmap {{ margin-top: 20px; }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+            color: var(--text-color);
+        }}
+        th, td {{
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid var(--border-color);
+        }}
+        th {{
+            background: var(--th-bg);
+            font-weight: 600;
+            color: var(--text-color);
+        }}
+        tr:hover {{ background: var(--tr-hover); }}
+        .rail-cell {{
+            padding: 8px 12px;
+            border-radius: 6px;
+            text-align: center;
+            font-weight: 600;
+            color: var(--rail-text-color);
+        }}
+        .collapsible {{
+            background-color: var(--card-bg);
+            color: var(--text-color);
+            cursor: pointer;
+            padding: 18px;
+            width: 100%;
+            border: 1px solid var(--border-color);
+            text-align: left;
+            outline: none;
+            font-size: 15px;
+            border-radius: 6px;
+            transition: 0.2s;
+            margin-bottom: 5px;
+            font-weight: 600;
+        }}
+        .active, .collapsible:hover {{
+            background-color: var(--th-bg);
+        }}
+        .content {{
+            padding: 0 18px;
+            display: none;
+            overflow: hidden;
+            background-color: var(--card-bg);
+            margin-top: 10px;
+            border-top: 1px solid var(--border-color);
+        }}
+        .rail-balanced {{ background: #10b981; }}
+        .rail-warning {{ background: #f59e0b; }}
+        .rail-critical {{ background: #ef4444; }}
+
+        button#theme-toggle {{
+            background: var(--border-color);
+            color: var(--text-color);
+            border: none;
+            padding: 10px 14px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 20px;
+            line-height: 1;
+            transition: background 0.3s, transform 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }}
+        button#theme-toggle:hover {{
+            background: var(--text-muted);
+            transform: scale(1.1);
+        }}
+
+        /* Modal Styles */
+        .modal {{
+            display: none;
+            position: fixed;
+            z-index: 1000;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            overflow: auto;
+            background-color: rgba(0, 0, 0, 0.7);
+            animation: fadeIn 0.2s;
+        }}
+        .modal-content {{
+            background-color: var(--card-bg);
+            margin: 3% auto;
+            padding: 0;
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            width: 90%;
+            max-width: 1200px;
+            max-height: 85vh;
+            box-shadow: 0 10px 50px var(--shadow-color);
+            animation: slideDown 0.3s;
+            display: flex;
+            flex-direction: column;
+        }}
+        .modal-header {{
+            padding: 20px 30px;
+            background: var(--header-bg);
+            border-bottom: 1px solid var(--border-color);
+            border-radius: 12px 12px 0 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }}
+        .modal-header h2 {{
+            margin: 0;
+            color: var(--text-color);
+        }}
+        .modal-body {{
+            padding: 20px 30px;
+            overflow-y: auto;
+            flex: 1;
+        }}
+        .close {{
+            color: var(--text-muted);
+            font-size: 32px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: color 0.2s;
+        }}
+        .close:hover {{
+            color: var(--text-color);
+        }}
+        .csv-table {{
+            width: 100%;
+            font-size: 13px;
+        }}
+        .csv-table th {{
+            position: sticky;
+            top: 0;
+            background: var(--th-bg);
+            z-index: 10;
+        }}
+        @keyframes fadeIn {{
+            from {{ opacity: 0; }}
+            to {{ opacity: 1; }}
+        }}
+        @keyframes slideDown {{
+            from {{ transform: translateY(-50px); opacity: 0; }}
+            to {{ transform: translateY(0); opacity: 1; }}
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div>
+                <h1>Network Fabric Dashboard</h1>
+                <p class="timestamp">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
+            </div>
+            <button id="theme-toggle" onclick="toggleTheme()" title="Toggle theme">☀</button>
+        </div>
+
+        <div class="stats-grid">
+            <div class="card" onclick="showModal('devices')">
+                <div class="metric">{len(devices)}</div>
+                <div class="label">Total Devices</div>
+            </div>
+            <div class="card" onclick="showModal('links')">
+                <div class="metric">{len(links)}</div>
+                <div class="label">Total Links</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
+                <div class="label" style="cursor: default;">Health Score</div>
+            </div>
+            <div class="card" onclick="showModal('issues')">
+                <div class="metric" style="color: #ef4444">{summary['critical']}</div>
+                <div class="label">Critical Issues</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #f59e0b">{summary['warnings']}</div>
+                <div class="label" style="cursor: default;">Warnings</div>
+            </div>
+            <div class="card" onclick="showModal('port_errors')">
+                <div class="metric" style="color: #8b5cf6">{port_errors_count}</div>
+                <div class="label">Port Errors</div>
+            </div>
+        </div>
+
+        <div class="graph-container">
+            <h3>Network Topology</h3>
+            <div id="network-graph"></div>
+            <div class="legend">
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #3b82f6"></div>
+                    <span>Host</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #10b981"></div>
+                    <span>Leaf</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #f59e0b"></div>
+                    <span>Spine</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #ef4444"></div>
+                    <span>Superspine</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #9ca3af"></div>
+                    <span>External/Unknown</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: var(--link-color); border: 1px solid var(--text-muted)"></div>
+                    <span>Healthy Link</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-dot" style="background: #ef4444"></div>
+                    <span>Critical Link</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="heatmap-row">
+            <div class="heatmap-wrapper">
+                <h3>Switch Connectivity</h3>
+                <div id="connectivity-matrix" style="overflow-x: auto; padding-top: 10px;"></div>
+                <div id="switch-stats" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
+            </div>
+
+            <div class="heatmap-wrapper">
+                <h3>Host Connectivity</h3>
+                <div id="host-matrix" style="overflow-x: auto; padding-top: 10px;"></div>
+                <div id="host-stats" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
+            </div>
+
+            <div class="heatmap-wrapper">
+                <h3>Rail Balance</h3>
+                <div id="rail-heatmap" style="overflow-x: auto; padding-top: 10px;"></div>
+                <div id="rail-info" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
+            </div>
+        </div>
+
+        <div class="graph-container">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                <h3>Connection Details</h3>
+                <div>
+                     <button onclick="expandAll()" style="padding: 5px 12px; cursor: pointer; border: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-color); border-radius: 4px; font-weight: bold; font-size: 1.2em;" title="Expand All">+</button>
+                     <button onclick="collapseAll()" style="padding: 5px 12px; cursor: pointer; border: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-color); border-radius: 4px; font-weight: bold; font-size: 1.2em;" title="Collapse All">-</button>
+                </div>
+            </div>
+            <div id="breakdown-list"></div>
+        </div>
+    </div>
+
+    <!-- Modal -->
+    <div id="csvModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="modalTitle">Data Details</h2>
+                <span class="close" onclick="closeModal()">&times;</span>
+            </div>
+            <div class="modal-body" id="modalBody">
+                <p style="text-align: center; color: var(--text-muted);">Loading...</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const nodes = {nodes_json};
+        const links = {links_json};
+        const railData = {rail_json};
+        const breakdownData = {breakdown_json};
+        const csvData = {csv_data_json};
+
+        // CSV Modal Functions
+        function showModal(type) {{
+            const modal = document.getElementById('csvModal');
+            const modalTitle = document.getElementById('modalTitle');
+            const modalBody = document.getElementById('modalBody');
+
+            modal.style.display = 'block';
+
+            const titles = {{
+                'devices': 'Device Inventory',
+                'links': 'Link Details',
+                'issues': 'Critical Issues',
+                'port_errors': 'Port Error Details'
+            }};
+
+            modalTitle.textContent = titles[type] || 'Data Details';
+            modalBody.innerHTML = '<p style="text-align: center; color: var(--text-muted);">Loading...</p>';
+
+            // Use embedded CSV data
+            setTimeout(() => {{
+                if (csvData[type] && csvData[type].length > 0) {{
+                    modalBody.innerHTML = arrayToTable(csvData[type]);
+                }} else {{
+                    modalBody.innerHTML = '<p style="color: var(--text-muted);">No data available</p>';
+                }}
+            }}, 100);
+        }}
+        // Render Rail Balance Matrix
+        function renderRailBalanceMatrix() {{
+            if (!railData || railData.length === 0) {{
+                document.getElementById('rail-heatmap').innerHTML = '<p style="color:var(--text-muted)">No rail data available</p>';
+                document.getElementById('rail-info').innerHTML = '';
+                return;
+            }}
+
+            let balancedCount = 0;
+            let imbalancedCount = 0;
+
+            // Simple table
+            let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em; border: 1px solid var(--border-color);">';
+
+            // Header: Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3
+            html += '<thead><tr>';
+            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color);">Leaf Switch</th>';
+            const rails = [0, 1, 2, 3];
+            rails.forEach(r => {{
+                html += '<th style="background: var(--th-bg); padding: 8px; text-align: center; border: 1px solid var(--border-color);">Rail ' + r + '</th>';
+            }});
+            html += '</tr></thead><tbody>';
+
+            railData.forEach(row => {{
+                html += '<tr>';
+                html += '<td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: #10b981; border: 1px solid var(--border-color);">' + row.leaf + '</td>';
+
+                rails.forEach(r => {{
+                    const count = row['rail' + r] || 0;
+                    let bg = '';
+                    let text = 'var(--text-muted)';
+                    let weight = 'normal';
+
+                    if (count > 0) {{
+                        const intensity = Math.min(count / 8, 1);
+                         if (document.body.classList.contains('light-mode')) {{
+                             bg = 'rgba(100, 116, 139, ' + (0.2 + (intensity * 0.8)) + ')';
+                         }} else {{
+                             bg = 'rgba(148, 163, 184, ' + (0.2 + (intensity * 0.7)) + ')';
+                         }}
+                        text = document.body.classList.contains('light-mode') ? '#fff' : '#000';
+                        weight = 'bold';
+                    }} else {{
+                        text = 'rgba(128,128,128,0.2)';
+                    }}
+
+                    html += '<td style="background: ' + bg + '; color: ' + text + '; font-weight: ' + weight + '; text-align: center; border: 1px solid var(--border-color); padding: 6px;">' + count + '</td>';
+                }});
+                html += '</tr>';
+            }});
+            html += '</tbody></table>';
+
+            document.getElementById('rail-heatmap').innerHTML = html;
+
+            // Update Stats UI
+            railData.forEach(row => {{
+                const counts = [row.rail0, row.rail1, row.rail2, row.rail3].filter(v => v > 0);
+                if (counts.length > 0) {{
+                    const max = Math.max(...counts);
+                    const min = Math.min(...counts);
+                    if (max - min > 1) {{
+                        imbalancedCount++;
+                    }} else {{
+                        balancedCount++;
+                    }}
+                }} else {{
+                    balancedCount++;
+                }}
+            }});
+
+            document.getElementById('rail-info').innerHTML = `
+                <div><strong>Balanced Leaf:</strong> ${{balancedCount}} | <strong>Imbalanced:</strong> ${{imbalancedCount}}</div>
+            `;
+        }}
+        function closeModal() {{
+            document.getElementById('csvModal').style.display = 'none';
+        }}
+
+        // Close modal when clicking outside
+        window.onclick = function(event) {{
+            const modal = document.getElementById('csvModal');
+            if (event.target == modal) {{
+                closeModal();
+            }}
+        }}
+
+        // Convert array of objects to HTML table
+        function arrayToTable(data) {{
+            if (!data || data.length === 0) return '<p>No data available</p>';
+
+            const headers = Object.keys(data[0]);
+            let html = '<table class="csv-table"><thead><tr>';
+
+            // Header row
+            headers.forEach(header => {{
+                html += `<th>${{header}}</th>`;
+            }});
+            html += '</tr></thead><tbody>';
+
+            // Data rows (limit to first 1000 for performance)
+            const maxRows = Math.min(data.length, 1000);
+            for (let i = 0; i < maxRows; i++) {{
+                html += '<tr>';
+                headers.forEach(header => {{
+                    const value = data[i][header] || '';
+                    html += `<td>${{value}}</td>`;
+                }});
+                html += '</tr>';
+            }}
+
+            html += '</tbody></table>';
+
+            if (data.length > 1000) {{
+                html += `<p style="margin-top: 10px; color: var(--text-muted); font-style: italic;">Showing first 1000 rows of ${{data.length}} total</p>`;
+            }}
+
+            return html;
+        }}
+
+        // Theme Toggle
+        function toggleTheme() {{
+            document.body.classList.toggle('light-mode');
+            const btn = document.getElementById('theme-toggle');
+            if (document.body.classList.contains('light-mode')) {{
+                btn.innerHTML = '&#9680;';  // Black circle (dark mode icon)
+                btn.title = 'Switch to dark mode';
+                updateGraphColors('#94a3b8');
+            }} else {{
+                btn.innerHTML = '&#9675;';  // White circle (light mode icon)
+                btn.title = 'Switch to light mode';
+                updateGraphColors('#64748b');
+            }}
+        }}
+
+        // Render Breakdown
+        const bdList = document.getElementById('breakdown-list');
+        breakdownData.forEach(dev => {{
+            // Calculate rollup status for device level
+            let devWorstStatus = 'green';
+            dev.neighbors.forEach(n => {{
+                n.ports.forEach(p => {{
+                    if (p.status_color === 'red') devWorstStatus = 'red';
+                    else if (p.status_color === 'yellow' && devWorstStatus !== 'red') devWorstStatus = 'yellow';
+                }});
+            }});
+
+            const details = document.createElement('details');
+            details.className = 'level-1';
+            details.style.cssText = "margin-bottom: 8px; border: 1px solid var(--border-color); border-radius: 6px; overflow: hidden;";
+
+            const summary = document.createElement('summary');
+            summary.style.cssText = "padding: 12px 15px; background: var(--th-bg); cursor: pointer; display: flex; align-items: center; justify-content: space-between; outline: none;";
+
+            const devStatusDot = `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background-color:${{devWorstStatus === 'red' ? '#ef4444' : devWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{devWorstStatus}}"></span>`;
+
+            summary.innerHTML = `
+                <div>
+                    <strong>${{dev.device}}</strong>
+                    <span style="font-size: 0.85em; opacity: 0.8; margin-left: 8px; background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 4px;">${{dev.role}}</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span style="font-size: 0.9em; font-weight: 600;">${{dev.total}} Links</span>
+                    ${{devStatusDot}}
+                </div>
+            `;
+
+            const content = document.createElement('div');
+            content.style.cssText = "padding: 15px; background: var(--card-bg); border-top: 1px solid var(--border-color);";
+
+            dev.neighbors.forEach(n => {{
+                // Calculate rollup status for neighbor level
+                let neighborWorstStatus = 'green';
+                n.ports.forEach(p => {{
+                    if (p.status_color === 'red') neighborWorstStatus = 'red';
+                    else if (p.status_color === 'yellow' && neighborWorstStatus !== 'red') neighborWorstStatus = 'yellow';
+                }});
+
+                // Neighbor Block
+                const nBlock = document.createElement('details');
+                nBlock.className = 'level-2';
+                nBlock.style.cssText = "margin-bottom: 8px; padding-left: 10px;";
+
+                const nSummary = document.createElement('summary');
+                nSummary.style.cssText = "cursor: pointer; outline: none; margin-bottom: 5px; color: var(--text-color); display: flex; justify-content: space-between; align-items: center;";
+
+                const neighborStatusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{neighborWorstStatus === 'red' ? '#ef4444' : neighborWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{neighborWorstStatus}}"></span>`;
+
+                nSummary.innerHTML = `
+                    <div>
+                        <strong>${{n.name}}</strong>
+                        <span style="color: var(--text-muted); font-size: 0.85em;">(${{n.role}})</span>:
+                        ${{n.links}} links
+                    </div>
+                    ${{neighborStatusDot}}
+                `;
+
+                const nContent = document.createElement('div');
+                nContent.style.cssText = "padding-left: 35px; font-size: 0.9em; color: var(--text-muted); margin-bottom: 10px;";
+
+                // Port mapping pairs
+                nContent.innerHTML = n.ports.map(p => {{
+                    let statusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{p.status_color === 'red' ? '#ef4444' : p.status_color === 'yellow' ? '#f59e0b' : '#10b981'}};" title="Status: ${{p.status_color}}"></span>`;
+
+                    let displayHtml = p.label;
+                    if (p.type === 'host') {{
+                         displayHtml = `<div style="display: grid; grid-template-columns: 80px 80px 120px 20px 1fr 20px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                            <span style="font-weight:600; color: #a5b4fc;">${{p.local}}</span>
+                                            <span style="color: #60a5fa;">${{p.rdma}}</span>
+                                            <span style="color: #c084fc;">${{p.ip}}</span>
+                                            <span style="color: #94a3b8;">&harr;</span>
+                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                            ${{statusDot}}
+                                        </div>`;
+                    }} else {{
+                         displayHtml = `<div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                            <span>${{p.label}}</span>
+                                            ${{statusDot}}
+                                        </div>`;
+                    }}
+
+                    if (p.details && Object.keys(p.details).length > 0) {{
+                         const rows = Object.entries(p.details).map(([k, v]) => {{
+                             if (typeof v === 'object' && v !== null) {{
+                                  // Nested object (e.g. Port Statistics)
+                                  const subRows = Object.entries(v).map(([sk, sv]) => `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color);"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`).join('');
+                                  return `<div style="margin-top: 8px; margin-bottom: 8px;">
+                                            <details open>
+                                                <summary style="opacity: 0.9; color: var(--text-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
+                                                <div style="background: rgba(128,128,128,0.1); border-radius: 4px; padding: 8px; margin-top: 4px; color: var(--text-color);">${{subRows}}</div>
+                                            </details>
+                                          </div>`;
+                             }}
+                             return `<div style="margin-bottom: 2px; color: var(--text-color);"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
+                         }}).join('');
+                         const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em; color: var(--text-color);">${{rows}}</div>`;
+                         return `<details class="level-3" style="margin-bottom: 4px;">
+                                     <summary style="display: flex; align-items: center; cursor: pointer; outline: none; padding: 2px 0; width: 100%; list-style: none;">
+                                         <span class="custom-marker">&#9654;</span>
+                                         ${{displayHtml}}
+                                     </summary>
+                                     ${{detailBlock}}
+                                 </details>`;
+                    }} else {{
+                         return `<div style="padding: 2px 0; width: 100%;">${{displayHtml}}</div>`;
+                    }}
+                }}).join('');
+
+                nBlock.appendChild(nSummary);
+                nBlock.appendChild(nContent);
+                content.appendChild(nBlock);
+            }});
+
+            details.appendChild(summary);
+            details.appendChild(content);
+            bdList.appendChild(details);
+        }});
+
+        // Progressive Multi-level Expand/Collapse Functions
+        let currentExpandLevel = 0; // Track current expansion depth
+
+        function expandAll() {{
+            currentExpandLevel++;
+
+            if (currentExpandLevel === 1) {{
+                // First click: expand level-1 (devices)
+                const level1 = document.querySelectorAll('details.level-1');
+                level1.forEach(el => el.open = true);
+            }} else if (currentExpandLevel === 2) {{
+                // Second click: expand level-2 (neighbors)
+                const level2 = document.querySelectorAll('details.level-2');
+                level2.forEach(el => el.open = true);
+            }} else {{
+                // Third+ click: expand level-3 (port details)
+                const level3 = document.querySelectorAll('details.level-3');
+                level3.forEach(el => el.open = true);
+                currentExpandLevel = 3; // Cap at level 3
+            }}
+        }}
+
+        function collapseAll() {{
+            if (currentExpandLevel === 0) {{
+                // Already fully collapsed, do nothing
+                return;
+            }}
+
+            if (currentExpandLevel === 3) {{
+                // First collapse: close level-3 (port details)
+                const level3 = document.querySelectorAll('details.level-3');
+                level3.forEach(el => el.open = false);
+                currentExpandLevel = 2;
+            }} else if (currentExpandLevel === 2) {{
+                // Second collapse: close level-2 (neighbors)
+                const level2 = document.querySelectorAll('details.level-2');
+                level2.forEach(el => el.open = false);
+                currentExpandLevel = 1;
+            }} else if (currentExpandLevel === 1) {{
+                // Third collapse: close level-1 (devices)
+                const level1 = document.querySelectorAll('details.level-1');
+                level1.forEach(el => el.open = false);
+                currentExpandLevel = 0;
+            }}
+        }}
+
+        // D3 Network Graph
+        const width = document.getElementById('network-graph').clientWidth;
+        const height = 600;
+
+        const svg = d3.select("#network-graph").append("svg")
+            .attr("width", width)
+            .attr("height", height);
+
+        const simulation = d3.forceSimulation(nodes)
+            .force("link", d3.forceLink(links).id(d => d.id).distance(100))
+            .force("charge", d3.forceManyBody().strength(-300))
+            .force("center", d3.forceCenter(width / 2, height / 2))
+            .force("collision", d3.forceCollide().radius(20));
+
+        const link = svg.append("g")
+            .selectAll("line")
+            .data(links)
+            .join("line")
+            .attr("stroke", d => d.health === 'critical' ? '#ef4444' : '#64748b')
+            .attr("stroke-width", d => d.health === 'critical' ? 3 : 1.5)
+            .attr("stroke-opacity", 0.6);
+
+        const node = svg.append("g")
+            .selectAll("circle")
+            .data(nodes)
+            .join("circle")
+            .attr("r", d => d.group === 'host' ? 8 : 10)
+            .attr("fill", d => {{
+                if(d.group === 'host') return '#3b82f6';
+                if(d.group === 'leaf') return '#10b981';
+                if(d.group === 'spine') return '#f59e0b';
+                if(d.group === 'superspine') return '#ef4444';
+                return '#9ca3af';
+            }})
+            .attr("stroke", "#ffffff")
+            .attr("stroke-width", 2)
+            .call(d3.drag()
+                .on("start", dragstarted)
+                .on("drag", dragged)
+                .on("end", dragended));
+
+        node.append("title").text(d => `${{d.id}}\\nRole: ${{d.group}}`);
+
+        const labels = svg.append("g")
+            .selectAll("text")
+            .data(nodes)
+            .join("text")
+            .text(d => d.id)
+            .attr("font-size", 10)
+            .attr("dx", 12)
+            .attr("dy", 4)
+            .attr("fill", "#e2e8f0"); // Default text color
+
+        function updateGraphColors(linkColor) {{
+            // Update link color for non-critical links
+            link.attr("stroke", d => d.health === 'critical' ? '#ef4444' : linkColor);
+
+            // Update label text color based on mode
+            const textColor = document.body.classList.contains('light-mode') ? '#334155' : '#e2e8f0';
+            labels.attr("fill", textColor);
+        }}
+
+        simulation.on("tick", () => {{
+            link
+                .attr("x1", d => d.source.x)
+                .attr("y1", d => d.source.y)
+                .attr("x2", d => d.target.x)
+                .attr("y2", d => d.target.y);
+            node
+                .attr("cx", d => d.x)
+                .attr("cy", d => d.y);
+            labels
+                .attr("x", d => d.x)
+                .attr("y", d => d.y);
+        }});
+
+        function dragstarted(event) {{
+            if (!event.active) simulation.alphaTarget(0.3).restart();
+            event.subject.fx = event.subject.x;
+            event.subject.fy = event.subject.y;
+        }}
+
+        function dragged(event) {{
+            event.subject.fx = event.x;
+            event.subject.fy = event.y;
+        }}
+
+        function dragended(event) {{
+            if (!event.active) simulation.alphaTarget(0);
+            event.subject.fx = null;
+            event.subject.fy = null;
+        }}
+
+
+        // Render Connectivity Matrix
+        function renderConnectivityMatrix() {{
+            // Filter switch nodes only (exclude hosts)
+            const matrixNodes = nodes.filter(n => ['spine', 'superspine', 'leaf'].includes(n.group));
+
+            // Stats Calculations
+            const ssCount = matrixNodes.filter(n => n.group === 'superspine').length;
+            const sCount = matrixNodes.filter(n => n.group === 'spine').length;
+            const lCount = matrixNodes.filter(n => n.group === 'leaf').length;
+
+            // Calculate total switch-to-switch links
+            let totalSwitchLinks = 0;
+            links.forEach(l => {{
+                const sType = typeof l.source === 'object' ? l.source.group : nodes.find(n => n.id === l.source)?.group;
+                const tType = typeof l.target === 'object' ? l.target.group : nodes.find(n => n.id === l.target)?.group;
+                if (['spine', 'superspine', 'leaf'].includes(sType) && ['spine', 'superspine', 'leaf'].includes(tType)) {{
+                    totalSwitchLinks++;
+                }}
+            }});
+
+            // Update Stats UI
+            document.getElementById('switch-stats').innerHTML = `
+                <div><strong>SuperSpine:</strong> ${{ssCount}} | <strong>Spine:</strong> ${{sCount}} | <strong>Leaf:</strong> ${{lCount}}</div>
+                <div style="margin-top: 5px; color: var(--text-muted);"><strong>Total Switch Links:</strong> ${{totalSwitchLinks}}</div>
+            `;
+
+            // Sort: Superspine -> Spine -> Leaf -> Alphabetical
+            const roleOrder = {{'superspine': 1, 'spine': 2, 'leaf': 3}};
+            matrixNodes.sort((a, b) => {{
+                if (roleOrder[a.group] !== roleOrder[b.group]) return roleOrder[a.group] - roleOrder[b.group];
+                return a.id.localeCompare(b.id);
+            }});
+
+            // Initialize matrix
+            const matrix = {{}};
+            matrixNodes.forEach(row => {{
+                matrix[row.id] = {{}};
+                matrixNodes.forEach(col => {{
+                    matrix[row.id][col.id] = 0;
+                }});
+            }});
+
+            // Count links
+            links.forEach(l => {{
+                const s = typeof l.source === 'object' ? l.source.id : l.source;
+                const t = typeof l.target === 'object' ? l.target.id : l.target;
+
+                // Only count if both ends are in our switch list
+                if (matrix[s] && matrix[s][t] !== undefined) matrix[s][t]++;
+                if (matrix[t] && matrix[t][s] !== undefined) matrix[t][s]++;
+            }});
+
+            // Generate HTML Table
+            let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em;">';
+
+            // Header
+            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Device</th>';
+            matrixNodes.forEach(n => {{
+                let color = n.group === 'superspine' ? '#ef4444' : n.group === 'spine' ? '#f59e0b' : '#10b981';
+                html += `<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ${{color}}; width: 20px; white-space: nowrap;">${{n.id}}</div></th>`;
+            }});
+            html += '</tr></thead><tbody>';
+
+            // Rows
+            matrixNodes.forEach(row => {{
+                let rowColor = row.group === 'superspine' ? '#ef4444' : row.group === 'spine' ? '#f59e0b' : '#10b981';
+                html += `<tr><td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: ${{rowColor}}; border: 1px solid var(--border-color); white-space: nowrap;">${{row.id}}</td>`;
+
+                matrixNodes.forEach(col => {{
+                    const count = matrix[row.id][col.id];
+                    let bg = '';
+                    let text = 'var(--text-muted)';
+                    let weight = 'normal';
+
+                    if (row.id === col.id) {{
+                        bg = 'rgba(128,128,128,0.1)';
+                        text = 'transparent';
+                    }} else if (count > 0) {{
+                        // Heatmap intensity
+                        const intensity = Math.min(count / 12, 1);
+                        if (document.body.classList.contains('light-mode')) {{
+                             bg = `rgba(100, 116, 139, ${{0.2 + (intensity * 0.8)}})`;
+                        }} else {{
+                             bg = `rgba(148, 163, 184, ${{0.2 + (intensity * 0.7)}})`;
+                        }}
+                        text = document.body.classList.contains('light-mode') ? '#fff' : '#000';
+                        weight = 'bold';
+                    }} else {{
+                        text = 'rgba(128,128,128,0.2)';
+                    }}
+
+                    const cellContent = row.id === col.id ? '·' : (count > 0 ? count : '·');
+                    html += `<td style="background: ${{bg}}; color: ${{text}}; font-weight: ${{weight}}; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">${{cellContent}}</td>`;
+                }});
+                html += '</tr>';
+            }});
+            html += '</tbody></table>';
+
+            document.getElementById('connectivity-matrix').innerHTML = html;
+        }}
+
+        // Render Host Connectivity Matrix
+        function renderHostConnectivityMatrix() {{
+            const hostNodes = nodes.filter(n => n.group === 'host');
+            const leafNodes = nodes.filter(n => n.group === 'leaf');
+
+            // Sort
+            hostNodes.sort((a, b) => a.id.localeCompare(b.id));
+            leafNodes.sort((a, b) => a.id.localeCompare(b.id));
+
+            // Stats
+            const hostCount = hostNodes.length;
+            let totalHostLinks = 0;
+            const linksPerHost = {{}}; // Map host -> link count
+
+            links.forEach(l => {{
+                const sId = typeof l.source === 'object' ? l.source.id : l.source;
+                const tId = typeof l.target === 'object' ? l.target.id : l.target;
+
+                const sGroup = typeof l.source === 'object' ? l.source.group : nodes.find(n => n.id === sId)?.group;
+                const tGroup = typeof l.target === 'object' ? l.target.group : nodes.find(n => n.id === tId)?.group;
+
+                if ((sGroup === 'host' && tGroup === 'leaf') || (sGroup === 'leaf' && tGroup === 'host')) {{
+                    totalHostLinks++;
+                    const hostName = sGroup === 'host' ? sId : tId;
+                    linksPerHost[hostName] = (linksPerHost[hostName] || 0) + 1;
+                }}
+            }});
+
+            const avgLinks = Math.round(totalHostLinks / (hostCount || 1));
+
+            // Update Stats UI
+            document.getElementById('host-stats').innerHTML = `
+                <div><strong>Nodes:</strong> ${{hostCount}} | <strong>Links Per Node:</strong> ~${{avgLinks}}</div>
+                <div style="margin-top: 5px; color: var(--text-muted);"><strong>Total Host Links:</strong> ${{totalHostLinks}}</div>
+            `;
+
+            // Initialize Matrix
+            const matrix = {{}};
+            hostNodes.forEach(row => {{
+                matrix[row.id] = {{}};
+                leafNodes.forEach(col => {{
+                    matrix[row.id][col.id] = 0;
+                }});
+            }});
+
+            // Count Links
+            links.forEach(l => {{
+                const sId = typeof l.source === 'object' ? l.source.id : l.source;
+                const tId = typeof l.target === 'object' ? l.target.id : l.target;
+
+                if (matrix[sId] && matrix[sId][tId] !== undefined) matrix[sId][tId]++;
+                if (matrix[tId] && matrix[tId][sId] !== undefined) matrix[tId][sId]++;
+            }});
+
+            // Generate HTML
+            let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em;">';
+
+            // Header
+            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Host \\ Leaf</th>';
+            leafNodes.forEach(n => {{
+                html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: #10b981; width: 20px; white-space: nowrap;">' + n.id + '</div></th>';
+            }});
+            html += '</tr></thead><tbody>';
+
+            // Rows
+            hostNodes.forEach(row => {{
+                html += '<tr><td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: #3b82f6; border: 1px solid var(--border-color); white-space: nowrap;">' + row.id + '</td>';
+
+                leafNodes.forEach(col => {{
+                    const count = matrix[row.id][col.id];
+                    let bg = '';
+                    let text = 'var(--text-muted)';
+                    let weight = 'normal';
+
+                    if (count > 0) {{
+                        const intensity = Math.min(count / 4, 1); // Hosts usually have fewer links
+                        if (document.body.classList.contains('light-mode')) {{
+                             bg = 'rgba(100, 116, 139, ' + (0.2 + (intensity * 0.8)) + ')';
+                         }} else {{
+                             bg = 'rgba(148, 163, 184, ' + (0.2 + (intensity * 0.7)) + ')';
+                         }}
+                        text = document.body.classList.contains('light-mode') ? '#fff' : '#000';
+                        weight = 'bold';
+                    }} else {{
+                        text = 'rgba(128,128,128,0.2)';
+                    }}
+
+                    const cellContent = count > 0 ? count : '·';
+                    html += `<td style="background: ${{bg}}; color: ${{text}}; font-weight: ${{weight}}; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">${{cellContent}}</td>`;
+                }});
+                html += '</tr>';
+            }});
+            html += '</tbody></table>';
+
+            document.getElementById('host-matrix').innerHTML = html;
+        }}
+
+        // Initial render
+        renderConnectivityMatrix();
+        renderHostConnectivityMatrix();
+        renderRailBalanceMatrix();
+
+        // Re-render on theme toggle
+        const originalToggle = toggleTheme;
+        toggleTheme = function() {{
+             originalToggle();
+             renderConnectivityMatrix();
+             renderHostConnectivityMatrix();
+             renderRailBalanceMatrix();
+        }}
+    </script>
+</body>
+</html>
+"""
+    with open(path, 'w') as f:
+        f.write(html)
