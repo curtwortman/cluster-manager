@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Fabric Dashboard Generator
-Separated from fabric_analyzer.py for modularity and JSON-first workflow.
-Enhanced with CSV data drill-down capabilities.
+Fabric Interactive Dashboard Generator
+Constructs a single-pane-of-glass HTML visualization featuring D3.js topology
+graphs, connectivity heatmaps, rail balance matrices, and embedded markdown
+reports for deep-dive validation insights.
 """
 
 import json
@@ -81,6 +82,24 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             csv_data_embedded[csv_file] = []
 
     csv_data_json = json.dumps(csv_data_embedded)
+
+    # Load Markdown reports to embed
+    md_reports_embedded = {}
+    md_files = {
+        'summary': 'fabric_summary.md',
+        'details': 'fabric_details.md',
+        'validation': 'fabric_validation.md'
+    }
+
+    for key, filename in md_files.items():
+        md_path = os.path.join(output_dir, filename)
+        if os.path.exists(md_path):
+            with open(md_path, 'r') as f:
+                md_reports_embedded[key] = f.read()
+        else:
+            md_reports_embedded[key] = f"# {filename}\nReport not found. Please ensure discovery/analysis scripts have run."
+
+    md_data_json = json.dumps(md_reports_embedded)
 
 
     # Ensure all link endpoints are included in nodes
@@ -236,6 +255,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
     <title>Fabric Dashboard</title>
     <meta charset="UTF-8">
     <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <style>
         :root {{
             --bg-color: #1a1a1a;
@@ -531,6 +551,42 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             from {{ transform: translateY(-50px); opacity: 0; }}
             to {{ transform: translateY(0); opacity: 1; }}
         }}
+
+        /* Markdown Styles for Modal */
+        .markdown-content {{
+            line-height: 1.6;
+            color: var(--text-color);
+        }}
+        .markdown-content h1, .markdown-content h2, .markdown-content h3 {{
+            margin-top: 24px;
+            margin-bottom: 16px;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 8px;
+        }}
+        .markdown-content table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 16px;
+        }}
+        .markdown-content th, .markdown-content td {{
+            padding: 8px;
+            border: 1px solid var(--border-color);
+            text-align: left;
+        }}
+        .markdown-content th {{ background: var(--th-bg); }}
+        .markdown-content code {{
+            background: rgba(128,128,128,0.2);
+            padding: 2px 4px;
+            border-radius: 4px;
+            font-family: monospace;
+        }}
+        .markdown-content pre {{
+            background: rgba(128,128,128,0.1);
+            padding: 15px;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin-bottom: 16px;
+        }}
     </style>
 </head>
 <body>
@@ -552,10 +608,6 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 <div class="metric">{len(links)}</div>
                 <div class="label">Total Links</div>
             </div>
-            <div class="card">
-                <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
-                <div class="label" style="cursor: default;">Health Score</div>
-            </div>
             <div class="card" onclick="showModal('issues')">
                 <div class="metric" style="color: #ef4444">{summary['critical']}</div>
                 <div class="label">Critical Issues</div>
@@ -567,6 +619,10 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             <div class="card" onclick="showModal('port_errors')">
                 <div class="metric" style="color: #8b5cf6">{port_errors_count}</div>
                 <div class="label">Port Errors</div>
+            </div>
+            <div class="card">
+                <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
+                <div class="label" style="cursor: default;">Health Score</div>
             </div>
         </div>
 
@@ -621,7 +677,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             <div class="heatmap-wrapper">
                 <h3>Rail Balance</h3>
                 <div id="rail-heatmap" style="overflow-x: auto; padding-top: 10px;"></div>
-                <div id="rail-info" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
+                <div id="rail-stats" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
             </div>
         </div>
 
@@ -635,6 +691,19 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             </div>
             <div id="breakdown-list"></div>
         </div>
+
+        <div class="heatmap-row" style="margin-top: 10px; margin-bottom: 30px;">
+            <div class="card" onclick="showModal('summary')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Summary Report</div>
+            </div>
+            <div class="card" onclick="showModal('details')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Topology Details</div>
+            </div>
+            <div class="card" onclick="showModal('validation')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Validation Recommendations</div>
+            </div>
+        </div>
+
     </div>
 
     <!-- Modal -->
@@ -656,6 +725,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         const railData = {rail_json};
         const breakdownData = {breakdown_json};
         const csvData = {csv_data_json};
+        const mdData = {md_data_json};
 
         // CSV Modal Functions
         function showModal(type) {{
@@ -669,15 +739,24 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'devices': 'Device Inventory',
                 'links': 'Link Details',
                 'issues': 'Critical Issues',
-                'port_errors': 'Port Error Details'
+                'port_errors': 'Port Error Details',
+                'summary': 'Summary Report',
+                'details': 'Topology Details',
+                'validation': 'Validation Recommendations'
             }};
 
             modalTitle.textContent = titles[type] || 'Data Details';
             modalBody.innerHTML = '<p style="text-align: center; color: var(--text-muted);">Loading...</p>';
 
-            // Use embedded CSV data
+            // Use embedded data
             setTimeout(() => {{
-                if (csvData[type] && csvData[type].length > 0) {{
+                if (['summary', 'details', 'validation'].includes(type)) {{
+                    if (mdData[type]) {{
+                        modalBody.innerHTML = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
+                    }} else {{
+                        modalBody.innerHTML = '<p style="color: var(--text-muted);">Report not available</p>';
+                    }}
+                }} else if (csvData[type] && csvData[type].length > 0) {{
                     modalBody.innerHTML = arrayToTable(csvData[type]);
                 }} else {{
                     modalBody.innerHTML = '<p style="color: var(--text-muted);">No data available</p>';
@@ -688,7 +767,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         function renderRailBalanceMatrix() {{
             if (!railData || railData.length === 0) {{
                 document.getElementById('rail-heatmap').innerHTML = '<p style="color:var(--text-muted)">No rail data available</p>';
-                document.getElementById('rail-info').innerHTML = '';
+                document.getElementById('rail-stats').innerHTML = '';
                 return;
             }}
 
@@ -754,7 +833,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 }}
             }});
 
-            document.getElementById('rail-info').innerHTML = `
+            document.getElementById('rail-stats').innerHTML = `
                 <div><strong>Balanced Leaf:</strong> ${{balancedCount}} | <strong>Imbalanced:</strong> ${{imbalancedCount}}</div>
             `;
         }}

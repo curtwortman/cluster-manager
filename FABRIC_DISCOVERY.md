@@ -65,9 +65,9 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 | Format | File | Description | Primary Use Case |
 |--------|------|-------------|------------------|
 | **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, connection matrices, rail heatmap with info summary | Daily health monitoring |
-| **Markdown Summary** | `fabric_summary.md` | Executive report with matrices and detailed audits | Team sharing, reports |
-| **Fabric Details** | `fabric_details.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
-| **Validation Report**| `fabric_validation.md`| Logic-driven deep dive analysis from Intelligence Engine | Advanced troubleshooting |
+| **Summary Report** | `fabric_summary.md` | Executive report with matrices and detailed audits | Team sharing, reports |
+| **Topology Details** | `fabric_details.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
+| **Validation Recommendations**| `fabric_validation.md`| Logic-driven recommendations and remediation guidance | Advanced troubleshooting |
 | **JSON Topology** | `topology.json` | Complete structured model (Source of Truth) | API integration |
 | **CSV Suite** | `exports/*.csv` | 5 files: devices, links, issues, port_errors, connections_p2p | Excel/CMDB analysis |
 | **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
@@ -373,7 +373,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 
 ## Output Files Details
 
-### 1. `fabric_summary.md`
+### 1. `fabric_summary.md` (Summary Report)
 
 **Purpose**: Human-readable executive summary and detailed audit report
 **Format**: GitHub-flavored Markdown
@@ -387,7 +387,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 
 **Sample Content:**
 ```markdown
-# Fabric Health Summary
+# Fabric Summary Report
 **Generated**: 2026-01-04 12:45:00
 
 ## Executive Summary
@@ -431,7 +431,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 | node01 | eth0 | 100 | 0 | 0 | **100** |
 ```
 
-#### 2. `fabric_details.md`
+#### 2. `fabric_details.md` (Topology Details)
 
 **Purpose**: Granular per-device topology breakdown and wiring patterns.
 **Format**: Markdown with detailed tables.
@@ -442,27 +442,29 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 4. **Leaf–Host Links**: Per-leaf connectivity coverage.
 5. **Per-Host Patterns**: Logical view of how each host is cabled across rails (e.g., nodeX → Rail1-L1 & Rail2-L1).
 
-#### 3. `fabric_validation.md`
+#### 3. `fabric_validation.md` (Validation Recommendations)
 
-**Purpose**: High-fidelity automated validation using the Fabric Intelligence Engine.
+**Purpose**: High-fidelity automated validation and remediation guidance using the Fabric Intelligence Engine.
 **Format**: Markdown with actionable insights.
 **Key Features**:
 - **Impact Assessment**: Analyzes how failures affect fabric redundancy and bandwidth.
 - **Guidance & Recommendations**: Provides specific CLI commands or physical actions to resolve detected issues.
-- **Topology Verification**: Confirms the discovered physical state against intended architecture (e.g., verifying a "Split Rail-Optimized" topology).
+- **Topology Verification**: Confirms the discovered physical state against intended architecture.
 
 #### 4. `fabric_dashboard.html`
 
 **Purpose**: Interactive web-based dashboard for single-pane-of-glass fabric visibility.
 **Features**:
 - **D3.js Topology Graph**: Force-directed layout with role-based node coloring and health-based link coloring.
-- **KPI Cards**: 6 high-level metrics (Total Devices, Links, Health Score, Critical Issues, Warnings, Port Errors) with one-click CSV drill-down.
+- **KPI Cards**: 6 high-level metrics (Total Devices, Links, Critical Issues, Warnings, Port Errors, Health Score) with one-click CSV drill-down.
 - **Connectivity Matrices**:
     - **Switch-to-Switch**: Heatmap of inter-switch link density.
     - **Host-to-Leaf**: Visualization of compute-to-fabric edge connectivity.
 - **Rail Balance Heatmap**:
     - Per-leaf distribution of host rails (Rail 0–3).
-    - **Rail-Info Summary**: Real-time count of "Balanced" vs "Imbalanced" leaf switches.
+    - **rail-stats Summary**: Real-time count of "Balanced" vs "Imbalanced" leaf switches.
+- **Report Integration**:
+    - Interactive row of cards to view **Summary**, **Details**, and **Validation Recommendations** directly in the dashboard.
 - **Nested Connection Details**:
     - Multi-level collapsible view (Device → Neighbor → Port Pair).
     - **Deep Stats**: Includes Link Speed, Status, and full counter sets (RX/TX OK, BPS, Utilization).

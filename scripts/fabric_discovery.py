@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Enhanced Fabric Analyzer & Visualization Engine
-With Advanced Analytics, Multi-format Exports, and Rich Visualizations
+Fabric Discovery Aggregator
+Core engine for collecting, normalizing, and aggregating fabric topology data
+from multi-tier SONiC switches and Linux hosts. Generates the 'topology.json'
+source of truth and executive markdown/CSV reports.
 """
 
 import json
@@ -727,7 +729,7 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
     # ==========================================
     # 1. Executive Summary
     # ==========================================
-    content = f"""# Fabric Health Summary
+    content = f"""# Fabric Summary Report
 **Generated**: {timestamp}
 
 ## Executive Summary
@@ -995,7 +997,7 @@ def generate_fabric_details(model, output_dir):
         if match: rails.add(match.group(1))
     rails_sorted = sorted(list(rails))
 
-    content = "# Fabric Detailed Topology\n\n"
+    content = "# Fabric Topology Details\n\n"
     content += "**Generated**: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n\n"
 
     # --- 0. Topology Overview (Moved to Top) ---
