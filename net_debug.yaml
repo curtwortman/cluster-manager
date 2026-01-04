@@ -384,9 +384,11 @@
     # ==========================================
     - name: "[Clear] Reset Pollara NIC Statistics"
       shell: |
+        nicctl clear card statistics packet-buffer >> {{ detail_log }} 2>&1
         nicctl clear port statistics >> {{ detail_log }} 2>&1
-        nicctl clear pipeline internal state >> {{ detail_log }} 2>&1
+        nicctl clear rdma internal statistics >> {{ detail_log }} 2>&1
         nicctl clear rdma internal queue-pair >> {{ detail_log }} 2>&1
+        nicctl clear pipeline internal state >> {{ detail_log }} 2>&1
       tags: [clear]
       when: "'clear' in ansible_run_tags"
 

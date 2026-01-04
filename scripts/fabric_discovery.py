@@ -922,10 +922,20 @@ def generate_csv_exports(model, summary, output_dir):
     errors_path = os.path.join(output_dir, "exports/port_errors.csv")
     with open(errors_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
+        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_BAD', 'TX_BAD', 'FEC_UNCORR', 'Total_Errors'])
         for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
-            writer.writerow([err['device'], err['port'], err['rx_err'], err['tx_err'],
-                           err['rx_drp'], err['tx_drp'], err['total']])
+            writer.writerow([
+                err['device'],
+                err['port'],
+                err.get('rx_err', 0),
+                err.get('tx_err', 0),
+                err.get('rx_drp', 0),
+                err.get('tx_drp', 0),
+                err.get('rx_bad', 0),
+                err.get('tx_bad', 0),
+                err.get('fec_uncorr', 0),
+                err['total']
+            ])
 
 
 
