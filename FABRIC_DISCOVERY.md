@@ -1,6 +1,6 @@
 # Fabric Discovery Documentation
 
-**NVIDIA-Style Network Topology Discovery & Analytics for HPC Fabrics**
+**Network Topology Discovery & Analytics for HPC Fabrics**
 
 ---
 
@@ -12,7 +12,7 @@
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
 - [Usage Examples](#usage-examples)
-- [Output Files](#output-files)
+- [Output Files Details](#output-files-details)
 - [Advanced Analytics](#advanced-analytics)
 - [Troubleshooting](#troubleshooting)
 - [Integration Examples](#integration-examples)
@@ -31,7 +31,7 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 - **Multi-Tier Topology**: Automatically identifies Host → Leaf → Spine → Superspine hierarchies
 - **Rail-Aware Analytics**: Tracks multi-rail connections and validates balance
 - **Health Validation**: Detects link failures, speed mismatches, duplicate rail landings, port errors
-- **Rich Visualizations**: Interactive HTML dashboards, heatmaps, Graphviz diagrams, ASCII art
+- **Rich Visualizations**: Interactive HTML dashboards with status indicators, connection matrices, and heatmaps
 - **Multi-Format Export**: JSON, CSV (4 files), Markdown, HTML, DOT, ASCII
 
 ---
@@ -42,31 +42,30 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 
 | Feature | Description | Data Source |
 |---------|-------------|-------------|
-| **Host Discovery** | IPs, interfaces, LLDP neighbors (with full chassis/port details), Deep NIC Stats | `ip -j addr`, `lldpcli`, `nicctl` (custom fact) |
-| **Switch Discovery** | Interface status, counters, LLDP neighbors, IP config | SONiC CLI commands |
-| **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + hostname patterns |
+| **Host Discovery** | IPs, interfaces, LLDP neighbors, Deep NIC Stats (FEC, Bad Packets) | `ip -j addr`, `lldpcli`, `nicctl` |
+| **Switch Discovery** | Interface status, counters, LLDP neighbors | SONiC CLI commands |
+| **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + patterns |
 | **Rail Mapping** | Assigns rail IDs to host NICs | Interface enumeration |
 | **Link Deduplication** | Consolidates bidirectional links and merges LLDP details | fabric_analyzer.py |
-| **Name Normalization** | Standardizes host/switch names (removes FQDN) | fabric_analyzer.py |
 
 ### Health & Validation
 
 | Check | Description | Severity |
 |-------|-------------|----------|
-| **Link Status** | Detects down/failed links | 🔴 Critical |
-| **Speed Mismatch** | Finds asymmetric speed reporting (e.g., 100G vs 200G) | 🟡 Warning |
+| **Link Status** | Detects down/failed links (Red/Green indicators) | 🔴 Critical |
+| **Speed Mismatch** | Finds asymmetric speed reporting | 🟡 Warning |
 | **Duplicate Rail Landing** | Detects multiple rails from same host on same leaf | 🟡 Warning |
-| **Port Error Aggregation** | Ranks ports by RX_ERR, TX_ERR, RX_DRP, TX_DRP | 🟡 Info |
+| **Port Error Aggregation** | Tracks Switch (Drops/Errors) and Host (FEC/Bad Packets) errors | 🟡/🔴 Info |
 | **Rail Balance** | Validates even distribution of host connections | 🟡 Warning |
 
 ### Visualization & Export
 
 | Format | File | Description | Primary Use Case |
 |--------|------|-------------|------------------|
-| **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, KPIs, rail heatmap, nested breakdown | Daily health monitoring |
-| **Markdown Summary** | `fabric_summary.md` | Executive report with tables | Team sharing, reports |
-| **JSON Topology** | `topology.json` | Complete structured model | API integration, automation |
-| **CSV Suite** | `exports/*.csv` | 4 files: devices, links, issues, port_errors | Excel analysis, CMDB import |
+| **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, status dots, rail heatmap, nested breakdown | Daily health monitoring |
+| **Markdown Summary** | `fabric_summary.md` | Executive report with matrices and detailed audits | Team sharing, reports |
+| **JSON Topology** | `topology.json` | Complete structured model | API integration |
+| **CSV Suite** | `exports/*.csv` | 4 files: devices, links, issues, port_errors | Excel analysis |
 | **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
 | **ASCII Diagram** | `topology_ascii.txt` | Terminal-friendly tree | Remote SSH sessions |
 
@@ -159,6 +158,8 @@ SSP1 ansible_host=10.2.3.1
 
 ---
 
+---
+
 ## Quick Start
 
 ### 1. Run Discovery
@@ -233,7 +234,7 @@ grep "Health" results/fabric_discovery/fabric_summary.md
 
 **Sample Output:**
 ```markdown
-## 📊 Overall Health
+## Overall Health
 - ✅ **47** healthy links (97.9%)
 - ⚠️ **1** warnings (2.1%)
 - ❌ **0** critical issues (0.0%)
@@ -253,7 +254,7 @@ grep "Critical Issues" results/fabric_discovery/fabric_summary.md -A 10
 
 **Sample Output:**
 ```markdown
-## 🚨 Critical Issues (2)
+## Critical Issues (2)
 | # | Issue | Severity |
 |---|-------|----------|
 | 1 | ❌ Link Down: Rail1-L1:Ethernet0<->node01:enp1s0 | 🔴 Critical |
@@ -322,7 +323,7 @@ grep "Rail Balance" results/fabric_discovery/fabric_summary.md -A 20
 
 **Sample Output:**
 ```markdown
-## ⚖️ Rail Balance (Hosts per Leaf per Rail)
+## Rail Balance (Hosts per Leaf per Rail)
 | Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |
 |------|--------|--------|--------|--------|--------|
 | Rail1-L1 | 3 | 3 | 3 | 0 | ✅ Balanced |
@@ -372,49 +373,64 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 
 ---
 
-## Output Files
+## Output Files Details
 
-### Directory Structure
+### 1. `fabric_summary.md`
 
-```
-results/fabric_discovery/
-├── fabric_dashboard.html              # 🌐 Interactive dashboard
-├── fabric_summary.md                  # 📄 Executive summary
-├── topology.json                      # 📊 Complete topology model
-├── topology_debug.dot                 # 🖼️  Graphviz source
-├── topology_ascii.txt                 # 📟 Terminal diagram
-├── exports/
-│   ├── devices.csv                    # Device inventory
-│   ├── links.csv                      # Link details
-│   ├── issues.csv                     # Detected issues
-│   └── port_errors.csv                # Port error statistics
-└── raw_data/
-    └── hostvars_dump.json             # Raw Ansible data
-```
-
-### File Details
-
-#### 1. `fabric_summary.md`
-
-**Purpose**: Human-readable executive summary
+**Purpose**: Human-readable executive summary and detailed audit report
 **Format**: GitHub-flavored Markdown
 **Sections**:
-- Overall Health (links, warnings, critical issues)
-- Critical Issues table (up to 20)
-- Rail Balance table
-- Top Port Errors table
-- Statistics summary
+1. **Executive Summary**: Overall health scores, topology type, and key statistics
+2. **Critical Issues**: Prioritized list of Red/Critical failures
+3. **Fabric Topology Overview**: Connection matrices for Switch-to-Switch and Host-to-Leaf links
+4. **Configuration Audits**: Rail Balance and RDMA consistency checks
+5. **Port Error Details**: Comprehensive lists of all Host and Switch port errors
+6. **Full Connection Breakdown**: Granular neighbor list for every device
 
 **Sample Content:**
 ```markdown
-# 🔍 Fabric Health Summary
-**Generated**: 2026-01-02 11:45:00
+# Fabric Health Summary
+**Generated**: 2026-01-04 12:45:00
 
-## 📊 Overall Health
+## Executive Summary
+### Overall Health
 - ✅ **48** healthy links (100.0%)
 - ⚠️ **0** warnings (0.0%)
 - ❌ **0** critical issues (0.0%)
-- 🏗️ **Topology**: 4 leaf | 4 spine | 2 superspine | 9 hosts
+- **Architecture**: Rail-Optimized
+
+### Key Statistics
+- **Total Devices**: 19
+- **Total Links**: 242
+- **Ports with Errors**: 68
+
+## Critical Issues (0)
+| # | Issue | Severity |
+|---|-------|----------|
+
+## Fabric Topology Overview
+
+### Switch to Switch Connection Matrix
+| Device | SSP1 | SSP2 | Rail1-S1 | ...
+|---|---|---|---|...
+| **SSP1** | . |  | 18 | ...
+
+## Configuration Audits
+### Rail Balance
+| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |
+|------|--------|--------|--------|--------|--------|
+| Rail1-L1 | 4 | 4 | 4 | 4 | ✅ Balanced |
+
+## Port Error Details
+
+### Switch Port Error Details
+| Device | Port | RX_ERR | TX_ERR | RX_DRP | ...
+|---|---|---|---|---|...
+
+### Host Port Error Details
+| Device | Port | FEC Uncorr | Rx Bad | Tx Bad | Total |
+|---|---|---|---|---|---|
+| node01 | eth0 | 100 | 0 | 0 | **100** |
 ```
 
 #### 2. `fabric_dashboard.html`

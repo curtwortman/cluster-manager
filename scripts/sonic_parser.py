@@ -508,16 +508,31 @@ def parse_text_lldp(lines):
     in_port = False
 
     for line in lines:
-        # Check for new interface entry
         if line.startswith("Interface:"):
             # Save previous entry if exists
             if entry.get('local_if'):
+                # Resolve remote port priority
+                rid = entry.get('_remote_port_id')
+                rdesc = entry.get('_port_descr')
+                if rid and str(rid).startswith('Ethernet'):
+                    entry['remote_port'] = rid
+                elif rdesc:
+                    entry['remote_port'] = rdesc
+                elif rid:
+                    entry['remote_port'] = rid
+
+                # Cleanup temp keys
+                entry.pop('_remote_port_id', None)
+                entry.pop('_port_descr', None)
+
                 data.append(entry)
 
             # Start new entry
             entry = {'details': {}}
             in_chassis = False
             in_port = False
+            remote_port_id = None
+            remote_port_desc = None
 
             # Parse interface name: "Interface:    Ethernet12, via: LLDP, ..."
             parts = line.split(',')
@@ -562,16 +577,35 @@ def parse_text_lldp(lines):
                 entry['details'][f"Port {key}"] = val
 
                 if key == "PortDescr":
-                    entry['remote_port'] = val
-                elif key == "PortID" and 'remote_port' not in entry:
-                    # Fallback logic for PortID
+                    entry['_port_descr'] = val
+                elif key == "PortID":
+                    # Clean ID
+                    pid = val
                     if val.startswith("ifname "):
-                        entry['remote_port'] = val.replace("ifname ", "").strip()
-                    elif not val.startswith("mac "):
-                         entry['remote_port'] = val
+                        pid = val.replace("ifname ", "").strip()
+                    elif val.startswith("local "):
+                        pid = val.replace("local ", "").strip()
+
+                    # Store if not MAC or if explicitly needed
+                    if not pid.startswith("mac "):
+                        entry['_remote_port_id'] = pid
 
     # Save last entry
     if entry.get('local_if'):
+        # Resolve remote port priority
+        rid = entry.get('_remote_port_id')
+        rdesc = entry.get('_port_descr')
+        if rid and str(rid).startswith('Ethernet'):
+            entry['remote_port'] = rid
+        elif rdesc:
+            entry['remote_port'] = rdesc
+        elif rid:
+            entry['remote_port'] = rid
+
+        # Cleanup temp keys
+        entry.pop('_remote_port_id', None)
+        entry.pop('_port_descr', None)
+
         data.append(entry)
 
     return data

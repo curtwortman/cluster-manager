@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Enhanced NVIDIA-Style Fabric Analyzer & Visualization Engine
+Enhanced Fabric Analyzer & Visualization Engine
 With Advanced Analytics, Multi-format Exports, and Rich Visualizations
 """
 
@@ -57,7 +57,20 @@ class FabricModel:
             }
             self.tiers[role].append(hostname)
 
+    @staticmethod
+    def normalize_port(name):
+        """Normalize port names to standard format."""
+        if not name: return name
+        # Normalize Eth/ethernet/ET to Ethernet
+        match = re.match(r'^(?:Eth|Ethernet|et)(\d+.*)', name, re.IGNORECASE)
+        if match:
+             return f"Ethernet{match.group(1)}"
+        return name
+
     def add_link(self, src, src_port, dst, dst_port, speed=0, status='up', **kwargs):
+        src_port = self.normalize_port(src_port)
+        dst_port = self.normalize_port(dst_port)
+
         n1, p1 = (src, src_port)
         n2, p2 = (dst, dst_port)
 
@@ -69,6 +82,11 @@ class FabricModel:
 
         for l in self.links:
             if l['id'] == link_id:
+                # Merge details if provided
+                if 'details' in kwargs:
+                    if 'details' not in l:
+                        l['details'] = {}
+                    l['details'].update(kwargs['details'])
                 return
 
         link_data = {
@@ -80,6 +98,72 @@ class FabricModel:
         }
         link_data.update(kwargs)
         self.links.append(link_data)
+
+# ==============================================================================
+# 6. CSV Exports
+# ==============================================================================
+
+def generate_p2p_csv(model, output_dir):
+    """Generate Point-to-Point connections CSV."""
+    p2p_path = os.path.join(output_dir, "exports/connections_p2p.csv")
+    os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
+
+    with open(p2p_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['a_node', 'a_port', 'a_portname', 'a_type',
+                         'z_node', 'z_port', 'z_portname', 'z_type'])
+
+        # Sort links by source for consistency
+        links = sorted(model.links, key=lambda l: (l['source'], l['source_port']))
+
+        # Track written links to avoid duplication if links are bidirectional in model
+        # (FabricModel deduplicates, but let's be safe regarding direction)
+        written = set()
+
+        for l in links:
+            n1, p1 = l['source'], l['source_port']
+            n2, p2 = l['target'], l['target_port']
+
+            # Determine A (Alpha) and Z (Omega) based on string order
+            # This generally puts Switches (Rail...) before Hosts (server...)
+            # And Leaf (Rail...L...) before Spine (Rail...S...)
+            if n1 < n2:
+                a_node, a_port_raw, z_node, z_port_raw = n1, p1, n2, p2
+            else:
+                a_node, a_port_raw, z_node, z_port_raw = n2, p2, n1, p1
+
+            # Key to ensure uniqueness
+            link_key = tuple(sorted([(a_node, a_port_raw), (z_node, z_port_raw)]))
+            if link_key in written:
+                continue
+            written.add(link_key)
+
+            # Get roles
+            a_role = model.devices.get(a_node, {}).get('role', 'Unknown').capitalize()
+            z_role = model.devices.get(z_node, {}).get('role', 'Unknown').capitalize()
+
+            # Helper to format port columns
+            def fmt_port(node, raw_port, role):
+                # Host logic: Port=Name, PortName=""
+                if 'Host' in role:
+                    return raw_port, ""
+
+                # Switch logic: Port=ID, PortName=Name
+                # Infer ID from EthernetX -> (X // 8) + 1
+                match = re.search(r'Ethernet(\d+)', raw_port)
+                if match:
+                    val = int(match.group(1))
+                    pid = (val // 8) + 1
+                    return str(pid), raw_port
+
+                # Fallback for unknown switch port formats
+                return raw_port, raw_port
+
+            a_pid, a_pname = fmt_port(a_node, a_port_raw, a_role)
+            z_pid, z_pname = fmt_port(z_node, z_port_raw, z_role)
+
+            writer.writerow([a_node, a_pid, a_pname, a_role, z_node, z_pid, z_pname, z_role])
+
 
 # ==============================================================================
 # 3. Analysis Logic
@@ -203,7 +287,25 @@ def analyze_fabric(hostvars):
                     if host_identity:
                         details['Host Interface'] = host_identity
                     if host_stats:
-                        details['Port Statistics'] = host_stats
+                        details['Host Statistics'] = host_stats
+
+                        # Aggregate Host Errors
+                        fec = int(float(host_stats.get('FEC Uncorr', 0)))
+                        tx_bad = int(float(host_stats.get('TxBad', 0)))
+                        rx_bad = int(float(host_stats.get('RxBad', 0)))
+
+                        total_host_err = fec + tx_bad + rx_bad
+
+                        if total_host_err > 0:
+                            model.port_errors.append({
+                                'device': hostname,
+                                'port': ifname,
+                                'fec_uncorr': fec,
+                                'rx_bad': rx_bad,
+                                'tx_bad': tx_bad,
+                                'total': total_host_err,
+                                'role': 'host' # Explicit role marker
+                            })
 
                     port_data = data.get('port', {})
                     if isinstance(port_data, list): port_data = port_data[0]
@@ -233,7 +335,11 @@ def analyze_fabric(hostvars):
                     remote_port_id = get_safe_value(port_data, 'id')
                     remote_port_desc = get_safe_value(port_data, 'descr')
 
-                    remote_port = remote_port_desc if remote_port_desc else remote_port_id
+                    # Prefer Ethernet ID if available (matches SONiC native interface names)
+                    if remote_port_id and str(remote_port_id).startswith('Ethernet'):
+                        remote_port = remote_port_id
+                    else:
+                        remote_port = remote_port_desc if remote_port_desc else remote_port_id
 
                     if remote_sys:
                          remote_sys = remote_sys.split('.')[0]
@@ -339,13 +445,72 @@ def analyze_fabric(hostvars):
                     details['Switch Port'] = port_details
 
                     if port_stats:
-                        details['Port Statistics'] = port_stats
+                        details['Switch Statistics'] = port_stats
 
                     model.add_link(hostname, local_if, remote, remote_port,
                                    speed=speed, status=status, type='switch-link',
                                    details=details)
 
     return model
+
+# ==============================================================================
+# Helper for Status Calculation
+# ==============================================================================
+def calculate_link_status_color(link):
+    """
+    Calculate status color based on merged stats.
+    Red: FEC Uncorr > 0, Tx/Rx Bad > 0, Speed != 400G, Link != UP
+    Yellow: Tx/Rx Pause > 0
+    Green: Otherwise
+    """
+    details = link.get('details', {})
+    host_stats = details.get('Host Statistics', {})
+    switch_stats = details.get('Switch Statistics', {})
+
+    def get_int(d, k):
+        try: return int(float(d.get(k, 0)))
+        except: return 0
+
+    # 1. Check RED Conditions
+    # FEC Uncorrection (Host only mostly)
+    if get_int(host_stats, 'FEC Uncorr') > 0: return 'red'
+
+    # Bad Packets (Host)
+    if get_int(host_stats, 'TxBad') > 0 or get_int(host_stats, 'RxBad') > 0: return 'red'
+
+    # Error Packets (Switch)
+    if get_int(switch_stats, 'RX Error') > 0 or get_int(switch_stats, 'TX Error') > 0: return 'red'
+
+    # Speed Check (Host side 400G is usually 400000 or similar, Switch "400G")
+    # Simplify: If speed is reported and not containing "400", flag it.
+    # Note: Host reports Speed='400000', Switch reports Speed='400G' or '400000'.
+    speed = str(link.get('speed', 'Unknown'))
+    if '400' not in speed and speed != 'Unknown':
+         # Check host identity speed if available
+         h_speed = str(details.get('Host Interface', {}).get('Speed', ''))
+         if '400' not in h_speed and h_speed != 'N/A' and h_speed != '':
+              return 'red'
+         # If switch speed is definitely not 400 (e.g. 100G)
+         if speed != 'Unknown': return 'red'
+
+    # Link Status
+    status = str(link.get('status', 'Unknown')).lower()
+    if status not in ['up', 'active', 'connected']:
+         # Double check host side
+         h_status = str(details.get('Host Interface', {}).get('Link', '')).lower()
+         if h_status not in ['up', 'active', 'connected', 'unknown', '']: # 'unknown' fallback
+             return 'red'
+         if status != 'unknown': return 'red'
+
+    # 2. Check YELLOW Conditions
+    # Pause Frames
+    if get_int(host_stats, 'TxPause') > 0 or get_int(host_stats, 'RxPause') > 0: return 'yellow'
+    # Switch Pause (usually in standard counters if mapped, otherwise rely on Host or specific keys)
+    # switch_stats might not have explicit pause keys unless mapped, but let's check standard
+    # PFC/Pause are often separate. Assuming standard frames_tx_pause if available.
+    # The parser puts 'RX_OVR' etc. Let's stick to what we have.
+
+    return 'green'
 
 # ==============================================================================
 # 4. Advanced Health & Validation
@@ -502,78 +667,24 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Top port errors
-    top_errors = sorted(model.port_errors, key=lambda x: x['total'], reverse=True)[:10]
+    # Split port errors
+    switch_errors = []
+    host_errors = []
 
-    content = f"""# Fabric Health Summary
-**Generated**: {timestamp}
+    for err in model.port_errors:
+        dev_name = err['device']
+        role = model.devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+             role = model.devices.get(dev_name.split('.')[0], {}).get('role', 'unknown')
 
-## Overall Health
-- ✅ **{summary['healthy_links']}** healthy links ({summary['healthy_percentage']:.1f}%)
-- ⚠️ **{summary['warnings']}** warnings ({summary['warning_percentage']:.1f}%)
-- ❌ **{summary['critical']}** critical issues ({summary['critical_percentage']:.1f}%)
-- **Topology**: {counts['leaf']} leaf | {counts['spine']} spine | {counts['superspine']} superspine | {counts['host']} hosts
-- **Architecture**: {summary['topology_type']}
+        if role == 'host':
+            host_errors.append(err)
+        else:
+            switch_errors.append(err)
 
-## Critical Issues ({len(summary['issues'])})
-| # | Issue | Severity |
-|---|-------|----------|
-"""
-    for i, issue in enumerate(summary['issues'], 1):
-        severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
-        content += f"| {i} | {issue} | {severity} |\n"
-
-    content += "\n## Rail Balance (Hosts per Leaf per Rail)\n"
-    content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
-    content += "|------|--------|--------|--------|--------|--------|\n"
-
-    for leaf in sorted(leaf_rail_map.keys()):
-        rails = leaf_rail_map[leaf]
-        r0, r1, r2, r3 = rails.get(0, 0), rails.get(1, 0), rails.get(2, 0), rails.get(3, 0)
-
-        vals = [v for v in [r0, r1, r2, r3] if v > 0]
-        status = "✅ Balanced"
-
-        # Check for standard balance (equal distribution)
-        if vals and (max(vals) - min(vals) > 1):
-             # Filter out Split Rail case where some rails are 0 and others are 4
-             # e.g. R0=4, R1=4, R2=0, R3=0 -> Imbalance of 4? No, "vals" only includes >0.
-             # So if vals=[4, 4], max-min = 0. Balanced.
-             # If vals=[4, 3], max-min = 1. Balanced.
-             # If vals=[4, 2], max-min = 2. Imbalanced.
-             status = "⚠️ Imbalanced"
-
-        content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
-
-    # 5. RDMA Mapping Consistency
-    content += "\n## RDMA Custom Mapping Consistency\n"
-    content += "| Interface | Mapped RDMA Device | Status |\n"
-    content += "|-----------|--------------------|--------|\n"
-
-    rdma_map = summary.get('rdma_mapping', {})
-    for iface in sorted(rdma_map.keys()):
-        rdmas = rdma_map[iface]
-        rdma_str = ", ".join(sorted(rdmas))
-        status = "✅ Consistent" if len(rdmas) == 1 else "⚠️ Inconsistent"
-        content += f"| {iface} | {rdma_str} | {status} |\n"
-
-    content += "\n## Top Port Errors\n"
-    content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
-    content += "|--------|------|--------|--------|--------|--------|-------|\n"
-
-    for err in top_errors:
-        content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
-
-    content += "\n## Statistics\n"
-    content += f"- **Total Devices**: {len(model.devices)}\n"
-    content += f"- **Total Links**: {len(model.links)}\n"
-    content += f"- **Ports with Errors**: {len(model.port_errors)}\n"
-    # ... (existing content)
-    content += f"- **Duplicate Rail Landings**: {len(summary['duplicate_rail_landings'])}\n"
-    content += f"- **Speed Mismatches**: {len(summary['speed_mismatches'])}\n"
-
-    # Connection Details
-    content += "\n## Connection Details\n"
-    content += "```text\n"
+    # Sort all errors (no top-10 limit)
+    all_switch_errors = sorted(switch_errors, key=lambda x: x['total'], reverse=True)
+    all_host_errors = sorted(host_errors, key=lambda x: x['total'], reverse=True)
 
     # Calculate adjacency (logic from connection_breakdown.py)
     adj = defaultdict(lambda: defaultdict(int))
@@ -585,17 +696,156 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
         total_conns[src] += 1
         total_conns[dst] += 1
 
-    # Sorting
+    # Sorting for Matrices
     role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
     def get_sort_key(dev_name):
         role = model.devices.get(dev_name, {}).get('role', 'unknown')
         if role == 'unknown':
-            # Try splitting FQDN
             short = dev_name.split('.')[0]
             role = model.devices.get(short, {}).get('role', 'unknown')
         return (role_priority.get(role, 99), dev_name)
 
     sorted_devices = sorted(adj.keys(), key=get_sort_key)
+
+    # Segregate devices for Matrices
+    switches = []
+    hosts = []
+    for d in sorted_devices:
+        role = model.devices.get(d, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = d.split('.')[0]
+             role = model.devices.get(short, {}).get('role', 'unknown')
+
+        if role == 'host':
+            hosts.append(d)
+        elif role != 'unknown':
+            switches.append(d)
+
+    # ==========================================
+    # 1. Executive Summary
+    # ==========================================
+    content = f"""# Fabric Health Summary
+**Generated**: {timestamp}
+
+## Executive Summary
+### Overall Health
+- ✅ **{summary['healthy_links']}** healthy links ({summary['healthy_percentage']:.1f}%)
+- ⚠️ **{summary['warnings']}** warnings ({summary['warning_percentage']:.1f}%)
+- ❌ **{summary['critical']}** critical issues ({summary['critical_percentage']:.1f}%)
+- **Architecture**: {summary['topology_type']}
+
+### Key Statistics
+- **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
+- **Total Links**: {len(model.links)}
+- **Ports with Errors**: {len(model.port_errors)}
+- **Speed Mismatches**: {len(summary['speed_mismatches'])}
+"""
+
+    # ==========================================
+    # 2. Critical Issues
+    # ==========================================
+    content += f"\n## Critical Issues ({len(summary['issues'])})\n"
+    content += "| # | Issue | Severity |\n"
+    content += "|---|-------|----------|\n"
+    for i, issue in enumerate(summary['issues'], 1):
+        severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+        content += f"| {i} | {issue} | {severity} |\n"
+
+    # ==========================================
+    # 3. Fabric Topology Matrices
+    # ==========================================
+    content += "\n## Fabric Topology Overview\n"
+
+    # 3a. Switch to Switch
+    content += "\n### Switch to Switch Connection Matrix\n"
+    content += "| Device | " + " | ".join(switches) + " |\n"
+    content += "|" + "---|" * (len(switches) + 1) + "\n"
+
+    for row_dev in switches:
+        row = f"| **{row_dev}** |"
+        for col_dev in switches:
+            if row_dev == col_dev:
+                 row += " . |"
+            else:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+        content += row + "\n"
+
+    # 3b. Host to Leaf
+    leafs = []
+    for s in switches:
+        role = model.devices.get(s, {}).get('role', 'unknown')
+        if role == 'unknown':
+            role = model.devices.get(s.split('.')[0], {}).get('role', 'unknown')
+        if role == 'leaf':
+            leafs.append(s)
+
+    if hosts and leafs:
+        content += "\n### Host to Leaf Connection Matrix\n"
+        content += "| Device | " + " | ".join(leafs) + " |\n"
+        content += "|" + "---|" * (len(leafs) + 1) + "\n"
+
+        for row_dev in hosts:
+            row = f"| **{row_dev}** |"
+            for col_dev in leafs:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+            content += row + "\n"
+
+    # ==========================================
+    # 4. Configuration Audits
+    # ==========================================
+    content += "\n## Configuration Audits\n"
+
+    # 4a. Rail Balance
+    content += "\n### Rail Balance (Hosts per Leaf per Rail)\n"
+    content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
+    content += "|------|--------|--------|--------|--------|--------|\n"
+
+    for leaf in sorted(leaf_rail_map.keys()):
+        rails = leaf_rail_map[leaf]
+        r0, r1, r2, r3 = rails.get(0, 0), rails.get(1, 0), rails.get(2, 0), rails.get(3, 0)
+        vals = [v for v in [r0, r1, r2, r3] if v > 0]
+        status = "✅ Balanced"
+        if vals and (max(vals) - min(vals) > 1):
+             status = "⚠️ Imbalanced"
+        content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
+
+    # 4b. RDMA Consistency
+    content += "\n### RDMA Custom Mapping Consistency\n"
+    content += "| Interface | Mapped RDMA Device | Status |\n"
+    content += "|-----------|--------------------|--------|\n"
+    rdma_map = summary.get('rdma_mapping', {})
+    for iface in sorted(rdma_map.keys()):
+        rdmas = rdma_map[iface]
+        rdma_str = ", ".join(sorted(rdmas))
+        status = "✅ Consistent" if len(rdmas) == 1 else "⚠️ Inconsistent"
+        content += f"| {iface} | {rdma_str} | {status} |\n"
+
+    # ==========================================
+    # 5. Port Error Details
+    # ==========================================
+    content += "\n## Port Error Details\n"
+
+    # 5a. Switch Errors
+    content += "\n### Switch Port Error Details\n"
+    content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
+    content += "|--------|------|--------|--------|--------|--------|-------|\n"
+    for err in all_switch_errors:
+        content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
+
+    # 5b. Host Errors
+    content += "\n### Host Port Error Details\n"
+    content += "| Device | Port | FEC Uncorr | Rx Bad | Tx Bad | Total |\n"
+    content += "|--------|------|------------|--------|--------|-------|\n"
+    for err in all_host_errors:
+        content += f"| {err['device']} | {err['port']} | {err.get('fec_uncorr', 0)} | {err.get('rx_bad', 0)} | {err.get('tx_bad', 0)} | **{err['total']}** |\n"
+
+    # ==========================================
+    # 6. Connection Details (Full List)
+    # ==========================================
+    content += "\n## Full Connection Breakdown\n"
+    content += "```text\n"
 
     for dev in sorted_devices:
         role = model.devices.get(dev, {}).get('role', 'unknown')
@@ -788,6 +1038,15 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
                  else:
                      port_item['type'] = 'switch'
                      port_item['label'] = f"{c['local']} <-> {c['remote']}"
+
+                 # Calculate Status Color for this specific connection
+                 # Reconstruct a temporary link object for the helper
+                 tmp_link = {
+                     'details': c['details'],
+                     'speed': c['details'].get('Switch Port', {}).get('Speed', 'Unknown'),
+                     'status': c['details'].get('Switch Port', {}).get('Status', 'Unknown')
+                 }
+                 port_item['status_color'] = calculate_link_status_color(tmp_link)
 
                  port_pairs.append(port_item)
 
@@ -1162,9 +1421,12 @@ def generate_enhanced_dashboard(model, summary, leaf_rail_map, output_dir):
 
                 // Port mapping pairs
                 nContent.innerHTML = n.ports.map(p => {{
-                    let displayHtml = p.label;
+                    let statusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; background-color:${{p.status_color === 'red' ? '#ef4444' : p.status_color === 'yellow' ? '#f59e0b' : '#10b981'}};" title="Status: ${{p.status_color}}"></span>`;
+
+                    let displayHtml = statusDot + p.label;
                     if (p.type === 'host') {{
-                         displayHtml = `<div style="display: grid; grid-template-columns: 80px 80px 120px 20px 1fr; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                         displayHtml = `<div style="display: grid; grid-template-columns: 20px 80px 80px 120px 20px 1fr; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                            ${{statusDot}}
                                             <span style="font-weight:600; color: #a5b4fc;">${{p.local}}</span>
                                             <span style="color: #60a5fa;">${{p.rdma}}</span>
                                             <span style="color: #c084fc;">${{p.ip}}</span>
@@ -1396,6 +1658,7 @@ def main():
     # Generate all reports
     generate_markdown_summary(model, summary, leaf_rail_map, args.output_dir)
     generate_csv_exports(model, summary, args.output_dir)
+    generate_p2p_csv(model, args.output_dir)
     generate_enhanced_dashboard(model, summary, leaf_rail_map, args.output_dir)
     generate_ascii_diagram(model, args.output_dir)
 
