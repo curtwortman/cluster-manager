@@ -169,7 +169,7 @@
     - name: Execute Deep Dive Validation
       command: >
         python3 scripts/fabric_analyzer.py
-        --features {{ local_results_dir }}/topology.json
+        --features {{ local_results_dir }}/fabric_topology.json
         --output-dir {{ local_results_dir }}
       register: analyzer_out
 
@@ -180,12 +180,16 @@
     - name: Generate Connection Details
       command: >
         python3 scripts/connection_breakdown.py
-        --input {{ local_results_dir }}/topology.json
+        --input {{ local_results_dir }}/fabric_topology.json
       register: conn_breakdown_out
 
     - name: Display Connection Details
       debug:
         msg: "{{ conn_breakdown_out.stdout_lines }}"
+
+    - name: Render Fabric Topology (PNG)
+      shell: dot -Tpng {{ local_results_dir }}/fabric_topology.dot -o {{ local_results_dir }}/fabric_topology.png
+      ignore_errors: yes
 
     - name: Final Report
       debug:
@@ -196,6 +200,7 @@
           - "Interactive Dashboard: {{ local_results_dir }}/fabric_dashboard.html"
           - "Executive Summary: {{ local_results_dir }}/fabric_summary.md"
           - "Validation Report: {{ local_results_dir }}/fabric_validation.md"
-          - "Topology Graph (Render with: dot -Tsvg): {{ local_results_dir }}/topology_debug.dot"
-          - "Structured Data: {{ local_results_dir }}/topology.json"
+          - "Topology Graph (PNG): {{ local_results_dir }}/fabric_topology.png"
+          - "Topology Graph (DOT): {{ local_results_dir }}/fabric_topology.dot"
+          - "Structured Data: {{ local_results_dir }}/fabric_topology.json"
           - "==============================================================="

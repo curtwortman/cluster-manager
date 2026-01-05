@@ -2,7 +2,7 @@
 """
 Fabric Discovery Aggregator
 Core engine for collecting, normalizing, and aggregating fabric topology data
-from multi-tier SONiC switches and Linux hosts. Generates the 'topology.json'
+from multi-tier SONiC switches and Linux hosts. Generates the 'fabric_topology.json'
 source of truth and executive markdown/CSV reports.
 """
 
@@ -869,17 +869,6 @@ def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
 
     content += "```\n"
 
-    # Output Files Section
-    abs_out = os.path.abspath(output_dir)
-    content += "\n## Output Files\n"
-    content += "| File | Path |\n"
-    content += "|------|------|\n"
-    content += f"| **Dashboard** | `{os.path.join(abs_out, 'fabric_dashboard.html')}` |\n"
-    content += f"| **Summary** | `{os.path.join(abs_out, 'fabric_summary.md')}` |\n"
-    content += f"| **Topology JSON** | `{os.path.join(abs_out, 'topology.json')}` |\n"
-    content += f"| **Graphviz DOT** | `{os.path.join(abs_out, 'topology_debug.dot')}` |\n"
-    content += f"| **Exports (CSV)** | `{os.path.join(abs_out, 'exports/')}` |\n"
-
     with open(path, 'w') as f:
         f.write(content)
 
@@ -922,20 +911,10 @@ def generate_csv_exports(model, summary, output_dir):
     errors_path = os.path.join(output_dir, "exports/port_errors.csv")
     with open(errors_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_BAD', 'TX_BAD', 'FEC_UNCORR', 'Total_Errors'])
+        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
         for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
-            writer.writerow([
-                err['device'],
-                err['port'],
-                err.get('rx_err', 0),
-                err.get('tx_err', 0),
-                err.get('rx_drp', 0),
-                err.get('tx_drp', 0),
-                err.get('rx_bad', 0),
-                err.get('tx_bad', 0),
-                err.get('fec_uncorr', 0),
-                err['total']
-            ])
+            writer.writerow([err['device'], err['port'], err['rx_err'], err['tx_err'],
+                           err['rx_drp'], err['tx_drp'], err['total']])
 
 
 
@@ -994,9 +973,9 @@ def condense_hostnames(hosts):
 
     return ", ".join(results)
 
-def generate_fabric_details(model, output_dir):
-    """Generate the comprehensive fabric_details.md report."""
-    path = os.path.join(output_dir, "fabric_details.md")
+def generate_fabric_topology(model, output_dir):
+    """Generate the comprehensive fabric_topology.md report."""
+    path = os.path.join(output_dir, "fabric_topology.md")
 
     tiers = model.tiers
 
@@ -1241,11 +1220,286 @@ def generate_fabric_details(model, output_dir):
     with open(path, 'w') as f:
         f.write(content)
 
+def generate_dot_topology(model, output_dir):
+    """
+    Generate Graphviz DOT file for topology visualization.
+
+    Args:
+        model: FabricModel instance containing devices and links
+        output_dir: Directory where the DOT file will be saved
+    """
+    dot_path = os.path.join(output_dir, "fabric_topology.dot")
+
+    with open(dot_path, 'w') as f:
+        f.write("digraph fabric {\n")
+        f.write("  rankdir=TB;\n")
+        f.write("  ranksep=2.0;\n")
+        f.write("  nodesep=0.8;\n")
+        f.write("  label=\"Topology Diagram\";\n")
+        f.write("  labelloc=\"t\";\n")
+        f.write("  labeljust=\"c\";\n")
+        f.write("  fontsize=28;\n")
+        f.write("  fontname=\"Arial\";\n")
+        f.write("  bgcolor=\"white\";\n")
+        f.write("  node [shape=box, style=\"filled,rounded\", fontname=\"Arial\", fontsize=9, fixedsize=true, width=1.2, height=0.5, margin=\"0.1,0.05\"];\n")
+        f.write("  edge [fontname=\"Arial\", fontsize=8, color=\"#444444\", penwidth=0.8];\n")
+        f.write("  compound=true;\n")
+        f.write("  splines=line;\n")
+
+        # Role hierarchy for direction normalization
+        role_rank = {'superspine': 0, 'spine': 1, 'leaf': 2, 'switch': 2, 'host': 3}
+
+        def shorten(name):
+            if "smci355" in name.lower():
+                match = re.search(r'g\d+-\d+', name)
+                if match: return match.group(0)
+            return name
+
+        # Group devices into clusters
+        rails = defaultdict(list)
+        host_groups = defaultdict(list)
+        others = defaultdict(list)
+        standalone_nodes = []  # For management/control nodes
+
+        # First pass: identify rails and non-host devices
+        for node, data in model.devices.items():
+            role = data['role']
+            rail_match = re.search(r'Rail(\d+)', node, re.I)
+
+            if rail_match:
+                rails[f"RAIL-{rail_match.group(1)}"].append(node)
+            elif role == 'host':
+                continue  # Handle hosts in second pass
+            elif role == 'unknown':
+                # Management nodes typically connect to all switches
+                link_count = sum(1 for l in model.links if l['source'] == node or l['target'] == node)
+                switch_count = len([n for n, d in model.devices.items() if d['role'] in ['spine', 'leaf', 'superspine']])
+                if link_count >= switch_count * 0.8:  # Connected to most switches
+                    standalone_nodes.append(node)
+                    continue
+
+            others[role].append(node)
+
+        # Second pass: group hosts based on topology (leaf connections)
+        # This is generic and works for any fabric layout
+        for node, data in model.devices.items():
+            if data['role'] != 'host':
+                continue
+
+            # Find which leaf switches this host connects to
+            connected_leafs = set()
+            for link in model.links:
+                if link['source'] == node or link['target'] == node:
+                    other = link['target'] if link['source'] == node else link['source']
+                    other_role = model.devices.get(other, {}).get('role', '')
+                    if other_role == 'leaf':
+                        connected_leafs.add(other)
+
+            # Extract leaf identifier patterns (L1, L2, L3, etc.)
+            group_assignment = None
+            leaf_nums = set()
+            for leaf in connected_leafs:
+                # Look for patterns like -L1, -L2, _L1, _L2, etc.
+                leaf_match = re.search(r'[-_]L(\d+)', leaf, re.I)
+                if leaf_match:
+                    leaf_nums.add(leaf_match.group(1))
+
+            # Assign to group based on primary leaf connection
+            if leaf_nums:
+                # Use the first (numerically lowest) leaf number
+                primary_leaf = sorted(leaf_nums)[0]
+                group_assignment = f"SU-{primary_leaf}"
+            else:
+                # Fallback: try to extract group from hostname
+                su_match = re.search(r'su[-_]?(\d+)', node, re.I)
+                group_match = re.search(r'g(\d+)', node, re.I)
+
+                if su_match:
+                    group_assignment = f"SU-{su_match.group(1)}"
+                elif group_match:
+                    group_assignment = "Hosts"
+                else:
+                    group_assignment = "Hosts"
+
+            host_groups[group_assignment].append(node)
+
+        # Draw SSPs at the top, centered
+        if 'superspine' in others:
+            ssp_nodes = sorted(others['superspine'])
+
+            # Add invisible spacer nodes to center the SSPs
+            f.write('  invisible_left [style=invis, width=0, height=0, label=""];\n')
+            f.write('  invisible_right [style=invis, width=0, height=0, label=""];\n')
+
+            # Create rank with spacers for centering
+            f.write("  { rank=same; ")
+            f.write('invisible_left; ')
+            for node in ssp_nodes:
+                f.write(f'"{node}"; ')
+            f.write('invisible_right; ')
+            f.write("}\n")
+
+            # Define SSP node styling - Red for Superspines
+            for node in ssp_nodes:
+                f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{node}"];\n')
+
+            # Add invisible edges for ordering: spacer -> SSPs -> spacer
+            f.write(f'  invisible_left -> "{ssp_nodes[0]}" [style=invis];\n')
+            if len(ssp_nodes) > 1:
+                for i in range(len(ssp_nodes) - 1):
+                    f.write(f'  "{ssp_nodes[i]}" -> "{ssp_nodes[i+1]}" [style=invis];\n')
+            f.write(f'  "{ssp_nodes[-1]}" -> invisible_right [style=invis];\n')
+
+        # Draw Rails with improved internal structure
+        for rail_name in sorted(rails.keys()):
+            nodes = sorted(rails[rail_name])
+            # Grey tones for all Rails
+            bg_color = "#f5f5f5"
+            border_color = "#9e9e9e"
+            f.write(f'  subgraph "cluster_{rail_name}" {{\n')
+            f.write(f'    label="{rail_name}";\n')
+            f.write(f'    labelloc="t";\n')  # Position label at top
+            f.write(f'    labeljust="l";\n')
+            f.write(f'    fontsize=18;\n')
+            f.write(f'    fontname="Arial Bold";\n')
+            f.write(f'    style="filled,rounded";\n')
+            f.write(f'    color="{border_color}";\n')
+            f.write(f'    fillcolor="{bg_color}";\n')
+            f.write(f'    penwidth=2.0;\n')
+            f.write(f'    margin=25;\n')
+
+            # Separate spines and leafs for proper vertical ordering
+            spines = sorted([n for n in nodes if model.devices[n]['role'] == 'spine'])
+            leafs = sorted([n for n in nodes if model.devices[n]['role'] == 'leaf'])
+
+            # Define nodes with role-based colors
+            for node in nodes:
+                role = model.devices[node]['role']
+                if role == 'spine':
+                    # Orange for Spines
+                    fill_color = "#ffe0b2"
+                    border_color = "#ff6f00"
+                elif role == 'leaf':
+                    # Green for Leafs
+                    fill_color = "#c8e6c9"
+                    border_color = "#43a047"
+                else:
+                    fill_color = "#ffffff"
+                    border_color = "#999999"
+                f.write(f'    "{node}" [fillcolor="{fill_color}", color="{border_color}", penwidth=1.5, label="{node}"];\n')
+
+            # Force spine rank
+            if spines:
+                f.write("    { rank=same; ")
+                for n in spines: f.write(f'"{n}"; ')
+                f.write("}\n")
+                # Invisible edges for left-to-right ordering
+                if len(spines) > 1:
+                    for i in range(len(spines) - 1):
+                        f.write(f'    "{spines[i]}" -> "{spines[i+1]}" [style=invis];\n')
+
+            # Force leaf rank
+            if leafs:
+                f.write("    { rank=same; ")
+                for n in leafs: f.write(f'"{n}"; ')
+                f.write("}\n")
+                # Invisible edges for left-to-right ordering
+                if len(leafs) > 1:
+                    for i in range(len(leafs) - 1):
+                        f.write(f'    "{leafs[i]}" -> "{leafs[i+1]}" [style=invis];\n')
+
+            f.write('  }\n')
+
+        # Draw host groups (SUs) with improved internal structure
+        for group_name in sorted(host_groups.keys()):
+            nodes = sorted(host_groups[group_name])
+            # Grey tones for all SUs
+            bg_color = "#fafafa"
+            border_color = "#bdbdbd"
+            f.write(f'  subgraph "cluster_{group_name}" {{\n')
+            f.write(f'    label="{group_name}";\n')
+            f.write(f'    labelloc="t";\n')  # Position label at top
+            f.write(f'    labeljust="l";\n')
+            f.write(f'    fontsize=18;\n')
+            f.write(f'    fontname="Arial Bold";\n')
+            f.write(f'    style="filled,rounded";\n')
+            f.write(f'    color="{border_color}";\n')
+            f.write(f'    fillcolor="{bg_color}";\n')
+            f.write(f'    penwidth=2.0;\n')
+            f.write(f'    margin=25;\n')
+
+            # Define host nodes - Blue for Hosts
+            for node in nodes:
+                f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{shorten(node)}"];\n')
+
+            # Force all hosts on same rank
+            f.write("    { rank=same; ")
+            for n in nodes: f.write(f'"{n}"; ')
+            f.write("}\n")
+            f.write('  }\n')
+
+
+        # Draw standalone nodes (e.g., management/control nodes)
+        if standalone_nodes:
+            # Add invisible spacers for centering
+            f.write('  invisible_center_left [style=invis, width=0, height=0, label=""];\n')
+            f.write('  invisible_center_right [style=invis, width=0, height=0, label=""];\n')
+
+            f.write("  { rank=same; ")
+            f.write('invisible_center_left; ')
+            for node in sorted(centered_nodes):
+                f.write(f'"{node}"; ')
+            f.write('invisible_center_right; ')
+            f.write("}\n")
+
+            # Define node styling - yellow/gold for management nodes
+            for node in sorted(standalone_nodes):
+                f.write(f'  "{node}" [fillcolor="#fff3cd", color="#ffc107", penwidth=1.5, fontsize=9, label="{shorten(node)}"];\n')
+
+            # Add invisible edges for centering
+            first_node = sorted(standalone_nodes)[0]
+            last_node = sorted(standalone_nodes)[-1]
+            f.write(f'  invisible_center_left -> "{first_node}" [style=invis];\n')
+            if len(standalone_nodes) > 1:
+                cnodes = sorted(standalone_nodes)
+                for i in range(len(cnodes) - 1):
+                    f.write(f'  "{cnodes[i]}" -> "{cnodes[i+1]}" [style=invis];\n')
+            f.write(f'  "{last_node}" -> invisible_center_right [style=invis];\n')
+
+        # Aggregate Edges
+        edge_map = defaultdict(lambda: {'count': 0, 'health': 'healthy'})
+        for l in model.links:
+            src, dst = l['source'], l['target']
+
+            # Safely get roles to avoid KeyError
+            role1 = model.devices.get(src, {}).get('role', 'unknown')
+            role2 = model.devices.get(dst, {}).get('role', 'unknown')
+
+            r1, r2 = role_rank.get(role1, 99), role_rank.get(role2, 99)
+            if r1 > r2: src, dst = dst, src
+            key = (src, dst)
+            edge_map[key]['count'] += 1
+            if l.get('health') == 'critical': edge_map[key]['health'] = 'critical'
+
+        for (src, dst), info in edge_map.items():
+            # Health-based coloring: red for critical, grey otherwise
+            color = "#dd0000" if info['health'] == 'critical' else "#666666"
+            label = f"x{info['count']}" if info['count'] > 1 else ""
+            # Generic edge styling: dashed for edges to/from external or unknown nodes
+            src_role = model.devices.get(src, {}).get('role', 'unknown')
+            dst_role = model.devices.get(dst, {}).get('role', 'unknown')
+            style = "dashed" if src_role in ['unknown', 'external'] or dst_role in ['unknown', 'external'] else "solid"
+            # Label positioning: labeldistance=0 positions label directly on the edge at midpoint
+            #f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", arrowhead=normal, arrowsize=0.6, penwidth=0.9, fontcolor="#444444", labelfloat=true, labeldistance=0];\n')
+            f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", arrowhead=normal, arrowsize=0.6, penwidth=0.9, fontcolor="#444444", labelfloat=false, labeldistance=0];\n')
+
+        f.write("}\n")
+
+    return dot_path
+
 # ==============================================================================
 # Main
 # ==============================================================================
-
-
 
 def main():
     parser = argparse.ArgumentParser(description="Enhanced Fabric Analyzer")
@@ -1267,7 +1521,7 @@ def main():
     os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
 
     # JSON Model
-    with open(os.path.join(args.output_dir, "topology.json"), 'w') as f:
+    with open(os.path.join(args.output_dir, "fabric_topology.json"), 'w') as f:
         json.dump({
             "devices": model.devices,
             "links": model.links,
@@ -1278,26 +1532,16 @@ def main():
 
     # Generate all reports
     generate_markdown_summary(model, summary, leaf_rail_map, args.output_dir)
-    generate_fabric_details(model, args.output_dir)
+    generate_fabric_topology(model, args.output_dir)
 
     generate_csv_exports(model, summary, args.output_dir)
     generate_p2p_csv(model, args.output_dir)
     generate_enhanced_dashboard(model.devices, model.links, len(model.port_errors), summary, leaf_rail_map, args.output_dir)
 
 
-    # Graphviz DOT
-    dot_path = os.path.join(args.output_dir, "topology_debug.dot")
-    with open(dot_path, 'w') as f:
-        f.write("digraph fabric {\\n")
-        f.write("  rankdir=TB;\\n")
-        f.write("  node [style=filled];\\n")
-        for node, data in model.devices.items():
-             color = "lightblue" if data['role'] == 'host' else "lightgreen" if data['role'] == 'leaf' else "orange"
-             f.write(f'  "{node}" [fillcolor={color}, label="{node}\\\\n{data["role"]}"];\\n')
-        for l in model.links:
-             color = "red" if l.get('health') == 'critical' else "black"
-             f.write(f'  "{l["source"]}" -> "{l["target"]}" [color={color}];\\n')
-        f.write("}\\n")
+
+    # Generate Graphviz DOT topology
+    generate_dot_topology(model, args.output_dir)
 
     print(f"Fabric analysis complete!")
     print(f"Statistics:")
@@ -1308,11 +1552,11 @@ def main():
     print(f"   • Port Errors: {len(model.port_errors)}")
     print(f"Output files:")
     print(f"   • {args.output_dir}/fabric_summary.md")
-    print(f"   • {args.output_dir}/fabric_details.md")
+    print(f"   • {args.output_dir}/fabric_topology.md")
     print(f"   • {args.output_dir}/fabric_validation.md")
     print(f"   • {args.output_dir}/fabric_dashboard.html")
     print(f"   • {args.output_dir}/exports/*.csv")
-    print(f"   • {args.output_dir}/topology.json")
+    print(f"   • {args.output_dir}/fabric_topology.json")
 
 if __name__ == "__main__":
     main()

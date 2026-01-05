@@ -417,7 +417,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
 
 def main():
     parser = argparse.ArgumentParser(description="Fabric Intelligence & Validation Engine")
-    parser.add_argument("--features", required=True, help="Input topology.json file (from fabric_discovery.py)")
+    parser.add_argument("--features", required=True, help="Input fabric_topology.json file (from fabric_discovery.py)")
     parser.add_argument("--output-dir", required=True, help="Output directory")
     args = parser.parse_args()
 

@@ -7,7 +7,7 @@ from collections import defaultdict
 
 def main():
     parser = argparse.ArgumentParser(description="Generate Connection Details from Topology")
-    parser.add_argument("--input", required=True, help="Input topology.json file")
+    parser.add_argument("--input", required=True, help="Input fabric_topology.json file")
     args = parser.parse_args()
 
     if not os.path.exists(args.input):

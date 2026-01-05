@@ -6,7 +6,7 @@ import os
 def parse_args():
     parser = argparse.ArgumentParser(description="Parse network discovery data into managed topology format.")
     parser.add_argument("--input", required=True, help="Input JSON file containing Ansible hostvars.")
-    parser.add_argument("--output-dir", required=True, help="Directory to save output files (topology.json and connections.txt).")
+    parser.add_argument("--output-dir", required=True, help="Directory to save output files (fabric_topology.json and connections.txt).")
     return parser.parse_args()
 
 def normalize_node_lldp(lldp_output):
@@ -225,7 +225,7 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    topo_file = os.path.join(args.output_dir, "topology.json")
+    topo_file = os.path.join(args.output_dir, "fabric_topology.json")
     with open(topo_file, 'w') as f:
         json.dump(output, f, indent=2)
 
@@ -315,7 +315,7 @@ def main():
                 f.write(f"{src},{src_port_id},{src_if},{src_type},{dst},{dst_port_id},{dst_if},{dst_type}\n")
 
     print(f"Topology processed: {len(nodes)} nodes, {len(switches)} switches, {len(unique_edges)} edges.")
-    print(f"Files saved to {args.output_dir}: topology.json, connections.csv")
+    print(f"Files saved to {args.output_dir}: fabric_topology.json, connections.csv")
 
 if __name__ == "__main__":
     main()

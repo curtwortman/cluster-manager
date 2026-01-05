@@ -87,7 +87,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
     md_reports_embedded = {}
     md_files = {
         'summary': 'fabric_summary.md',
-        'details': 'fabric_details.md',
+        'details': 'fabric_topology.md',
         'validation': 'fabric_validation.md'
     }
 
@@ -404,6 +404,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             height: 12px;
             border-radius: 50%;
         }}
+        .legend-line {{
+            width: 20px;
+            height: 3px;
+            border-radius: 2px;
+        }}
         #rail-heatmap {{ margin-top: 20px; }}
         table {{
             width: 100%;
@@ -593,7 +598,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
     <div class="container">
         <div class="header">
             <div>
-                <h1>Network Fabric Dashboard</h1>
+                <h1>Fabric Discovery Dashboard</h1>
                 <p class="timestamp">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
             </div>
             <button id="theme-toggle" onclick="toggleTheme()" title="Toggle theme">☀</button>
@@ -612,9 +617,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 <div class="metric" style="color: #ef4444">{summary['critical']}</div>
                 <div class="label">Critical Issues</div>
             </div>
-            <div class="card">
+            <div class="card" onclick="showModal('issues')">
                 <div class="metric" style="color: #f59e0b">{summary['warnings']}</div>
-                <div class="label" style="cursor: default;">Warnings</div>
+                <div class="label">Warnings</div>
             </div>
             <div class="card" onclick="showModal('port_errors')">
                 <div class="metric" style="color: #8b5cf6">{port_errors_count}</div>
@@ -622,7 +627,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             </div>
             <div class="card">
                 <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
-                <div class="label" style="cursor: default;">Health Score</div>
+                <div class="label">Health Score</div>
             </div>
         </div>
 
@@ -651,11 +656,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     <span>External/Unknown</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-dot" style="background: var(--link-color); border: 1px solid var(--text-muted)"></div>
+                    <div class="legend-line" style="background: #94a3b8"></div>
                     <span>Healthy Link</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-dot" style="background: #ef4444"></div>
+                    <div class="legend-line" style="background: repeating-linear-gradient(90deg, #ef4444, #ef4444 6px, transparent 6px, transparent 10px); height: 2px;"></div>
                     <span>Critical Link</span>
                 </div>
             </div>
@@ -1086,6 +1091,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             .join("line")
             .attr("stroke", d => d.health === 'critical' ? '#ef4444' : '#64748b')
             .attr("stroke-width", d => d.health === 'critical' ? 3 : 1.5)
+            .attr("stroke-dasharray", d => d.health === 'critical' ? "5,5" : "none")
             .attr("stroke-opacity", 0.6);
 
         const node = svg.append("g")
