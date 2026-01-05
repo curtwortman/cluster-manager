@@ -246,66 +246,65 @@ def extract_port_from_alias(alias):
     # If no pattern matches, return the alias as-is
     return alias
 
-def create_missing_link_record(model, local_device, local_port, remote_device, remote_port_finder,
-                                rail, expected_count, extra_fields=None):
+def flatten_port_data(port_info, prefix):
     """
-    Generic helper to create a missing link record with port information from both sides.
+    Flatten port info dict into a single dict with prefixed keys.
+    e.g. prefix='a_' -> {'a_admin': ..., 'a_oper': ...}
+    """
+    flat = {}
+    for key, val in port_info.items():
+        if key == 'port': key = 'interface' # Normalize 'port' to 'interface'
+        flat[f"{prefix}{key}"] = val
+    return flat
+
+def create_link_gap_record(model, device_a, port_a, device_b, port_b_finder,
+                            rail, expected_count, connection_type, extra_fields=None):
+    """
+    Generic helper to create a missing link record using standardized porta/portb terminology.
 
     Args:
-        model: FabricModel with device and port metadata
-        local_device: Name of the local device (e.g., spine)
-        local_port: Port name on local device
-        remote_device: Name of the remote device (e.g., leaf or superspine)
-        remote_port_finder: Function or dict that returns remote port info
-        rail: Rail name for this connection
-        expected_count: Total expected links for capacity impact calculation
-        extra_fields: Optional dict of additional fields to include in the record
-
-    Returns:
-        Dict with comprehensive port information from both sides
+        model: FabricModel
+        device_a: Name of first device (e.g. Spine)
+        port_a: Interface name on device_a
+        device_b: Name of second device (e.g. Leaf)
+        port_b_finder: Function or dict returning port info for device_b
+        rail: Rail name
+        expected_count: Total expected links
+        connection_type: 'Leaf-Spine', 'Spine-SuperSpine', etc.
     """
-    # Extract local port information
-    local_port_info = extract_port_status(model, local_device, local_port)
+    # 1. Get Port A Info
+    info_a = extract_port_status(model, device_a, port_a)
+    info_a['port'] = port_a # Ensure interface name is present
 
-    # Get remote port information (could be from finder function or direct dict)
-    if callable(remote_port_finder):
-        remote_port_info = remote_port_finder()
+    # 2. Get Port B Info
+    if callable(port_b_finder):
+        info_b = port_b_finder()
     else:
-        remote_port_info = remote_port_finder
+        info_b = port_b_finder
 
-    # Build the standardized record
+    # 3. Create Record
     record = {
-        'local_device': local_device,
-        'local_interface': local_port,  # SONiC interface name (e.g., Ethernet0)
-        'local_port': extract_port_from_alias(local_port_info.get('alias', 'Unknown')),  # Physical port from alias
-        'local_port_logical': port_to_logical(local_port),
-        'local_port_admin': local_port_info.get('admin', 'Unknown'),
-        'local_port_oper': local_port_info.get('oper', 'Unknown'),
-        'local_port_type': local_port_info.get('type', 'Unknown'),
-        'local_lanes': local_port_info.get('lanes', 'Unknown'),
-        'local_speed': local_port_info.get('speed', 'Unknown'),
-        'local_mtu': local_port_info.get('mtu', 'Unknown'),
-        'local_fec': local_port_info.get('fec', 'Unknown'),
-        'local_alias': local_port_info.get('alias', 'Unknown'),
-        'local_vlan': local_port_info.get('vlan', 'Unknown'),
-        'remote_device': remote_device,
-        'remote_interface_candidate': remote_port_info.get('port', 'Unknown'),  # SONiC interface name
-        'remote_port_candidate': extract_port_from_alias(remote_port_info.get('alias', 'Unknown')),  # Physical port from alias
-        'remote_port_admin': remote_port_info.get('admin', 'Unknown'),
-        'remote_port_oper': remote_port_info.get('oper', 'Unknown'),
-        'remote_lanes': remote_port_info.get('lanes', 'Unknown'),
-        'remote_speed': remote_port_info.get('speed', 'Unknown'),
-        'remote_type': remote_port_info.get('type', 'Unknown'),
-        'remote_mtu': remote_port_info.get('mtu', 'Unknown'),
-        'remote_fec': remote_port_info.get('fec', 'Unknown'),
-        'remote_alias': remote_port_info.get('alias', 'Unknown'),
-        'remote_vlan': remote_port_info.get('vlan', 'Unknown'),
+        'connection_type': connection_type,
         'rail': rail,
-        'capacity_impact': (1 / expected_count) * 100,
-        'diagnosis': diagnose_link_failure(local_port_info, remote_port_info)
+        'capacity_impact': (1 / expected_count) * 100 if expected_count else 0,
+        'diagnosis': diagnose_link_failure(info_a, info_b),
+
+        # A-Side Identity
+        'device_a': device_a,
+        'role_a': model.devices.get(device_a, {}).get('role', 'Unknown').capitalize(),
+        'port_a_phys': extract_port_from_alias(info_a.get('alias', 'N/A')),
+        'port_a_logical': port_to_logical(port_a),
+
+        # B-Side Identity
+        'device_b': device_b,
+        'role_b': model.devices.get(device_b, {}).get('role', 'Unknown').capitalize(),
+        'port_b_phys': extract_port_from_alias(info_b.get('alias', 'N/A')),
     }
 
-    # Add any extra fields specific to this connection type
+    # 4. Flatten and merge port stats
+    record.update(flatten_port_data(info_a, 'a_'))
+    record.update(flatten_port_data(info_b, 'b_'))
+
     if extra_fields:
         record.update(extra_fields)
 
@@ -357,7 +356,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
 
     # 3. Leaf-Spine Validation with Port Analysis
     check_id = 1
-    missing_cables = []
+    all_missing_links = []
 
     for r_name in sorted(rails.keys()):
         r_devs = rails[r_name]
@@ -392,46 +391,21 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
                     # Record for detailed analysis with port status from both sides
                     for port in missing:
                         # Use generic helper to create missing link record
-                        record = create_missing_link_record(
+                        record = create_link_gap_record(
                             model=model,
-                            local_device=spine,
-                            local_port=port,
-                            remote_device=leaf,
-                            remote_port_finder=lambda p=port: find_expected_leaf_port(model, leaf, spine, p, is_l1),
+                            device_a=spine,
+                            port_a=port,
+                            device_b=leaf,
+                            port_b_finder=lambda p=port: find_expected_leaf_port(model, leaf, spine, p, is_l1),
                             rail=r_name,
-                            expected_count=expected_count
+                            expected_count=expected_count,
+                            connection_type='Leaf-Spine',
+                            extra_fields={
+                                'expected_links': 8 if leaf_type == 'L1' else 10,
+                                'expected_ports_desc': f"Ethernet0, 4, 8, 12, 16, 20, 24, 28 (logical 1-4)" if leaf_type == 'L1' else "Ethernet56, 60, 64, 68, 72, 76, 80, 84, 88, 92 (logical 8-12)"
+                            }
                         )
-
-                        # Map generic fields to legacy field names for backward compatibility
-                        missing_cables.append({
-                            'leaf': leaf,
-                            'leaf_type': leaf_type,
-                            'spine': spine,
-                            'spine_port': port,
-                            'spine_port_logical': record['local_port_logical'],
-                            'spine_port_admin': record['local_port_admin'],
-                            'spine_port_oper': record['local_port_oper'],
-                            'spine_port_type': record['local_port_type'],
-                            'spine_lanes': record['local_lanes'],
-                            'spine_speed': record['local_speed'],
-                            'spine_mtu': record['local_mtu'],
-                            'spine_fec': record['local_fec'],
-                            'spine_alias': record['local_alias'],
-                            'spine_vlan': record['local_vlan'],
-                            'leaf_port_candidate': record['remote_port_candidate'],
-                            'leaf_port_admin': record['remote_port_admin'],
-                            'leaf_port_oper': record['remote_port_oper'],
-                            'leaf_port_type': record['remote_type'],
-                            'leaf_lanes': record['remote_lanes'],
-                            'leaf_speed': record['remote_speed'],
-                            'leaf_mtu': record['remote_mtu'],
-                            'leaf_fec': record['remote_fec'],
-                            'leaf_alias': record['remote_alias'],
-                            'leaf_vlan': record['remote_vlan'],
-                            'rail': r_name,
-                            'capacity_impact': record['capacity_impact'],
-                            'diagnosis': record['diagnosis']
-                        })
+                        all_missing_links.append(record)
 
                 if unexpected:
                     status = "⚠️ WARN" if status == "✅ PASS" else "❌ FAIL"
@@ -455,7 +429,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
 
     # 4. Spine-SuperSpine Validation with Port Analysis
     ss_check_id = 1
-    ss_missing_cables = []
+    # ss_missing_cables = [] # Removed as redundant
 
     # Expected port ranges for Spine-SuperSpine connections (design spec)
     # Spine ports to SuperSpine: typically Ethernet32-68 (logical ports 5-9, 2 links per port = 18 total)
@@ -522,45 +496,21 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
                             }
 
                         # Use generic helper to create missing link record
-                        record = create_missing_link_record(
+                        record = create_link_gap_record(
                             model=model,
-                            local_device=spine,
-                            local_port=port,
-                            remote_device=t_ssp,
-                            remote_port_finder=find_ssp_port,
+                            device_a=spine,
+                            port_a=port,
+                            device_b=t_ssp,
+                            port_b_finder=find_ssp_port,
                             rail=r_name,
-                            expected_count=expect
+                            expected_count=expect,
+                            connection_type='Spine-SuperSpine',
+                            extra_fields={
+                                'expected_links': 18,
+                                'expected_ports_desc': "Ethernet32, 36, 40, 44, 48, 52, 56, 60, 64, 68 (logical 5-9)"
+                            }
                         )
-
-                        # Map generic fields to legacy field names for backward compatibility
-                        ss_missing_cables.append({
-                            'spine': spine,
-                            'superspine': t_ssp,
-                            'spine_port': port,
-                            'spine_port_logical': record['local_port_logical'],
-                            'spine_port_admin': record['local_port_admin'],
-                            'spine_port_oper': record['local_port_oper'],
-                            'spine_port_type': record['local_port_type'],
-                            'spine_lanes': record['local_lanes'],
-                            'spine_speed': record['local_speed'],
-                            'spine_mtu': record['local_mtu'],
-                            'spine_fec': record['local_fec'],
-                            'spine_alias': record['local_alias'],
-                            'spine_vlan': record['local_vlan'],
-                            'ssp_port_candidate': record['remote_port_candidate'],
-                            'ssp_port_admin': record['remote_port_admin'],
-                            'ssp_port_oper': record['remote_port_oper'],
-                            'ssp_port_type': record['remote_type'],
-                            'ssp_lanes': record['remote_lanes'],
-                            'ssp_speed': record['remote_speed'],
-                            'ssp_mtu': record['remote_mtu'],
-                            'ssp_fec': record['remote_fec'],
-                            'ssp_alias': record['remote_alias'],
-                            'ssp_vlan': record['remote_vlan'],
-                            'rail': r_name,
-                            'capacity_impact': record['capacity_impact'],
-                            'diagnosis': record['diagnosis']
-                        })
+                        all_missing_links.append(record)
 
                 if not details_list:
                     details_list.append(f"Found {actual}/{expect} links")
@@ -635,85 +585,6 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
     # Section 2: Detailed Analysis of Missing Links (Generic for All Connection Types)
     # ==============================================================================
 
-    # Normalize all missing cables into a unified format with local/remote terminology
-    all_missing_links = []
-
-    # Add Leaf-Spine missing cables
-    for cable in missing_cables:
-        all_missing_links.append({
-            'connection_type': 'Leaf-Spine',
-            'local_device': cable['spine'],
-            'local_role': 'Spine',
-            'local_interface': cable['spine_port'],  # SONiC interface name
-            'local_port': extract_port_from_alias(cable.get('spine_alias', 'N/A')),  # Physical port from alias
-            'local_port_logical': cable['spine_port_logical'],
-            'local_admin': cable['spine_port_admin'],
-            'local_oper': cable['spine_port_oper'],
-            'local_type': cable['spine_port_type'],
-            'local_lanes': cable.get('spine_lanes', 'N/A'),
-            'local_speed': cable.get('spine_speed', '400G'),
-            'local_mtu': cable.get('spine_mtu', '9100'),
-            'local_fec': cable.get('spine_fec', 'rs'),
-            'local_alias': cable.get('spine_alias', 'N/A'),
-            'local_vlan': cable.get('spine_vlan', 'routed'),
-            'remote_device': cable['leaf'],
-            'remote_role': 'Leaf',
-            'remote_interface': cable['leaf_port_candidate'],  # SONiC interface name
-            'remote_port': extract_port_from_alias(cable.get('leaf_alias', 'N/A')),  # Physical port from alias
-            'remote_admin': cable['leaf_port_admin'],
-            'remote_oper': cable['leaf_port_oper'],
-            'remote_type': cable.get('leaf_port_type', 'Unknown'),
-            'remote_lanes': cable.get('leaf_lanes', 'N/A'),
-            'remote_speed': cable.get('leaf_speed', '400G'),
-            'remote_mtu': cable.get('leaf_mtu', '9100'),
-            'remote_fec': cable.get('leaf_fec', 'rs'),
-            'remote_alias': cable.get('leaf_alias', 'N/A'),
-            'remote_vlan': cable.get('leaf_vlan', 'routed'),
-            'rail': cable['rail'],
-            'capacity_impact': cable['capacity_impact'],
-            'diagnosis': cable['diagnosis'],
-            'expected_links': 8 if cable['leaf_type'] == 'L1' else 10,
-            'expected_ports_desc': f"Ethernet0, 4, 8, 12, 16, 20, 24, 28 (logical 1-4)" if cable['leaf_type'] == 'L1' else "Ethernet56, 60, 64, 68, 72, 76, 80, 84, 88, 92 (logical 8-12)"
-        })
-
-    # Add Spine-SuperSpine missing cables
-    for cable in ss_missing_cables:
-        all_missing_links.append({
-            'connection_type': 'Spine-SuperSpine',
-            'local_device': cable['spine'],
-            'local_role': 'Spine',
-            'local_interface': cable['spine_port'],  # SONiC interface name
-            'local_port': extract_port_from_alias(cable.get('spine_alias', 'N/A')),  # Physical port from alias
-            'local_port_logical': cable['spine_port_logical'],
-            'local_admin': cable['spine_port_admin'],
-            'local_oper': cable['spine_port_oper'],
-            'local_type': cable['spine_port_type'],
-            'local_lanes': cable.get('spine_lanes', 'N/A'),
-            'local_speed': cable.get('spine_speed', '400G'),
-            'local_mtu': cable.get('spine_mtu', '9100'),
-            'local_fec': cable.get('spine_fec', 'rs'),
-            'local_alias': cable.get('spine_alias', 'N/A'),
-            'local_vlan': cable.get('spine_vlan', 'routed'),
-            'remote_device': cable['superspine'],
-            'remote_role': 'SuperSpine',
-            'remote_interface': cable['ssp_port_candidate'],  # SONiC interface name
-            'remote_port': extract_port_from_alias(cable.get('ssp_alias', 'N/A')),  # Physical port from alias
-            'remote_admin': cable['ssp_port_admin'],
-            'remote_oper': cable['ssp_port_oper'],
-            'remote_type': cable.get('ssp_port_type', 'Unknown'),
-            'remote_lanes': cable.get('ssp_lanes', 'N/A'),
-            'remote_speed': cable.get('ssp_speed', '400G'),
-            'remote_mtu': cable.get('ssp_mtu', '9100'),
-            'remote_fec': cable.get('ssp_fec', 'rs'),
-            'remote_alias': cable.get('ssp_alias', 'N/A'),
-            'remote_vlan': cable.get('ssp_vlan', 'routed'),
-            'rail': cable['rail'],
-            'capacity_impact': cable['capacity_impact'],
-            'diagnosis': cable['diagnosis'],
-            'expected_links': 18,
-            'expected_ports_desc': "Ethernet32, 36, 40, 44, 48, 52, 56, 60, 64, 68 (logical 5-9)"
-        })
-
     # Generate unified missing links report
     if all_missing_links:
         content += "\n---\n\n"
@@ -729,7 +600,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
         content += "\n"
 
         for idx, link in enumerate(all_missing_links, 1):
-            content += f"### Missing Link #{idx}: **{link['local_device']} ↔ {link['remote_device']}** ({link['connection_type']})\n\n"
+            content += f"### Missing Link #{idx}: **{link['device_a']} ↔ {link['device_b']}** ({link['connection_type']})\n\n"
 
             # Diagnosis Banner
             content += f"**🔍 Diagnosis**: {link['diagnosis']}\n\n"
@@ -738,29 +609,31 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
             content += f"**Port Status Summary:**\n\n"
             content += "| Role | Device | Port | Interface | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
             content += "|------|--------|------|-----------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
-            content += f"| {link['local_role']} | {link['local_device']} | {link['local_port']} | {link['local_interface']} | {link['local_lanes']} | {link['local_speed']} | {link['local_mtu']} | {link['local_fec']} | {link['local_alias']} | {link['local_vlan']} | **{link['local_oper']}** | **{link['local_admin']}** | {link['local_type']} |\n"
-            content += f"| {link['remote_role']} | {link['remote_device']} | {link['remote_port']} | {link['remote_interface']} | {link['remote_lanes']} | {link['remote_speed']} | {link['remote_mtu']} | {link['remote_fec']} | {link['remote_alias']} | {link['remote_vlan']} | **{link['remote_oper']}** | **{link['remote_admin']}** | {link['remote_type']} |\n"
+            # Row A
+            content += f"| {link['role_a']} | {link['device_a']} | {link['port_a_phys']} | {link['a_interface']} | {link['a_lanes']} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | {link['a_alias']} | {link['a_vlan']} | **{link['a_oper']}** | **{link['a_admin']}** | {link['a_type']} |\n"
+            # Row B
+            content += f"| {link['role_b']} | {link['device_b']} | {link['port_b_phys']} | {link['b_interface']} | {link['b_lanes']} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | {link['b_alias']} | {link['b_vlan']} | **{link['b_oper']}** | **{link['b_admin']}** | {link['b_type']} |\n"
             content += "\n"
 
             # Design spec expectations
             content += f"**Expected from Design Spec:**\n\n"
             content += f"```\n"
             content += f"Connection Type: {link['connection_type']}\n"
-            content += f"Expected Links: {link['expected_links']} between {link['local_device']} ↔ {link['remote_device']}\n"
-            content += f"Port Range: {link['expected_ports_desc']}\n"
+            content += f"Expected Links: {link.get('expected_links', 'N/A')} between {link['device_a']} ↔ {link['device_b']}\n"
+            content += f"Port Range: {link.get('expected_ports_desc', 'N/A')}\n"
             content += f"Pattern: 2 parallel links per port group\n"
             content += f"```\n\n"
 
             # Missing interface/port detail
             content += f"**Missing Connection:**\n\n"
             content += f"```\n"
-            content += f"MISSING: {link['local_device']}\n"
-            content += f"  Interface: {link['local_interface']} (logical port {link['local_port_logical']})\n"
-            content += f"  Physical Port: {link['local_port']}\n"
+            content += f"MISSING: {link['device_a']}\n"
+            content += f"  Interface: {link['a_interface']} (logical port {link['port_a_logical']})\n"
+            content += f"  Physical Port: {link['port_a_phys']}\n"
             content += f"\n"
-            content += f"Expected remote: {link['remote_device']}\n"
-            content += f"  Interface: {link['remote_interface']}\n"
-            content += f"  Physical Port: {link['remote_port']}\n"
+            content += f"Expected remote: {link['device_b']}\n"
+            content += f"  Interface: {link['b_interface']}\n"
+            content += f"  Physical Port: {link['port_b_phys']}\n"
             content += f"```\n\n"
 
             # Impact analysis
@@ -781,30 +654,30 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
 
             # Generic diagnostic steps
             content += f"**Diagnostic Steps:**\n\n"
-            content += f"1. **Check Local Interface Status ({link['local_device']} - {link['local_role']})**:\n"
+            content += f"1. **Check Local Interface Status ({link['device_a']} - {link['role_a']})**:\n"
             content += f"   ```bash\n"
             content += f"   # Step 1: Verify interface configuration\n"
-            content += f"   show interfaces status {link['local_interface']}\n"
+            content += f"   show interfaces status {link['a_interface']}\n"
             content += f"   # Expected: Admin=up, Oper=up\n"
-            content += f"   # Actual: Admin={link['local_admin']}, Oper={link['local_oper']}\n"
-            content += f"   # Physical Port: {link['local_port']}\n"
+            content += f"   # Actual: Admin={link['a_admin']}, Oper={link['a_oper']}\n"
+            content += f"   # Physical Port: {link['port_a_phys']}\n"
             content += f"   \n"
             content += f"   # Step 2: Check LLDP neighbor discovery\n"
-            content += f"   show lldp neighbors interface {link['local_interface']} detail\n"
-            content += f"   # Should discover: {link['remote_device']}\n"
+            content += f"   show lldp neighbors interface {link['a_interface']} detail\n"
+            content += f"   # Should discover: {link['device_b']}\n"
             content += f"   ```\n\n"
 
-            content += f"2. **Check Remote Interface Status ({link['remote_device']} - {link['remote_role']})**:\n"
+            content += f"2. **Check Remote Interface Status ({link['device_b']} - {link['role_b']})**:\n"
             content += f"   ```bash\n"
             content += f"   # Step 1: Verify interface configuration\n"
-            content += f"   show interfaces status {link['remote_interface']}\n"
+            content += f"   show interfaces status {link['b_interface']}\n"
             content += f"   # Expected: Admin=up, Oper=up\n"
-            content += f"   # Actual: Admin={link['remote_admin']}, Oper={link['remote_oper']}\n"
-            content += f"   # Physical Port: {link['remote_port']}\n"
+            content += f"   # Actual: Admin={link['b_admin']}, Oper={link['b_oper']}\n"
+            content += f"   # Physical Port: {link['port_b_phys']}\n"
             content += f"   \n"
             content += f"   # Step 2: Check all operational interfaces\n"
             content += f"   show interfaces status | grep -E 'up.*up'\n"
-            content += f"   show lldp neighbors | grep {link['local_device']}\n"
+            content += f"   show lldp neighbors | grep {link['device_a']}\n"
             content += f"   ```\n\n"
 
             # Diagnosis-specific troubleshooting
@@ -815,7 +688,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
                 content += f"   - Check transceiver/optic insertion and compatibility\n"
                 content += f"   - Inspect cable for damage or excessive length\n"
                 content += f"   - Try cable replacement if reseating doesn't resolve\n"
-                content += f"   - Verify transceiver supports required speed ({link['local_speed']})\n\n"
+                content += f"   - Verify transceiver supports required speed ({link['a_speed']})\n\n"
             elif "Configuration" in link['diagnosis']:
                 content += f"3. **Configuration Fix**:\n"
                 content += f"   - Enable the port: `config interface startup <port>`\n"
@@ -826,7 +699,7 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
                 content += f"3. **Cable Connection Check**:\n"
                 content += f"   - Verify physical cable is connected to both devices\n"
                 content += f"   - Confirm cable is not plugged into incorrect port\n"
-                content += f"   - Trace cable path from {link['local_device']} to {link['remote_device']}\n"
+                content += f"   - Trace cable path from {link['device_a']} to {link['device_b']}\n"
                 content += f"   - Check patch panel or intermediate connections\n\n"
             else:
                 content += f"3. **General Troubleshooting**:\n"
@@ -840,16 +713,16 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
             content += f"   ```bash\n"
             content += f"   # Wait 30 seconds for LLDP discovery after fixing connection\n"
             content += f"   # Verify from local side\n"
-            content += f"   {link['local_device']}# show lldp neighbors interface {link['local_interface']}\n"
-            content += f"   # Should show: {link['remote_device']}\n"
+            content += f"   {link['device_a']}# show lldp neighbors interface {link['a_interface']}\n"
+            content += f"   # Should show: {link['device_b']}\n"
             content += f"   \n"
             content += f"   # Verify bidirectional LLDP discovery\n"
-            content += f"   {link['remote_device']}# show lldp neighbors interface {link['remote_interface']}\n"
-            content += f"   # Should show: {link['local_device']}\n"
+            content += f"   {link['device_b']}# show lldp neighbors interface {link['b_interface']}\n"
+            content += f"   # Should show: {link['device_a']}\n"
             content += f"   \n"
             content += f"   # Confirm both interfaces show up/up\n"
-            content += f"   {link['local_device']}# show interfaces status {link['local_interface']} | grep -E 'up.*up'\n"
-            content += f"   {link['remote_device']}# show interfaces status {link['remote_interface']} | grep -E 'up.*up'\n"
+            content += f"   {link['device_a']}# show interfaces status {link['a_interface']} | grep -E 'up.*up'\n"
+            content += f"   {link['device_b']}# show interfaces status {link['b_interface']} | grep -E 'up.*up'\n"
             content += f"   ```\n\n"
             content += f"---\n\n"
 
@@ -912,24 +785,14 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
     content += "## 5. Prioritized Action Checklist\n\n"
 
     action_items = []
-    for cable in missing_cables:
+    for link in all_missing_links:
         action_items.append({
             'priority': 'HIGH',
-            'category': 'Missing Cable',
-            'device': cable['spine'],
-            'port': cable['spine_port'],
-            'action': f"Verify physical cable {cable['spine']}:{cable['spine_port']} ↔ {cable['leaf']}",
-            'validation': f"show lldp neighbors interface {cable['spine_port']}"
-        })
-
-    for cable in ss_missing_cables:
-        action_items.append({
-            'priority': 'HIGH',
-            'category': 'Missing Cable (SS)',
-            'device': cable['spine'],
-            'port': cable['spine_port'],
-            'action': f"Verify physical cable {cable['spine']}:{cable['spine_port']} ↔ {cable['superspine']}",
-            'validation': f"show lldp neighbors interface {cable['spine_port']}"
+            'category': 'Missing Connection',
+            'device': link['device_a'],
+            'port': link['a_interface'],
+            'action': f"Verify physical cable {link['device_a']}:{link['a_interface']} ↔ {link['device_b']}",
+            'validation': f"show lldp neighbors interface {link['a_interface']}"
         })
 
     for b in imbalanced_leaves:
@@ -954,14 +817,16 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
     content += "\n---\n\n"
     content += "## 6. Recommended Next Steps\n\n"
 
-    if missing_cables or ss_missing_cables:
+    if all_missing_links:
         content += "### Immediate\n"
-        total_missing = len(missing_cables) + len(ss_missing_cables)
-        content += f"1. Address {total_missing} missing cable(s) using verification steps above\n"
-        if missing_cables:
-            content += f"   - {len(missing_cables)} Leaf-Spine missing cable(s)\n"
-        if ss_missing_cables:
-            content += f"   - {len(ss_missing_cables)} Spine-SuperSpine missing cable(s)\n"
+        content += f"1. Address {len(all_missing_links)} missing cable(s) using verification steps above\n"
+        ls_count = sum(1 for l in all_missing_links if l['connection_type'] == 'Leaf-Spine')
+        ss_count = sum(1 for l in all_missing_links if l['connection_type'] == 'Spine-SuperSpine')
+
+        if ls_count:
+            content += f"   - {ls_count} Leaf-Spine missing cable(s)\n"
+        if ss_count:
+            content += f"   - {ss_count} Spine-SuperSpine missing cable(s)\n"
         content += "2. Run `show lldp neighbors` on affected switches to verify connections post-fix\n"
         content += "3. Re-run discovery: `ansible-playbook fabric_discovery.yaml`\n\n"
 
