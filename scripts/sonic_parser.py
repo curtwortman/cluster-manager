@@ -308,7 +308,12 @@ def parse_status(file_path):
                 'link': data.get('oper', data.get('oper_state', 'N/A')),
                 'admin': data.get('admin', data.get('admin_state', 'N/A')),
                 'speed': data.get('speed', 'N/A'),
-                'type': data.get('type', data.get('transceiver_type', 'N/A'))
+                'type': data.get('type', data.get('transceiver_type', 'N/A')),
+                'lanes': data.get('lanes', 'N/A'),
+                'mtu': data.get('mtu', 'N/A'),
+                'fec': data.get('fec', 'N/A'),
+                'alias': data.get('alias', 'N/A'),
+                'vlan': data.get('vlan', 'N/A')
             }
         return status_data
 
@@ -329,26 +334,42 @@ def parse_status(file_path):
         if len(parts) >= 8:
             iface = parts[0]
             try:
+                # Try to find indices for all fields
                 oper_idx = headers.index("Oper")
                 admin_idx = headers.index("Admin")
                 speed_idx = headers.index("Speed")
                 type_idx = headers.index("Type") if "Type" in headers else -1
+                lanes_idx = headers.index("Lanes") if "Lanes" in headers else -1
+                mtu_idx = headers.index("MTU") if "MTU" in headers else -1
+                fec_idx = headers.index("FEC") if "FEC" in headers else -1
+                alias_idx = headers.index("Alias") if "Alias" in headers else -1
+                vlan_idx = headers.index("Vlan") if "Vlan" in headers else -1
 
                 status_data[iface] = {
                     'link': parts[oper_idx],
                     'admin': parts[admin_idx],
                     'speed': parts[speed_idx],
-                    'type': parts[type_idx] if type_idx >= 0 and type_idx < len(parts) else 'N/A'
+                    'type': parts[type_idx] if type_idx >= 0 and type_idx < len(parts) else 'N/A',
+                    'lanes': parts[lanes_idx] if lanes_idx >= 0 and lanes_idx < len(parts) else 'N/A',
+                    'mtu': parts[mtu_idx] if mtu_idx >= 0 and mtu_idx < len(parts) else 'N/A',
+                    'fec': parts[fec_idx] if fec_idx >= 0 and fec_idx < len(parts) else 'N/A',
+                    'alias': parts[alias_idx] if alias_idx >= 0 and alias_idx < len(parts) else 'N/A',
+                    'vlan': parts[vlan_idx] if vlan_idx >= 0 and vlan_idx < len(parts) else 'N/A'
                 }
             except (ValueError, IndexError):
                 # Fallback for non-standard format
                 # Standard SONiC format: Interface Lanes Speed MTU FEC Alias Vlan Oper Admin Type
-                # Positions: 0=Interface, 2=Speed, 7=Oper, 8=Admin, 9=Type
+                # Positions: 0=Interface, 1=Lanes, 2=Speed, 3=MTU, 4=FEC, 5=Alias, 6=Vlan, 7=Oper, 8=Admin, 9=Type
                 status_data[iface] = {
                     'link': parts[7] if len(parts) > 7 else 'N/A',
                     'admin': parts[8] if len(parts) > 8 else 'N/A',
                     'speed': parts[2] if len(parts) > 2 else 'N/A',
-                    'type': parts[9] if len(parts) > 9 else 'N/A'
+                    'type': parts[9] if len(parts) > 9 else 'N/A',
+                    'lanes': parts[1] if len(parts) > 1 else 'N/A',
+                    'mtu': parts[3] if len(parts) > 3 else 'N/A',
+                    'fec': parts[4] if len(parts) > 4 else 'N/A',
+                    'alias': parts[5] if len(parts) > 5 else 'N/A',
+                    'vlan': parts[6] if len(parts) > 6 else 'N/A'
                 }
 
     return status_data
