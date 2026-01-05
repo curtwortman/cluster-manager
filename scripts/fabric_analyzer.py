@@ -49,6 +49,164 @@ def port_to_logical(ethernet_name):
     num = extract_port_number(ethernet_name)
     return (num // 4) + 1 if num >= 0 else 0
 
+def extract_port_status(model, device, port):
+    """
+    Extract port status information from device metadata.
+    Returns dict with all available port information.
+    """
+    dev_data = model.devices.get(device, {})
+    metadata = dev_data.get('metadata', {})
+    ports = metadata.get('ports', [])
+
+    for p in ports:
+        if p.get('interface') == port:
+            return {
+                'admin': p.get('admin_status', p.get('Admin', 'Unknown')),
+                'oper': p.get('link_status', p.get('Oper', 'Unknown')),
+                'type': p.get('type', p.get('Type', 'Unknown')),
+                'speed': p.get('speed', 'Unknown'),
+                'lanes': p.get('lanes', 'Unknown'),
+                'mtu': p.get('mtu', 'Unknown'),
+                'fec': p.get('fec', 'Unknown'),
+                'alias': p.get('alias', 'Unknown'),
+                'vlan': p.get('vlan', 'Unknown')
+            }
+
+    return {
+        'admin': 'Unknown', 'oper': 'Unknown', 'type': 'Unknown',
+        'speed': 'Unknown', 'lanes': 'Unknown', 'mtu': 'Unknown',
+        'fec': 'Unknown', 'alias': 'Unknown', 'vlan': 'Unknown'
+    }
+
+def find_expected_leaf_port(model, leaf, spine, spine_port, is_l1):
+    """
+    Intelligently find which leaf port should connect to the given spine port.
+    Analyzes existing connection patterns to determine the actual port range being used.
+    """
+    dev_data = model.devices.get(leaf, {})
+    metadata = dev_data.get('metadata', {})
+    ports = metadata.get('ports', [])
+
+    # Find all existing connections between this leaf and spine
+    connected_leaf_ports = set()
+    connected_port_nums = []
+
+    for link in model.links:
+        if (link['source'] == leaf and link['target'] == spine) or \
+           (link['source'] == spine and link['target'] == leaf):
+            leaf_port = link['source_port'] if link['source'] == leaf else link['target_port']
+            connected_leaf_ports.add(leaf_port)
+            # Extract port number
+            match = re.search(r'Ethernet(\d+)', leaf_port)
+            if match:
+                connected_port_nums.append(int(match.group(1)))
+
+    # If we have existing connections, analyze the pattern
+    if connected_port_nums:
+        min_port = min(connected_port_nums)
+        max_port = max(connected_port_nums)
+
+        # Extract all available leaf port numbers
+        all_leaf_port_nums = []
+        for p in ports:
+            if_name = p.get('interface', '')
+            match = re.search(r'Ethernet(\d+)', if_name)
+            if match:
+                all_leaf_port_nums.append(int(match.group(1)))
+
+        # Expand range down a bit to catch ports just before the minimum
+        candidate_range_start = max(0, min_port - 10)  # Look a bit before min
+        candidate_range_end = max_port + 20  # Allow some extension
+        candidate_range = range(candidate_range_start, candidate_range_end)
+
+        # Find unconnected ports, preferring those closer to min_port
+        candidates = []
+        for port_num in sorted(all_leaf_port_nums):
+            if port_num in candidate_range:
+                port_name = f"Ethernet{port_num}"
+                if port_name not in connected_leaf_ports:
+                    candidates.append(port_num)
+
+        # Return the candidate closest to min_port
+        if candidates:
+            best_candidate = min(candidates, key=lambda x: abs(x - min_port))
+            port_name = f"Ethernet{best_candidate}"
+            for p in ports:
+                if p.get('interface') == port_name:
+                    return {
+                        'port': port_name,
+                        'admin': p.get('admin_status', p.get('Admin', 'Unknown')),
+                        'oper': p.get('link_status', p.get('Oper', 'Unknown')),
+                        'type': p.get('type', p.get('Type', 'Unknown')),
+                        'lanes': p.get('lanes', 'Unknown'),
+                        'mtu': p.get('mtu', 'Unknown'),
+                        'fec': p.get('fec', 'Unknown'),
+                        'alias': p.get('alias', 'Unknown'),
+                        'vlan': p.get('vlan', 'Unknown')
+                    }
+
+    # Fallback: if no pattern detected, just find first unconnected port
+    all_ports_set = set(p.get('interface') for p in ports if p.get('interface'))
+    for port_name in sorted(all_ports_set):
+        if port_name not in connected_leaf_ports and 'Ethernet' in port_name:
+            for p in ports:
+                if p.get('interface') == port_name:
+                    return {
+                        'port': port_name,
+                        'admin': p.get('admin_status', p.get('Admin', 'Unknown')),
+                        'oper': p.get('link_status', p.get('Oper', 'Unknown')),
+                        'type': p.get('type', p.get('Type', 'Unknown')),
+                        'lanes': p.get('lanes', 'Unknown'),
+                        'mtu': p.get('mtu', 'Unknown'),
+                        'fec': p.get('fec', 'Unknown'),
+                        'alias': p.get('alias', 'Unknown'),
+                        'vlan': p.get('vlan', 'Unknown')
+                    }
+
+    return {
+        'port': 'Candidate not found',
+        'admin': 'Unknown', 'oper': 'Unknown', 'type': 'Unknown',
+        'lanes': 'Unknown', 'mtu': 'Unknown', 'fec': 'Unknown',
+        'alias': 'Unknown', 'vlan': 'Unknown'
+    }
+
+def diagnose_link_failure(spine_info, leaf_info):
+    """
+    Diagnose the type of link failure based on Admin and Oper status.
+    Returns a diagnosis string.
+    """
+    spine_admin = str(spine_info.get('admin', '')).lower()
+    spine_oper = str(spine_info.get('oper', '')).lower()
+    leaf_admin = str(leaf_info.get('admin', '')).lower()
+    leaf_oper = str(leaf_info.get('oper', '')).lower()
+
+    # Case 1: Both sides Admin down
+    if 'down' in spine_admin and 'down' in leaf_admin:
+        return "⚙️ Configuration Issue: Both sides Admin down - ports not enabled"
+
+    # Case 2: One side Admin down
+    elif 'down' in spine_admin:
+        return "⚙️ Configuration Issue: Spine port Admin down"
+    elif 'down' in leaf_admin:
+        return "⚙️ Configuration Issue: Leaf port Admin down"
+
+    # Case 3: Both Admin up but both Oper down
+    elif 'up' in spine_admin and 'up' in leaf_admin and 'down' in spine_oper and 'down' in leaf_oper:
+        return "🔌 Physical Layer Issue: Both Admin up, both Oper down - Check cable/transceiver"
+
+    # Case 4: Admin up, one side Oper down
+    elif 'up' in spine_admin and 'down' in spine_oper:
+        return "⚠️ Spine Physical Issue: Admin up, Oper down - Check transceiver/cable on spine side"
+    elif 'up' in leaf_admin and 'down' in leaf_oper:
+        return "⚠️ Leaf Physical Issue: Admin up, Oper down - Check transceiver/cable on leaf side"
+
+    # Case 5: No LLDP discovery (cable not connected or miscabled)
+    elif 'unknown' in spine_admin.lower() or 'unknown' in leaf_admin.lower():
+        return "❓ Discovery Issue: Port status unknown - Cable may not be connected"
+
+    # Default
+    return "❓ Unknown Issue: Investigate both ends manually"
+
 # ==============================================================================
 # 3. Enhanced Validation & Intelligence Engine
 # ==============================================================================
@@ -131,16 +289,39 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
                     missing_sorted = sorted(list(missing), key=extract_port_number)
                     details_list.append(f"Missing Spine-side connections on: {missing_sorted}")
 
-                    # Record for detailed analysis
+                    # Record for detailed analysis with port status from both sides
                     for port in missing:
+                        # Try to extract port status information from metadata
+                        spine_port_info = extract_port_status(model, spine, port)
+                        leaf_port_info = find_expected_leaf_port(model, leaf, spine, port, is_l1)
+
                         missing_cables.append({
                             'leaf': leaf,
                             'leaf_type': leaf_type,
                             'spine': spine,
                             'spine_port': port,
                             'spine_port_logical': port_to_logical(port),
+                            'spine_port_admin': spine_port_info.get('admin', 'Unknown'),
+                            'spine_port_oper': spine_port_info.get('oper', 'Unknown'),
+                            'spine_port_type': spine_port_info.get('type', 'Unknown'),
+                            'spine_lanes': spine_port_info.get('lanes', 'Unknown'),
+                            'spine_speed': spine_port_info.get('speed', 'Unknown'),
+                            'spine_mtu': spine_port_info.get('mtu', 'Unknown'),
+                            'spine_fec': spine_port_info.get('fec', 'Unknown'),
+                            'spine_alias': spine_port_info.get('alias', 'Unknown'),
+                            'spine_vlan': spine_port_info.get('vlan', 'Unknown'),
+                            'leaf_port_candidate': leaf_port_info.get('port', 'Unknown'),
+                            'leaf_port_admin': leaf_port_info.get('admin', 'Unknown'),
+                            'leaf_port_oper': leaf_port_info.get('oper', 'Unknown'),
+                            'leaf_lanes': leaf_port_info.get('lanes', 'Unknown'),
+                            'leaf_speed': leaf_port_info.get('speed', 'Unknown'),
+                            'leaf_mtu': leaf_port_info.get('mtu', 'Unknown'),
+                            'leaf_fec': leaf_port_info.get('fec', 'Unknown'),
+                            'leaf_alias': leaf_port_info.get('alias', 'Unknown'),
+                            'leaf_vlan': leaf_port_info.get('vlan', 'Unknown'),
                             'rail': r_name,
-                            'capacity_impact': (1 / expected_count) * 100
+                            'capacity_impact': (1 / expected_count) * 100,
+                            'diagnosis': diagnose_link_failure(spine_port_info, leaf_port_info)
                         })
 
                 if unexpected:
@@ -251,6 +432,17 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
 
         for idx, cable in enumerate(missing_cables, 1):
             content += f"### Missing Link #{idx}: **{cable['leaf']} ↔ {cable['spine']}**\n\n"
+
+            # Diagnosis Banner
+            content += f"**🔍 Diagnosis**: {cable['diagnosis']}\n\n"
+
+            content += f"**Port Status Summary:**\n\n"
+            content += "| Side | Device | Port | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
+            content += "|------|--------|------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
+            content += f"| Spine | {cable['spine']} | {cable['spine_port']} | {cable.get('spine_lanes', 'N/A')} | {cable.get('spine_speed', '400G')} | {cable.get('spine_mtu', '9100')} | {cable.get('spine_fec', 'rs')} | {cable.get('spine_alias', 'N/A')} | {cable.get('spine_vlan', 'routed')} | **{cable['spine_port_oper']}** | **{cable['spine_port_admin']}** | {cable['spine_port_type']} |\n"
+            content += f"| Leaf | {cable['leaf']} | {cable['leaf_port_candidate']} | {cable.get('leaf_lanes', 'N/A')} | {cable.get('leaf_speed', '400G')} | {cable.get('leaf_mtu', '9100')} | {cable.get('leaf_fec', 'rs')} | {cable.get('leaf_alias', 'N/A')} | {cable.get('leaf_vlan', 'routed')} | **{cable['leaf_port_oper']}** | **{cable['leaf_port_admin']}** | — |\n"
+            content += "\n"
+
             content += f"**Expected from Design Spec:**\n\n"
             content += f"```\n"
             if cable['leaf_type'] == 'L1':
@@ -273,23 +465,57 @@ def generate_topology_validation(model, output_dir, summary, leaf_rail_map):
             content += f"- **Rail Balance**: {cable['rail']} {'L2' if cable['leaf_type'] == 'L2' else 'L1'} under-connected\n"
             content += f"- **NCCL/RCCL**: All-reduce rings using this path will experience bottleneck\n\n"
 
-            content += f"**Physical Verification Steps:**\n\n"
-            content += f"1. **On {cable['spine']} (Spine)**:\n"
+            content += f"**Diagnostic Steps:**\n\n"
+            content += f"1. **Check Spine Port Status ({cable['spine']})**:\n"
             content += f"   ```bash\n"
+            content += f"   # Step 1: Filter by Admin status (check if port is enabled)\n"
             content += f"   show interfaces status {cable['spine_port']}\n"
+            content += f"   # Expected: Admin=up, Oper=up\n"
+            content += f"   # Actual: Admin={cable['spine_port_admin']}, Oper={cable['spine_port_oper']}\n"
+            content += f"   \n"
+            content += f"   # Step 2: Check LLDP neighbor discovery\n"
             content += f"   show lldp neighbors interface {cable['spine_port']} detail\n"
             content += f"   ```\n\n"
-            content += f"2. **On {cable['leaf']} (Leaf)**:\n"
+
+            content += f"2. **Check Leaf Port Status ({cable['leaf']})**:\n"
             content += f"   ```bash\n"
-            content += f"   # Check corresponding leaf port that should connect to spine port {cable['spine_port_logical']}\n"
-            content += f"   show interfaces status | grep -i up\n"
+            content += f"   # Step 1: Filter by Admin status on expected port\n"
+            content += f"   show interfaces status {cable['leaf_port_candidate']}\n"
+            content += f"   # Expected: Admin=up, Oper=up\n"
+            content += f"   # Actual: Admin={cable['leaf_port_admin']}, Oper={cable['leaf_port_oper']}\n"
+            content += f"   \n"
+            content += f"   # Step 2: Check all up ports to see if miscabled\n"
+            content += f"   show interfaces status | grep -E 'up.*up'\n"
             content += f"   show lldp neighbors | grep {cable['spine']}\n"
             content += f"   ```\n\n"
-            content += f"3. **After Cabling Fix**:\n"
+
+            # Add specific troubleshooting based on diagnosis
+            if "Physical Layer" in cable['diagnosis']:
+                content += f"3. **Physical Layer Troubleshooting**:\n"
+                content += f"   - **Both Admin UP, both Oper DOWN** indicates physical connectivity issue\n"
+                content += f"   - Check cable seating on both sides\n"
+                content += f"   - Check transceiver/optic is properly inserted\n"
+                content += f"   - Try reseating the cable or replacing it\n"
+                content += f"   - Check transceiver compatibility (must support 400G)\n\n"
+            elif "Configuration" in cable['diagnosis']:
+                content += f"3. **Configuration Fix**:\n"
+                content += f"   - Enable the port with: `config interface startup <port>`\n"
+                content += f"   - Verify with: `show interfaces status <port>`\n\n"
+            elif "Discovery" in cable['diagnosis']:
+                content += f"3. **Cable Connection Check**:\n"
+                content += f"   - Verify cable is physically connected\n"
+                content += f"   - Check cable is not plugged into wrong port\n"
+                content += f"   - Trace cable path to ensure correct switch-to-switch connection\n\n"
+
+            content += f"4. **After Remediation - Verification**:\n"
             content += f"   ```bash\n"
-            content += f"   # Verify LLDP discovery (wait 30 seconds after physical connection)\n"
+            content += f"   # Wait 30 seconds for LLDP discovery after physical connection\n"
             content += f"   {cable['spine']}# show lldp neighbors interface {cable['spine_port']}\n"
             content += f"   # Should show: {cable['leaf']}\n"
+            content += f"   \n"
+            content += f"   # Verify bidirectional LLDP\n"
+            content += f"   {cable['leaf']}# show lldp neighbors interface {cable['leaf_port_candidate']}\n"
+            content += f"   # Should show: {cable['spine']}\n"
             content += f"   ```\n\n"
             content += f"---\n\n"
 

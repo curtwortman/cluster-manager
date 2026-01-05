@@ -306,7 +306,9 @@ def parse_status(file_path):
         for iface, data in json_data.items():
             status_data[iface] = {
                 'link': data.get('oper', data.get('oper_state', 'N/A')),
-                'speed': data.get('speed', 'N/A')
+                'admin': data.get('admin', data.get('admin_state', 'N/A')),
+                'speed': data.get('speed', 'N/A'),
+                'type': data.get('type', data.get('transceiver_type', 'N/A'))
             }
         return status_data
 
@@ -328,10 +330,26 @@ def parse_status(file_path):
             iface = parts[0]
             try:
                 oper_idx = headers.index("Oper")
+                admin_idx = headers.index("Admin")
                 speed_idx = headers.index("Speed")
-                status_data[iface] = {'link': parts[oper_idx], 'speed': parts[speed_idx]}
+                type_idx = headers.index("Type") if "Type" in headers else -1
+
+                status_data[iface] = {
+                    'link': parts[oper_idx],
+                    'admin': parts[admin_idx],
+                    'speed': parts[speed_idx],
+                    'type': parts[type_idx] if type_idx >= 0 and type_idx < len(parts) else 'N/A'
+                }
             except (ValueError, IndexError):
-                status_data[iface] = {'link': parts[4], 'speed': parts[8] if len(parts) > 8 else parts[-1]}
+                # Fallback for non-standard format
+                # Standard SONiC format: Interface Lanes Speed MTU FEC Alias Vlan Oper Admin Type
+                # Positions: 0=Interface, 2=Speed, 7=Oper, 8=Admin, 9=Type
+                status_data[iface] = {
+                    'link': parts[7] if len(parts) > 7 else 'N/A',
+                    'admin': parts[8] if len(parts) > 8 else 'N/A',
+                    'speed': parts[2] if len(parts) > 2 else 'N/A',
+                    'type': parts[9] if len(parts) > 9 else 'N/A'
+                }
 
     return status_data
 
@@ -439,7 +457,14 @@ def parse_matrix(status_file, ip_file, counters_file, output_file):
             "interface": iface,
             "ip_address": ips.get(iface, "N/A"),
             "link_status": status.get(iface, {}).get('link', "N/A"),
+            "admin_status": status.get(iface, {}).get('admin', "N/A"),
             "speed": status.get(iface, {}).get('speed', "N/A"),
+            "type": status.get(iface, {}).get('type', "N/A"),
+            "lanes": status.get(iface, {}).get('lanes', "N/A"),
+            "mtu": status.get(iface, {}).get('mtu', "N/A"),
+            "fec": status.get(iface, {}).get('fec', "N/A"),
+            "alias": status.get(iface, {}).get('alias', "N/A"),
+            "vlan": status.get(iface, {}).get('vlan', "N/A"),
             "RX_ERR": counters.get(iface, {}).get("RX_ERR", "0"),
             "TX_ERR": counters.get(iface, {}).get("TX_ERR", "0"),
             "RX_DRP": counters.get(iface, {}).get("RX_DRP", "0"),
