@@ -76,6 +76,9 @@ def normalize_counter_key(key):
         ('TX', 'DRP'): 'TX_DRP', ('TX', 'DROP'): 'TX_DRP',
         ('RX', 'OVR'): 'RX_OVR', ('RX', 'OVER'): 'RX_OVR',
         ('TX', 'OVR'): 'TX_OVR', ('TX', 'OVER'): 'TX_OVR',
+        ('TX', 'OVR'): 'TX_OVR', ('TX', 'OVER'): 'TX_OVR',
+        ('RX', 'SYM'): 'RX_SYM', ('RX', 'SYMBOL'): 'RX_SYM',
+        ('RX', 'CRC'): 'RX_CRC',
     }
 
     for (prefix, suffix), standard_key in mappings.items():
@@ -127,7 +130,9 @@ def normalize_json_counters(json_data):
                 'RX_DRP': str(extract_counter_value(counters, 'RX_DRP', 'rx_drp')),
                 'TX_DRP': str(extract_counter_value(counters, 'TX_DRP', 'tx_drp')),
                 'RX_OVR': str(extract_counter_value(counters, 'RX_OVR', 'rx_ovr')),
-                'TX_OVR': str(extract_counter_value(counters, 'TX_OVR', 'tx_ovr'))
+                'TX_OVR': str(extract_counter_value(counters, 'TX_OVR', 'tx_ovr')),
+                'RX_SYM': str(extract_counter_value(counters, 'RX_SYM', 'rx_sym', 'rx_symbol')),
+                'RX_CRC': str(extract_counter_value(counters, 'RX_CRC', 'rx_crc')),
             }
             normalized.append(row)
     elif isinstance(json_data, list):
@@ -139,7 +144,9 @@ def normalize_json_counters(json_data):
                 'RX_DRP': str(extract_counter_value(item, 'RX_DRP', 'rx_drp')),
                 'TX_DRP': str(extract_counter_value(item, 'TX_DRP', 'tx_drp')),
                 'RX_OVR': str(extract_counter_value(item, 'RX_OVR', 'rx_ovr')),
-                'TX_OVR': str(extract_counter_value(item, 'TX_OVR', 'tx_ovr'))
+                'TX_OVR': str(extract_counter_value(item, 'TX_OVR', 'tx_ovr')),
+                'RX_SYM': str(extract_counter_value(item, 'RX_SYM', 'rx_sym', 'rx_symbol')),
+                'RX_CRC': str(extract_counter_value(item, 'RX_CRC', 'rx_crc'))
             }
             normalized.append(row)
 
@@ -423,7 +430,9 @@ def parse_counters_for_matrix(file_path):
                 'RX_BPS': str(extract_counter_value(data, 'RX_BPS', 'rx_bps')),
                 'TX_BPS': str(extract_counter_value(data, 'TX_BPS', 'tx_bps')),
                 'RX_UTIL': str(extract_counter_value(data, 'RX_UTIL', 'rx_util')),
-                'TX_UTIL': str(extract_counter_value(data, 'TX_UTIL', 'tx_util'))
+                'RX_UTIL': str(extract_counter_value(data, 'RX_UTIL', 'rx_util')),
+                'TX_UTIL': str(extract_counter_value(data, 'TX_UTIL', 'tx_util')),
+                'RX_SYM': str(extract_counter_value(data, 'RX_SYM', 'rx_sym'))
             }
         return counters_data
 
@@ -442,7 +451,7 @@ def parse_counters_for_matrix(file_path):
     for idx, h in enumerate(headers):
         key = normalize_counter_key(h)
         # Map all relevant keys
-        if key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR', 'RX_OK', 'TX_OK', 'RX_BPS', 'TX_BPS', 'RX_UTIL', 'TX_UTIL']:
+        if key in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR', 'RX_OK', 'TX_OK', 'RX_BPS', 'TX_BPS', 'RX_UTIL', 'TX_UTIL', 'RX_SYM', 'RX_CRC']:
             header_map[key] = idx
 
     for line in lines[header_idx+2:]:
@@ -497,13 +506,15 @@ def parse_matrix(status_file, ip_file, counters_file, output_file):
             "RX_BPS": counters.get(iface, {}).get("RX_BPS", "0"),
             "TX_BPS": counters.get(iface, {}).get("TX_BPS", "0"),
             "RX_UTIL": counters.get(iface, {}).get("RX_UTIL", "0"),
-            "TX_UTIL": counters.get(iface, {}).get("TX_UTIL", "0")
+            "TX_UTIL": counters.get(iface, {}).get("TX_UTIL", "0"),
+            "RX_SYM": counters.get(iface, {}).get("RX_SYM", "0"),
+            "RX_CRC": counters.get(iface, {}).get("RX_CRC", "0")
         }
 
         if row['link_status'].lower() == 'down':
             row['status'] = 'DOWN'
         else:
-            is_bad = any(int(float(row[k])) > 0 for k in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR'])
+            is_bad = any(int(float(row[k])) > 0 for k in ['RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR', 'RX_SYM'])
             row['status'] = 'BAD' if is_bad else 'GOOD'
 
         matrix.append(row)

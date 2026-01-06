@@ -78,7 +78,42 @@ for pci_path in glob.glob('/sys/bus/pci/devices/*'):
                 'mac': mac
             })
 
-print(json.dumps(interfaces))
+def get_bonding_info():
+    bonds = {}
+    bond_path = '/proc/net/bonding'
+    if os.path.exists(bond_path):
+        for bond_name in os.listdir(bond_path):
+            path = os.path.join(bond_path, bond_name)
+            if os.path.isfile(path):
+                try:
+                    with open(path, 'r') as f:
+                        content = f.read()
+
+                    mode = 'unknown'
+                    slaves = []
+                    active = 'none'
+
+                    for line in content.splitlines():
+                        if 'Bonding Mode' in line:
+                            mode = line.split(':', 1)[1].strip()
+                        elif 'Slave Interface' in line:
+                            slaves.append(line.split(':', 1)[1].strip())
+                        elif 'Currently Active Slave' in line:
+                            active = line.split(':', 1)[1].strip()
+
+                    bonds[bond_name] = {
+                        'mode': mode,
+                        'slaves': slaves,
+                        'active': active
+                    }
+                except:
+                    pass
+    return bonds
+
+print(json.dumps({
+    'interfaces': interfaces,
+    'bonding': get_bonding_info()
+}))
 ")
 
 # Capture lshw output (as text lines, converted to JSON list)
@@ -115,9 +150,16 @@ except:
     lshw = []
 
 try:
-    interfaces = json.loads('''$map_json''')
+    map_data = json.loads('''$map_json''')
+    if isinstance(map_data, list):
+        interfaces = map_data
+        bonding = {}
+    else:
+        interfaces = map_data.get('interfaces', [])
+        bonding = map_data.get('bonding', {})
 except:
     interfaces = []
+    bonding = {}
 
 fact = {
     'port': port,
@@ -127,7 +169,8 @@ fact = {
     },
     'port_stats': stats,
     'lshw_businfo': lshw,
-    'interfaces': interfaces
+    'interfaces': interfaces,
+    'bonding': bonding
 }
 
 print(json.dumps(fact, indent=2))

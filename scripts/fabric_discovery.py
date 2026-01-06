@@ -184,7 +184,11 @@ def analyze_fabric(hostvars):
 
         if 'ubuntu_servers' in vars.get('group_names', []):
             mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
-            model.add_device(hostname, 'host', mgmt_ip)
+            # Extract custom network facts if available
+            scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
+            bonding_info = scaleout_net.get('bonding', {})
+
+            model.add_device(hostname, 'host', mgmt_ip, metadata={'bonding': bonding_info})
 
             lldp = vars.get('lldp_info', {})
             interfaces = lldp.get('lldp', {}).get('interface', [])
