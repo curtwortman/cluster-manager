@@ -158,59 +158,38 @@ class FabricValidator:
         }
 
     def diagnose_link(self, info_a, info_b):
-        """Diagnose link using physical layer metrics."""
-        a_admin, a_oper = str(info_a.get('admin','')).lower(), str(info_a.get('oper','')).lower()
-        b_admin, b_oper = str(info_b.get('admin','')).lower(), str(info_b.get('oper','')).lower()
+        """Diagnose link using physical layer metrics (Admin status ignored)."""
+        a_oper = str(info_a.get('oper','')).lower()
+        b_oper = str(info_b.get('oper','')).lower()
 
-        # Transceiver Presence Check
         a_type = str(info_a.get('type', '')).lower()
         b_type = str(info_b.get('type', '')).lower()
         missing_xcvr = ['n/a', 'not present', 'unknown', 'none']
 
-        if 'up' in a_admin and 'down' in a_oper and any(x in a_type for x in missing_xcvr):
-             return f"❌ Transceiver Missing: {info_a.get('device_a', 'Side A')} (Admin enabled, No Xcvr)"
+        # 1. Transceiver Based Diagnosis (Oper Down)
+        # We ignore 'Admin' status entirely as requested.
+        # We rely on Presence (Type != N/A) to determine if a cable is expected.
 
-        if 'up' in b_admin and 'down' in b_oper and any(x in b_type for x in missing_xcvr):
-             return f"❌ Transceiver Missing: {info_b.get('device_b', 'Side B')} (Admin enabled, No Xcvr)"
-
-        # Check for physical errors to distinguish Bad Cable vs Missing Cable (A-Side)
-        if 'up' in a_admin and 'down' in a_oper:
-             a_errs = int(info_a.get('rx_sym', 0)) + int(info_a.get('rx_crc', 0))
-             if a_errs > 0:
-                 return f"⚠️ Bad Cable Connection: {info_a.get('device_a', 'Side A')} (Signal Integrity Issues)"
+        # A-Side Check
+        if 'down' in a_oper:
+             if any(x in a_type for x in missing_xcvr):
+                 return f"❌ Transceiver Not Present: {info_a.get('device_a', 'Side A')} (Link Down, No Xcvr)"
              else:
-                 return f"❌ Missing Cable: {info_a.get('device_a', 'Side A')} Link Down (Xcvr Present, No Signal)"
+                 return f"⚠️ Bad Cable Connection: {info_a.get('device_a', 'Side A')} (Xcvr Present, Link Down)"
 
-        # Check for physical errors (B-Side) - only if B is known
-        if 'up' in b_admin and 'down' in b_oper:
-             b_errs = int(info_b.get('rx_sym', 0)) + int(info_b.get('rx_crc', 0))
-             if b_errs > 0:
-                 return f"⚠️ Bad Cable Connection: {info_b.get('device_b', 'Side B')} (Signal Integrity Issues)"
+        # B-Side Check
+        if 'down' in b_oper:
+             if any(x in b_type for x in missing_xcvr):
+                 return f"❌ Transceiver Not Present: {info_b.get('device_b', 'Side B')} (Link Down, No Xcvr)"
              else:
-                 return f"❌ Missing Cable: {info_b.get('device_b', 'Side B')} Link Down (Xcvr Present, No Signal)"
+                 return f"⚠️ Bad Cable Connection: {info_b.get('device_b', 'Side B')} (Xcvr Present, Link Down)"
 
         # Symbol Error Check (New Feature)
         if int(info_a.get('rx_sym', 0)) > 0 or int(info_b.get('rx_sym', 0)) > 0:
             return "⚠️ Signal Integrity Detection: Symbol Errors detected (Cable/Xcvr degradation)"
 
-        # Standard Connectivity Checks (Matching Legacy String Formats for Reporting)
-        if 'down' in a_admin and 'down' in b_admin:
-            return "⚙️ Configuration Issue: Both sides Admin down - ports not enabled"
-
-        if 'down' in a_admin:
-            return "⚙️ Configuration Issue: Side A Admin down"
-
-        if 'down' in b_admin:
-            return "⚙️ Configuration Issue: Side B Admin down"
-
-
-
-        if 'up' in a_admin and 'up' in b_admin:
-            if 'down' in a_oper and 'down' in b_oper:
-                return "🔌 Physical Layer Issue: Both Admin up, both Oper down - Check cable/transceiver"
-
-        if 'unknown' in a_admin or 'unknown' in b_admin:
-             return "❓ Discovery Issue: Missing Interface Data - Cable may not be connected"
+        if 'up' in a_oper and 'up' in b_oper:
+             return "✅ Link Up" # Implicitly handled by absence of errors, but good for completeness
 
         return "❓ Unknown Issue: Investigate both ends manually"
 
@@ -222,6 +201,11 @@ class FabricValidator:
         info_b = port_b_finder() if callable(port_b_finder) else port_b_finder
 
         diagnosis = self.diagnose_link(info_a, info_b)
+
+        # Filter out "Transceiver Not Present" as these are expected missing links (not intended connections)
+        # The user considers these false positives.
+        if "Transceiver Not Present" in diagnosis:
+            return
 
         record = {
             'connection_type': conn_type,
@@ -658,11 +642,24 @@ class FabricValidator:
             content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st['act']} / {st['exp']} |\n"
 
         # ==============================================================================
+        # Section 2: Configuration & Health Issues
+        # ==============================================================================
+        config_issues = [i for i in self.model.summary.get('issues', []) if "Mismatch" in i or "Inconsistent" in i]
+        if config_issues:
+            content += "\n---\n\n"
+            content += "## 2. Configuration & Health Issues\n\n"
+            content += "| Issue | Severity |\n"
+            content += "|---|---|\n"
+            for issue in config_issues:
+                 severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+                 content += f"| {issue} | {severity} |\n"
+
+        # ==============================================================================
         # Section 2: Detailed Analysis of Missing Links
         # ==============================================================================
         if self.issues:
             content += "\n---\n\n"
-            content += "## 2. Detailed Analysis of Missing Links\n\n"
+            content += "## 3. Detailed Analysis of Missing Links\n\n"
             content += f"**Total Missing Links**: {len(self.issues)}\n\n"
 
             # Group by connection type for summary
@@ -699,9 +696,7 @@ class FabricValidator:
                 content += f"1. **Check Local Interface Status ({link['device_a']} - {link['role_a']})**:\n"
                 content += f"   ```bash\n"
                 content += f"   show interfaces status {link['a_interface']}\n"
-                content += f"   # Expected: Admin=up, Oper=up\n"
-                content += f"   # Actual: Admin={link['a_admin']}, Oper={link['a_oper']}\n"
-                content += f"   show lldp neighbors interface {link['a_interface']} detail\n"
+                content += f"   show lldp neighbors {link['a_interface']}\n"
                 content += f"   ```\n\n"
 
                 content += f"2. **Check Remote Interface Status ({link['device_b']} - {link['role_b']})**:\n"
@@ -728,7 +723,7 @@ class FabricValidator:
         # ==============================================================================
         imbalanced_leaves = [b for b in getattr(self, 'balance_checks', []) if "Imbalanced" in b['status']]
         if imbalanced_leaves:
-            content += "## 3. Rail Balance Imbalance Analysis\n\n"
+            content += "## 4. Rail Balance Imbalance Analysis\n\n"
             content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"
             content += "| Leaf | Expected Hosts | Actual Hosts | Status |\n"
             content += "|---|---|---|---|\n"
@@ -740,7 +735,7 @@ class FabricValidator:
         # Section 4: Physical Layer Validation
         # ==============================================================================
         if hasattr(self, 'phy_checks') and self.phy_checks:
-            content += "\n## 4. Physical Layer Validation\n\n"
+            content += "\n## 5. Physical Layer Validation\n\n"
             content += "| Link | Status | Issues |\n"
             content += "|---|---|---|\n"
             for check in self.phy_checks:
@@ -750,7 +745,7 @@ class FabricValidator:
         # Section 5: Host Redundancy & Bonding
         # ==============================================================================
         if hasattr(self, 'red_checks') and self.red_checks:
-            content += "\n## 5. Host Redundancy & Bonding\n\n"
+            content += "\n## 6. Host Redundancy & Bonding\n\n"
             content += "| Host | Status | Details |\n"
             content += "|---|---|---|\n"
             for check in self.red_checks:
@@ -760,26 +755,26 @@ class FabricValidator:
         # Section 6: Capacity & Oversubscription
         # ==============================================================================
         if hasattr(self, 'capacity_checks') and self.capacity_checks:
-            content += "\n## 6. Capacity & Oversubscription\n\n"
+            content += "\n## 7. Capacity & Oversubscription\n\n"
             content += "| Tier | Device | Uplink BW | Downlink BW | Ratio | Status |\n"
             content += "|---|---|---|---|---|---|\n"
             for check in self.capacity_checks:
                  content += f"| {check['tier']} | {check['device']} | {check['uplink']} | {check['downlink']} | {check['ratio']} | {check['status']} |\n"
 
         # ==============================================================================
-        # Section 7: Topology Validation Table
+        # Section 8: Topology Validation Table
         # ==============================================================================
-        content += "\n## 7. Topology Validation: Expected vs Actual\n\n"
+        content += "\n## 8. Topology Validation: Expected vs Actual\n\n"
         content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
         content += "|---|---|---|---|---|---|\n"
         for c in self.checks:
             content += f"| {c['id']} | {c['conn']} | {c['exp']} | {c['act']} | {c['status']} | {c['details']} |\n"
 
         # ==============================================================================
-        # Section 8: Prioritized Action Checklist
+        # Section 9: Prioritized Action Checklist
         # ==============================================================================
         content += "\n---\n\n"
-        content += "## 8. Prioritized Action Checklist\n\n"
+        content += "## 9. Prioritized Action Checklist\n\n"
 
         action_items = []
         # Missing Links

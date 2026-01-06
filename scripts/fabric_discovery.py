@@ -606,9 +606,70 @@ def validate_fabric(model):
                 summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
                 summary['warnings'] += 1
 
-    # 3. RDMA Consistency Check
+    # 3. IP Consistency Check
+    # Pattern: 172.X.L.H/31
+    # X = tier (33, 65, 97, 129, 161, 193, 225, 1)
+    # L = Leaf Group (1 or 2)
+    # H = Host Offset (0, 2, 4, 6, 8)
+    summary['ip_mismatches'] = []
+
+    for host, data in model.devices.items():
+        if data['role'] != 'host': continue
+
+        # Analyze host interfaces from links
+        host_links = [l for l in model.links if l['source'] == host or l['target'] == host]
+
+        for l in host_links:
+            details = l.get('details', {}).get('Host Interface', {})
+            ip = details.get('IP Address', 'N/A')
+
+            if ip and ip != 'N/A':
+                # Remove CIDR
+                ip_clean = ip.split('/')[0]
+                octets = ip_clean.split('.')
+
+                if len(octets) != 4 or octets[0] != '172':
+                    continue
+
+                # Basic pattern validation
+                try:
+                    tier = int(octets[1])
+                    leaf_grp = int(octets[2])
+                    host_off = int(octets[3])
+
+                    # Validate Leaf Group (1 or 2)
+                    if leaf_grp not in [1, 2]:
+                         issue = f"Host {host} IP {ip}: Invalid Leaf Group {leaf_grp} (expected 1 or 2)"
+                         summary['ip_mismatches'].append(issue)
+                         summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
+                         summary['warnings'] += 1
+
+                    # Validate Host Offset (must be even: 0, 2, 4, 6, 8)
+                    if host_off % 2 != 0:
+                         issue = f"Host {host} IP {ip}: Invalid Host Offset {host_off} (expected even number)"
+                         summary['ip_mismatches'].append(issue)
+                         summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
+                         summary['warnings'] += 1
+
+                except ValueError:
+                    continue
+
+    # 4. RDMA Consistency Check
     # Map: Interface Name -> set(RDMA Devices)
     iface_rdma_map = defaultdict(set)
+
+    # Expected RDMA Device -> IP Subnet Map
+    rdma_subnet_map = {
+        'ionic_8': 65,
+        'ionic_7': 33,
+        'ionic_5': 97,
+        'ionic_4': 129,
+        'ionic_3': 193,
+        'ionic_2': 161,
+        'ionic_1': 225,
+        'ionic_0': 1,
+    }
+
     for l in model.links:
         if l.get('type') == 'host-link':
             # Identify host side
@@ -620,18 +681,29 @@ def validate_fabric(model):
             details = l.get('details', {}).get('Host Interface', {})
             iface = details.get('Interface')
             rdma = details.get('RDMA Dev')
+            ip = details.get('IP Address', 'N/A')
 
             if iface and rdma and rdma != 'N/A':
                  iface_rdma_map[iface].add(rdma)
 
-    summary['rdma_mapping'] = {k: list(v) for k, v in iface_rdma_map.items()}
-    for iface, rdmas in iface_rdma_map.items():
-        if len(rdmas) > 1:
-            issue = f"Interface {iface} maps to multiple RDMA devices: {sorted(rdmas)}"
-            summary['issues'].append(f"⚠️ Inconsistent RDMA Mapping: {issue}")
-            summary['warnings'] += 1
+                 # Check RDMA -> IP Subnet Mapping
+                 expected_subnet = rdma_subnet_map.get(rdma)
+                 if expected_subnet and ip != 'N/A':
+                     ip_clean = ip.split('/')[0]
+                     octets = ip_clean.split('.')
+                     if len(octets) == 4 and octets[0] == '172':
+                         try:
+                             actual_subnet = int(octets[1])
+                             if actual_subnet != expected_subnet:
+                                 issue = f"Host {host}: RDMA {rdma} maps to Subnet {expected_subnet} but IP is {ip} (Subnet {actual_subnet})"
+                                 # Flag major mismatches only (ignore management/other nets)
+                                 summary['ip_mismatches'].append(issue)
+                                 summary['issues'].append(f"⚠️ RDMA/IP Mismatch: {issue}")
+                                 summary['warnings'] += 1
+                         except ValueError:
+                             pass
 
-    # 4. Detect Topology Type
+    # 5. Detect Topology Type
     topo_votes = []
     total_leaves = len([d for d in model.devices.values() if d['role'] == 'leaf'])
 
