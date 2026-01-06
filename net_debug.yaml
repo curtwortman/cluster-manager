@@ -972,6 +972,9 @@
         # Log text output
         eval "$CMD" >> {{ detail_log }} 2>/dev/null || echo "lldpcli failed or not installed" >> {{ detail_log }}
 
+        # Configure lldpcli to use interface name as port ID vs MAC address
+        sudo lldpcli configure lldp portidsubtype ifname
+
         # Capture JSON output
         # lldpcli show neighbors -f json
         if lldpcli show neighbors -f json > {{ remote_results_dir }}/lldp_neighbors.json 2>/dev/null; then

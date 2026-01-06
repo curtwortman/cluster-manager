@@ -209,6 +209,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
              port_pairs = []
              for c in connections:
                  port_item = {'details': c['details']}
+                 port_item['dev'] = dev
+                 port_item['neighbor'] = neighbor
                  if role == 'host':
                      h_details = c['details'].get('Host Interface', {})
                      port_item['type'] = 'host'
@@ -219,7 +221,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                      port_item['label'] = f"{c['local']}"
                  else:
                      port_item['type'] = 'switch'
-                     port_item['label'] = f"{c['local']} <-> {c['remote']}"
+                     port_item['local'] = c['local']
+                     port_item['remote'] = c['remote']
+                     port_item['label'] = f"{dev} : {c['local']} &harr; {neighbor} : {c['remote']}"
 
                  # Calculate Status Color
                  tmp_link = {
@@ -625,7 +629,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 <div class="metric" style="color: #8b5cf6">{port_errors_count}</div>
                 <div class="label">Port Errors</div>
             </div>
-            <div class="card">
+            <div class="card" onclick="showModal('health_score')">
                 <div class="metric" style="color: #10b981">{summary['healthy_percentage']:.1f}%</div>
                 <div class="label">Health Score</div>
             </div>
@@ -745,6 +749,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'links': 'Link Details',
                 'issues': 'Critical Issues',
                 'port_errors': 'Port Error Details',
+                'health_score': 'Health Score Breakdown',
                 'summary': 'Summary Report',
                 'details': 'Topology Details',
                 'validation': 'Validation Recommendations'
@@ -755,7 +760,23 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Use embedded data
             setTimeout(() => {{
-                if (['summary', 'details', 'validation'].includes(type)) {{
+                if (type === 'health_score') {{
+                    modalBody.innerHTML = `
+                        <div style="text-align: center; padding: 20px;">
+                            <p style="margin-bottom: 20px; color: var(--text-primary);">
+                                Download the detailed health score breakdown CSV file for comprehensive metrics.
+                            </p>
+                            <a href="health_score.csv" download="health_score.csv"
+                               style="display: inline-block; padding: 12px 24px; background: #10b981; color: white;
+                                      text-decoration: none; border-radius: 6px; font-weight: 600;">
+                                📥 Download health_score.csv
+                            </a>
+                            <p style="margin-top: 20px; font-size: 0.9em; color: var(--text-muted);">
+                                Includes: Link health metrics, issue breakdown, port error summary, and topology information
+                            </p>
+                        </div>
+                    `;
+                }} else if (['summary', 'details', 'validation'].includes(type)) {{
                     if (mdData[type]) {{
                         modalBody.innerHTML = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
                     }} else {{
@@ -973,17 +994,25 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
                     let displayHtml = p.label;
                     if (p.type === 'host') {{
-                         displayHtml = `<div style="display: grid; grid-template-columns: 80px 80px 120px 20px 1fr 20px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
-                                            <span style="font-weight:600; color: #a5b4fc;">${{p.local}}</span>
-                                            <span style="color: #60a5fa;">${{p.rdma}}</span>
+                         displayHtml = `<div style="display: grid; grid-template-columns: 1fr 100px 100px 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                            <span>
+                                                <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                                <span style="color: #e2e8f0;">${{p.local}}</span>
+                                                <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                                <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                            </span>
                                             <span style="color: #c084fc;">${{p.ip}}</span>
-                                            <span style="color: #94a3b8;">&harr;</span>
-                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                            <span style="color: #60a5fa;">${{p.rdma}}</span>
                                             ${{statusDot}}
                                         </div>`;
                     }} else {{
-                         displayHtml = `<div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                                            <span>${{p.label}}</span>
+                         displayHtml = `<div style="display: grid; grid-template-columns: 1fr 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                            <span>
+                                                <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                                <span style="color: #e2e8f0;">${{p.local}}</span>
+                                                <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                                <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                            </span>
                                             ${{statusDot}}
                                         </div>`;
                     }}

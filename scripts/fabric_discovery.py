@@ -17,6 +17,7 @@ import statistics
 import re
 from itertools import groupby
 from operator import itemgetter
+import yaml
 from fabric_dashboard import generate_enhanced_dashboard
 
 # ==============================================================================
@@ -535,6 +536,123 @@ def validate_fabric(model):
         'duplicate_rail_landings': []
     }
 
+    # Load Validation Rules
+    val_rules = {}
+    expected_speed = '400G'
+    expected_mtu = 9100
+    expected_fec = 'rs'
+    switch_links = 32
+    host_nics = 8
+    total_host_links = 72
+    total_switch_links = 144
+    loaded_rail_map = {}
+    rdma_subnet_map = {}
+    host_exceptions = {}
+
+    # Define path for validation rules in the results directory
+    rules_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../results/fabric_discovery'))
+    rules_path = os.path.join(rules_dir, 'fabric_rules.yaml')
+
+    # Ensure defaults are available for generation
+    default_rules = {
+        'validation_rules': {
+            'rdma_subnets': {
+                'ionic_0': 1, 'ionic_1': 225, 'ionic_2': 161, 'ionic_3': 193,
+                'ionic_4': 129, 'ionic_5': 97, 'ionic_7': 33, 'ionic_8': 65
+            },
+            'rail_alignment': {
+                'Rail1': ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8'],
+                'Rail2': ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
+            },
+            'ip_pattern': "172.<RailID><PodID>.<LeafGroup>.<HostID>",
+            'global': {
+                'mtu': 9100,
+                'speed': '400G',
+                'fec': 'rs',
+                'switch_links': 32,
+                'host_nics': 8,
+                'total_host_links': 72,
+                'total_switch_links': 144
+            },
+            'rail_balance': {
+                'allowed_rails_per_leaf': [1, 4],
+                'enforce_balance': True
+            },
+            'host_exceptions': {
+                'ccs-aus-g13-41': 'ignore'
+            }
+        }
+    }
+
+    # Generate default rules file if it doesn't exist
+    if not os.path.exists(rules_path):
+        try:
+            os.makedirs(rules_dir, exist_ok=True)
+            with open(rules_path, 'w') as f:
+                yaml.dump(default_rules, f, default_flow_style=False)
+            print(f"Generated default validation rules at: {rules_path}")
+        except Exception as e:
+            print(f"Warning: Failed to generate {rules_path}: {e}")
+
+    try:
+        if os.path.exists(rules_path):
+             with open(rules_path) as f:
+                 rules = yaml.safe_load(f) or {}
+                 val_rules = rules.get('validation_rules', {})
+
+                 # Extract Global Rules
+                 g_rules = val_rules.get('global', {})
+                 expected_speed = g_rules.get('speed', expected_speed)
+                 expected_mtu = g_rules.get('mtu', expected_mtu)
+                 expected_fec = g_rules.get('fec', expected_fec)
+                 switch_links = g_rules.get('switch_links', switch_links)
+                 host_nics = g_rules.get('host_nics', host_nics)
+                 total_host_links = g_rules.get('total_host_links', total_host_links)
+                 total_switch_links = g_rules.get('total_switch_links', total_switch_links)
+
+                 # Extract Rail Balance Rules
+                 rail_balance_rules = val_rules.get('rail_balance', {})
+                 allowed_rails_per_leaf = rail_balance_rules.get('allowed_rails_per_leaf', [1, 4])
+                 enforce_rail_balance = rail_balance_rules.get('enforce_balance', True)
+
+                 # Extract Exceptions
+                 host_exceptions = val_rules.get('host_exceptions', {})
+
+                 # Extract Maps
+                 rdma_subnet_map = val_rules.get('rdma_subnets', {})
+                 rail_config = val_rules.get('rail_alignment', {})
+                 for rail, devices in rail_config.items():
+                     for dev in devices:
+                         loaded_rail_map[dev] = rail
+    except Exception as e:
+        print(f"Warning: Failed to load fabric_rules.yaml: {e}")
+
+    # Helper to add issues checking exceptions
+    def add_issue(desc, severity='critical', hosts=None):
+        if hosts is None: hosts = []
+        if isinstance(hosts, str): hosts = [hosts]
+
+        effective_severity = severity
+
+        for h in hosts:
+            if h in host_exceptions:
+                action = host_exceptions[h].lower()
+                if action == 'ignore':
+                    return False # Skip entirely
+                elif action == 'warning':
+                    effective_severity = 'warning'
+
+        # Check for link down / criticals
+        label = "❌" if effective_severity == 'critical' else "⚠️"
+        summary['issues'].append(f"{label} {desc}")
+
+        if effective_severity == 'critical':
+            summary['critical'] += 1
+        else:
+            summary['warnings'] += 1
+
+        return True
+
     leaf_rail_map = defaultdict(lambda: defaultdict(int))
 
     # 1. Rail Balance & Duplicate Detection
@@ -566,24 +684,18 @@ def validate_fabric(model):
         for leaf, rails in leafs.items():
             count = len(rails)
             if count > 1:
-                if count == 4:
-                    # Intended Split Rail-Optimized Topology
-                    # Do not flag as warning, maybe log as info if needed, but definitely not a Duplicate Rail Warning
-                    pass
-                else:
-                    issue = f"Host {host}: {count} rails land on {leaf} (rails: {sorted(rails)})"
-                    summary['duplicate_rail_landings'].append(issue)
-                    summary['issues'].append(f"⚠️ Duplicate Rail Landing: {issue}")
-                    summary['warnings'] += 1
+                if enforce_rail_balance and count not in allowed_rails_per_leaf:
+                    issue_msg = f"Host {host}: {count} rails land on {leaf} (rails: {sorted(rails)}) - Expected: {allowed_rails_per_leaf}"
+                    summary['duplicate_rail_landings'].append(issue_msg)
+                    add_issue(f"Duplicate Rail Landing: {issue_msg}", 'warning', host)
 
     # 2. Link Health & Speed Mismatch
     link_speed_map = defaultdict(list)  # link_id -> [speeds reported]
 
     for l in model.links:
         if l.get('status', 'up').lower() not in ['up', 'connected']:
-             summary['critical'] += 1
              l['health'] = 'critical'
-             summary['issues'].append(f"❌ Link Down: {l['id']}")
+             add_issue(f"Link Down: {l['id']}", 'critical', [l['source'], l['target']])
         else:
              summary['healthy_links'] += 1
              l['health'] = 'healthy'
@@ -591,6 +703,11 @@ def validate_fabric(model):
         # Track speeds for mismatch detection
         speed = str(l.get('speed', 'Unknown'))
         if speed != 'Unknown':
+            # Check against Expected Speed
+            if speed != '0' and speed != expected_speed:
+                 # Check if it's a host link or ISL (ignore slow mgmt links if any)
+                 add_issue(f"Speed Mismatch: Link {l['id']} is {speed} (Expected {expected_speed})", 'warning', [l['source'], l['target']])
+
             # Create normalized link ID for bidirectional matching
             n1, n2 = sorted([l['source'], l['target']])
             base_link = f"{n1}<->{n2}"
@@ -606,11 +723,45 @@ def validate_fabric(model):
                 summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
                 summary['warnings'] += 1
 
+    # 2.5 Missing Link Analysis - Check connectivity counts
+    device_link_counts = defaultdict(int)
+    host_link_total = 0
+    switch_link_total = 0
+
+    for l in model.links:
+        if l.get('status', 'up').lower() in ['up', 'connected']:
+            device_link_counts[l['source']] += 1
+            device_link_counts[l['target']] += 1
+
+    for device_name, device_data in model.devices.items():
+        role = device_data.get('role', 'unknown')
+        actual_links = device_link_counts.get(device_name, 0)
+
+        if role == 'host':
+            host_link_total += actual_links
+            if actual_links < host_nics:
+                issue_msg = f"{device_name}: {actual_links}/{host_nics} NICs (Missing {host_nics - actual_links})"
+                add_issue(f"Missing Links: {issue_msg}", 'warning', device_name)
+        elif role in ['leaf', 'spine', 'superspine']:
+            switch_link_total += actual_links
+            if actual_links < switch_links:
+                issue_msg = f"{device_name}: {actual_links}/{switch_links} links (Missing {switch_links - actual_links})"
+                add_issue(f"Missing Links: {issue_msg}", 'warning', device_name)
+
+    # Check total connectivity
+    if host_link_total < total_host_links:
+        issue_msg = f"Total Host Links: {host_link_total}/{total_host_links} (Missing {total_host_links - host_link_total})"
+        add_issue(f"Total Connectivity: {issue_msg}", 'warning', 'fabric')
+
+    if switch_link_total < total_switch_links:
+        issue_msg = f"Total Switch Links: {switch_link_total}/{total_switch_links} (Missing {total_switch_links - switch_link_total})"
+        add_issue(f"Total Connectivity: {issue_msg}", 'warning', 'fabric')
+
     # 3. IP Consistency Check
-    # Pattern: 172.X.L.H/31
-    # X = tier (33, 65, 97, 129, 161, 193, 225, 1)
+    # Pattern: 172.<RailID><PodID>.<LeafGroup>.<HostID>/31
+    # X = RailID + PodID (encoded tier/subnet ID: 33, 65, 97, 129, 161, 193, 225, 1)
     # L = Leaf Group (1 or 2)
-    # H = Host Offset (0, 2, 4, 6, 8)
+    # H = Host ID (Offset: 0, 2, 4, 6, 8)
     summary['ip_mismatches'] = []
 
     for host, data in model.devices.items():
@@ -658,17 +809,21 @@ def validate_fabric(model):
     # Map: Interface Name -> set(RDMA Devices)
     iface_rdma_map = defaultdict(set)
 
-    # Expected RDMA Device -> IP Subnet Map
-    rdma_subnet_map = {
-        'ionic_8': 65,
-        'ionic_7': 33,
-        'ionic_5': 97,
-        'ionic_4': 129,
-        'ionic_3': 193,
-        'ionic_2': 161,
-        'ionic_1': 225,
-        'ionic_0': 1,
-    }
+    # Load Validation Rules from external file
+
+
+    # Fallback Defaults if file missing or empty
+    if not rdma_subnet_map:
+        rdma_subnet_map = {
+            'ionic_8': 65,
+            'ionic_7': 33,
+            'ionic_5': 97,
+            'ionic_4': 129,
+            'ionic_3': 193,
+            'ionic_2': 161,
+            'ionic_1': 225,
+            'ionic_0': 1,
+        }
 
     for l in model.links:
         if l.get('type') == 'host-link':
@@ -695,7 +850,8 @@ def validate_fabric(model):
                          try:
                              actual_subnet = int(octets[1])
                              if actual_subnet != expected_subnet:
-                                 issue = f"Host {host}: RDMA {rdma} maps to Subnet {expected_subnet} but IP is {ip} (Subnet {actual_subnet})"
+                                 iface = details.get('Interface', 'Unknown')
+                                 issue = f"Host {host}:{iface}: RDMA {rdma} maps to Subnet {expected_subnet} but IP is {ip} (Subnet {actual_subnet})"
                                  # Flag major mismatches only (ignore management/other nets)
                                  summary['ip_mismatches'].append(issue)
                                  summary['issues'].append(f"⚠️ RDMA/IP Mismatch: {issue}")
@@ -703,6 +859,160 @@ def validate_fabric(model):
                          except ValueError:
                              pass
 
+    # 4.5 BDF Consistency Check
+    # Verify that interfaces assigned to the same RDMA device have consistent BDF addresses across hosts
+    # This helps identify interface naming issues that can occur after reboots
+    summary['bdf_mismatches'] = []
+    rdma_bdf_map = defaultdict(lambda: defaultdict(list))  # rdma_dev -> interface -> [(host, bdf)]
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            details = l.get('details', {}).get('Host Interface', {})
+            rdma = details.get('RDMA Dev', 'N/A')
+            iface = details.get('Interface', 'Unknown')
+            bdf = details.get('BDF', 'N/A')
+            host = l['source'] if model.devices.get(l['source'], {}).get('role') == 'host' else l['target']
+
+            if rdma != 'N/A' and bdf != 'N/A' and iface != 'Unknown':
+                rdma_bdf_map[rdma][iface].append((host, bdf))
+
+    # Check for BDF inconsistencies
+    for rdma, iface_data in rdma_bdf_map.items():
+        for iface, host_bdfs in iface_data.items():
+            if len(host_bdfs) > 1:
+                bdfs = [bdf for _, bdf in host_bdfs]
+                unique_bdfs = set(bdfs)
+
+                if len(unique_bdfs) > 1:
+                    # BDF mismatch detected
+                    bdf_summary = ', '.join([f"{host}:{bdf}" for host, bdf in sorted(host_bdfs)])
+                    issue = f"RDMA {rdma} interface {iface} has inconsistent BDFs: {bdf_summary}"
+                    summary['bdf_mismatches'].append(issue)
+
+                    # List affected hosts
+                    affected_hosts = [host for host, _ in host_bdfs]
+                    recommendation = f"BDF Mismatch on {iface} (RDMA {rdma}). Recommendation: Reboot affected servers or use fixed MAC addresses in netplan (preferred)"
+                    add_issue(recommendation, 'warning', affected_hosts)
+
+    # 5. Cable Mapping Validation (Leaf Group Swap & Rail Alignment)
+    # Check 1: Host Interface IP's Leaf Group matches the connected Switch's suffix
+    # Check 2: RDMA Device matches the expected Rail (e.g. ionic_7 -> Rail1)
+    #
+    # NOTE: On AMD MI355X servers, enp9s0 is the leftmost interface and enp233s0 is the rightmost interface
+    #       when viewing the server from the rear. This helps with physical cable identification.
+
+    rdma_rail_map = loaded_rail_map
+    if not rdma_rail_map:
+        # Fallback Rail Map
+        rdma_rail_map = {
+            'ionic_7': 'Rail1', 'ionic_8': 'Rail1', 'ionic_4': 'Rail1', 'ionic_5': 'Rail1',
+            'ionic_2': 'Rail2', 'ionic_3': 'Rail2', 'ionic_1': 'Rail2', 'ionic_0': 'Rail2'
+        }
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            # Identify host and switch side
+            host = l['source']
+            neighbor = l['target']
+            neighbor_port = l['target_port']
+
+            if model.devices.get(host, {}).get('role') != 'host':
+                 host = l['target']
+                 neighbor = l['source']
+                 neighbor_port = l['source_port']
+
+            # Extract details for the current link
+            details = l.get('details', {}).get('Host Interface', {})
+            iface = details.get('Interface', 'Unknown')
+            rdma = details.get('RDMA Dev', 'N/A')
+            ip = details.get('IP Address', 'N/A')
+
+            # Helper to calculate logical port (EthernetX -> X/4 + 1)
+            def get_logical_port(ifname):
+                nums = re.findall(r'\d+', ifname)
+                if not nums: return 0
+                return (int(nums[-1]) // 4) + 1
+
+            # Check 1: Leaf Group (IP Based)
+            if ip != 'N/A':
+                 ip_clean = ip.split('/')[0]
+                 octets = ip_clean.split('.')
+                 if len(octets) == 4 and octets[0] == '172':
+                     try:
+                         leaf_grp = int(octets[2]) # 1 or 2
+                         expected_suffix = f"-L{leaf_grp}"
+                         other_suffix = f"-L{3-leaf_grp}"
+
+                         if not neighbor.endswith(expected_suffix) and neighbor.endswith(other_suffix):
+                                 lp = get_logical_port(neighbor_port)
+                                 curr_disp = f"{neighbor}.{lp}:{neighbor_port}"
+                                 rec_switch = f"{neighbor[:-1]}{leaf_grp}"
+                                 rec_disp = f"{rec_switch}.{lp}:{neighbor_port}"
+
+                                 issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {curr_disp} (Wrong Leaf)"
+                                 rec = f"Swap cable from {curr_disp} to {rec_disp}"
+                                 if add_issue(f"Cable Swap Detected: {issue} -> Recommendation: {rec}", 'critical', [host, neighbor]):
+                                     summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
+                     except ValueError: pass
+
+            # Check 2: Rail Alignment (RDMA Based)
+            if rdma in rdma_rail_map:
+                expected_rail = rdma_rail_map[rdma]
+                # Neighbor name usually starts with RailX...
+                if not neighbor.startswith(expected_rail):
+                    # Check if it starts with another Rail
+                    if neighbor.startswith("Rail"):
+                        lp = get_logical_port(neighbor_port)
+                        curr_disp = f"{neighbor}.{lp}:{neighbor_port}"
+
+                        expected_switch = neighbor.replace(neighbor.split('-')[0], expected_rail)
+                        rec_disp = f"{expected_switch}.{lp}:{neighbor_port}"
+
+                        issue = f"Host {host} intf {iface} ({rdma}) connected to {curr_disp} (Wrong Rail)"
+                        rec = f"Swap cable from {curr_disp} to {rec_disp}"
+                        if add_issue(f"Cable Swap Detected: {issue} -> Recommendation: {rec}", 'critical', [host, neighbor]):
+                            summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            # Identify host and switch side
+            host = l['source']
+            neighbor = l['target']
+            if model.devices.get(host, {}).get('role') != 'host':
+                 host = l['target']
+                 neighbor = l['source']
+
+            # Extract details
+            details = l.get('details', {}).get('Host Interface', {})
+            ip = details.get('IP Address', 'N/A')
+            iface = details.get('Interface', 'Unknown')
+
+            if ip != 'N/A':
+                 ip_clean = ip.split('/')[0]
+                 octets = ip_clean.split('.')
+                 if len(octets) == 4 and octets[0] == '172':
+                     try:
+                         leaf_grp = int(octets[2]) # 1 or 2
+
+                         # Determine Expected Suffix
+                         expected_suffix = f"-L{leaf_grp}"
+                         other_suffix = f"-L{3-leaf_grp}" # if 1->2, if 2->1
+
+                         # Check Neighbor Name
+                         if not neighbor.endswith(expected_suffix):
+                             # Check if it actually goes to the OTHER leaf group
+                             if neighbor.endswith(other_suffix):
+                                 issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {neighbor} (Wrong Leaf)"
+                                 rec = f"Swap cable from {neighbor} to {neighbor[:-1]}{leaf_grp}"
+                                 summary['issues'].append(f"❌ Cable Swap Detected: {issue} -> Recommendation: {rec}")
+                                 summary['critical'] += 1
+                                 summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
+                             else:
+                                 # Connected to something completely different (e.g. Spine? or non-standard name)
+                                 # Ignore for now unless it strictly matches the 'other' leaf pattern to avoid noise
+                                 pass
+                     except ValueError:
+                         pass
     # 5. Detect Topology Type
     topo_votes = []
     total_leaves = len([d for d in model.devices.values() if d['role'] == 'leaf'])
@@ -740,6 +1050,71 @@ def validate_fabric(model):
 # ==============================================================================
 # 5. Enhanced Report Generation
 # ==============================================================================
+
+def generate_health_score_csv(model, summary, output_dir):
+    """Generate detailed health score breakdown CSV"""
+    import csv
+
+    path = os.path.join(output_dir, "health_score.csv")
+
+    with open(path, 'w', newline='') as f:
+        writer = csv.writer(f)
+
+        # Header
+        writer.writerow(['Metric', 'Value', 'Percentage', 'Description'])
+
+        # Overall Health
+        total_links = len(model.links)
+        writer.writerow(['Total Links', total_links, '100.0%', 'Total discovered links in fabric'])
+        writer.writerow(['Healthy Links', summary['healthy_links'],
+                        f"{summary['healthy_percentage']:.1f}%",
+                        'Links with UP status and no errors'])
+        writer.writerow(['Links with Warnings', summary['warnings'],
+                        f"{summary['warning_percentage']:.1f}%",
+                        'Links with non-critical issues'])
+        writer.writerow(['Critical Issues', summary['critical'],
+                        f"{summary['critical_percentage']:.1f}%",
+                        'Links down or with critical errors'])
+        writer.writerow([])
+
+        # Issue Breakdown
+        writer.writerow(['Issue Type', 'Count', '', 'Details'])
+        writer.writerow(['Speed Mismatches', len(summary.get('speed_mismatches', [])), '',
+                        'Links with asymmetric or unexpected speeds'])
+        writer.writerow(['Duplicate Rail Landings', len(summary.get('duplicate_rail_landings', [])), '',
+                        'Hosts with improper rail distribution'])
+        writer.writerow(['IP Mismatches', len(summary.get('ip_mismatches', [])), '',
+                        'RDMA/IP subnet mapping inconsistencies'])
+        writer.writerow(['Cable Swaps', summary.get('cable_swaps', 0), '',
+                        'Detected incorrect cable connections'])
+        writer.writerow(['BDF Mismatches', len(summary.get('bdf_mismatches', [])), '',
+                        'Interfaces with inconsistent BDF addresses across hosts'])
+        writer.writerow([])
+
+        # Port Errors
+        total_port_errors = sum(err['total'] for err in model.port_errors)
+        writer.writerow(['Port Error Summary', '', '', ''])
+        writer.writerow(['Total Port Errors', total_port_errors, '',
+                        'Sum of all port-level errors across fabric'])
+        writer.writerow(['Devices with Errors', len(model.port_errors), '',
+                        'Number of devices reporting port errors'])
+        writer.writerow([])
+
+        # Device Health
+        writer.writerow(['Device Health', '', '', ''])
+        device_roles = Counter([d['role'] for d in model.devices.values()])
+        for role, count in sorted(device_roles.items()):
+            writer.writerow([f'{role.title()} Devices', count, '',
+                            f'Total {role} devices discovered'])
+        writer.writerow([])
+
+        # Topology
+        writer.writerow(['Topology Information', '', '', ''])
+        writer.writerow(['Topology Type', summary.get('topology_type', 'Unknown'), '',
+                        'Detected network topology'])
+
+    print(f"✅ Generated health score CSV: {path}")
+    return path
 
 def generate_markdown_summary(model, summary, leaf_rail_map, output_dir):
     path = os.path.join(output_dir, "fabric_summary.md")
@@ -989,8 +1364,10 @@ def generate_csv_exports(model, summary, output_dir):
         writer = csv.writer(f)
         writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
         for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
-            writer.writerow([err['device'], err['port'], err['rx_err'], err['tx_err'],
-                           err['rx_drp'], err['tx_drp'], err['total']])
+            writer.writerow([err.get('device', ''), err.get('port', ''),
+                           err.get('rx_err', 0), err.get('tx_err', 0),
+                           err.get('rx_drp', 0), err.get('tx_drp', 0),
+                           err.get('total', 0)])
 
 
 
@@ -1608,6 +1985,7 @@ def main():
 
     # Generate all reports
     generate_markdown_summary(model, summary, leaf_rail_map, args.output_dir)
+    generate_health_score_csv(model, summary, args.output_dir)
     generate_fabric_topology(model, args.output_dir)
 
     generate_csv_exports(model, summary, args.output_dir)

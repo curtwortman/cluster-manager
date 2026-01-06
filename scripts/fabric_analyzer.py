@@ -402,12 +402,14 @@ class FabricValidator:
             s_speed_str = str(info_s.get('speed', '0').replace('G', ''))
             d_speed_str = str(info_d.get('speed', '0').replace('G', ''))
 
+            is_unknown = 'Unknown' in s_speed_str or 'Unknown' in d_speed_str
+
             try:
                 s_speed = int(s_speed_str)
             except ValueError:
                 s_speed = 0
 
-            if s_speed_str != d_speed_str:
+            if s_speed_str != d_speed_str and not is_unknown:
                 issues.append(f"Speed Mismatch: {s}={s_speed_str}G vs {d}={d_speed_str}G")
             elif s_speed < 200 and 'host' not in s and 'host' not in d and s_speed > 0:
                  # Warn if fabric links are low speed (ignoring hosts for now)
@@ -416,7 +418,7 @@ class FabricValidator:
             # 2. FEC Validation
             s_fec = str(info_s.get('fec', 'N/A')).lower()
             d_fec = str(info_d.get('fec', 'N/A')).lower()
-            if s_fec != d_fec and s_fec != 'n/a' and d_fec != 'n/a':
+            if s_fec != d_fec and s_fec not in ['n/a', 'unknown'] and d_fec not in ['n/a', 'unknown']:
                 issues.append(f"FEC Mismatch: {s}={s_fec} vs {d}={d_fec}")
 
             # 3. Transceiver Type Consistency
@@ -644,22 +646,81 @@ class FabricValidator:
         # ==============================================================================
         # Section 2: Configuration & Health Issues
         # ==============================================================================
-        config_issues = [i for i in self.model.summary.get('issues', []) if "Mismatch" in i or "Inconsistent" in i]
+        # ==============================================================================
+        # Section 2: Configuration & Health Issues
+        # ==============================================================================
+        all_raw_issues = self.model.summary.get('issues', [])
+
+        # Split issues into Swaps and General
+        swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
+        config_issues = [i for i in all_raw_issues if ("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i]
+
         if config_issues:
             content += "\n---\n\n"
             content += "## 2. Configuration & Health Issues\n\n"
-            content += "| Issue | Severity |\n"
-            content += "|---|---|\n"
+            content += "| Issue | Device | Description | Severity |\n"
+            content += "|---|---|---|---|\n"
+
+            # Regex to parse generic configuration issues formatted in fabric_discovery.py
+            # Ex: "⚠️ RDMA/IP Mismatch: Host <device>:<iface>: <desc>"
+            config_pat = re.compile(r"[⚠️❌]?\s*(?P<type>[^:]+):\s*Host\s+(?P<device>\S+):\s*(?P<desc>.*)")
+
             for issue in config_issues:
-                 severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
-                 content += f"| {issue} | {severity} |\n"
+                 severity = "Critical" if "❌" in issue or "Critical" in issue else "Warning"
+                 match = config_pat.search(issue)
+                 if match:
+                     issue_type = match.group('type').strip()
+                     device = match.group('device').strip()
+                     desc = match.group('desc').strip()
+                     content += f"| {issue_type} | {device} | {desc} | {severity} |\n"
+                 else:
+                     # Fallback for unformatted issues
+                     content += f"| General Issue | - | {issue} | {severity} |\n"
+
+        # ==============================================================================
+        # Section 2b: Cable Swap Analysis (Summarized)
+        # ==============================================================================
+        if swap_issues:
+            content += "\n---\n\n"
+            content += "## 3. Cable Swap Analysis\n\n"
+            content += "The following table details specific cable misconfigurations where the physical connection does not match the expected design.\n\n"
+            content += "**Validation Rules:**\n"
+            content += "- **Rail 1 Alignment**: Expects `ionic_4`, `ionic_5`, `ionic_7`, `ionic_8`\n"
+            content += "- **Rail 2 Alignment**: Expects `ionic_0`, `ionic_1`, `ionic_2`, `ionic_3`\n"
+            content += "- **Leaf Group**: Host IP `172.<RailID><PodID>.<LeafGroup>.<HostID>` must match the switch suffix (e.g. `.1` -> `L1`).\n\n"
+            content += "**Physical Interface Layout (AMD MI355X Servers):**\n"
+            content += "- `enp9s0` is the **leftmost** interface when viewing the server from the rear\n"
+            content += "- `enp233s0` is the **rightmost** interface when viewing the server from the rear\n"
+            content += "- This helps identify which physical cable to swap during troubleshooting\n\n"
+
+            content += "| Host Link | RDMA Port | Current Link | Recommended Link |\n"
+            content += "|---|---|---|---|\n"
+
+            # Regex to parse the structured error message from fabric_discovery.py
+            # Msg: "❌ Cable Swap Detected: Host <host> intf <iface> (<rdma>) connected to <curr> (Wrong X) -> Recommendation: Swap cable from <curr> to <rec>"
+            pattern = re.compile(r"Host\s+(?P<host>\S+)\s+intf\s+(?P<iface>\S+)\s+\((?P<rdma>[^)]+)\)\s+connected\s+to\s+(?P<current>\S+).*?Recommendation:\s+Swap cable from\s+\S+\s+to\s+(?P<rec>\S+)")
+
+            parsed_swaps = []
+            for issue in swap_issues:
+                 match = pattern.search(issue)
+                 if match:
+                     parsed_swaps.append(match.groupdict())
+                 else:
+                     parsed_swaps.append({'host': 'Unknown', 'iface': '?', 'rdma': '?', 'current': '?', 'rec': issue})
+
+            # Sort by Host then Interface
+            parsed_swaps.sort(key=itemgetter('host', 'iface'))
+
+            for s in parsed_swaps:
+                content += f"| {s.get('host')}:{s.get('iface')} | {s.get('rdma')} | {s.get('current')} | {s.get('rec')} |\n"
+
 
         # ==============================================================================
         # Section 2: Detailed Analysis of Missing Links
         # ==============================================================================
         if self.issues:
             content += "\n---\n\n"
-            content += "## 3. Detailed Analysis of Missing Links\n\n"
+            content += "## 4. Detailed Analysis of Missing Links\n\n"
             content += f"**Total Missing Links**: {len(self.issues)}\n\n"
 
             # Group by connection type for summary
@@ -669,20 +730,38 @@ class FabricValidator:
                 content += f"- {conn_type}: {count} missing link(s)\n"
             content += "\n"
 
+            # Helper for formatting link details
+            def fmt_lnk(dev, port, iface):
+                # Use Interface as primary source if available (fixes "Physical Port invalid" issue)
+                d_str = iface if iface and iface != "Unknown" else (port if port else "Unknown")
+
+                # Switch Port Logic (EthernetX)
+                if d_str and "Ethernet" in d_str:
+                    nums = re.findall(r'\d+', d_str)
+                    lp = (int(nums[-1]) // 4) + 1 if nums else 0
+                    return f"{dev}.{lp}:{d_str}"
+
+                # Host/Fallback Logic
+                return f"{dev}:{d_str}"
+
             for idx, link in enumerate(self.issues, 1):
                 content += f"### Missing Link #{idx}: **{link['device_a']} ↔ {link['device_b']}** ({link['connection_type']})\n\n"
 
                 # Diagnosis Banner
                 content += f"**🔍 Diagnosis**: {link['diagnosis']}\n\n"
 
-                # Generic Port Status Table
+                # Port Status Table
                 content += f"**Port Status Summary:**\n\n"
-                content += "| Role | Device | Port | Interface | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
-                content += "|------|--------|------|-----------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
+                content += "| Role | Link Details | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
+                content += "|------|--------------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
+
                 # Row A
-                content += f"| {link['role_a']} | {link['device_a']} | {link['port_a_phys']} | {link['a_interface']} | {link['a_lanes']} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | {link['a_alias']} | {link['a_vlan']} | **{link['a_oper']}** | **{link['a_admin']}** | {link['a_type']} |\n"
+                d_a = fmt_lnk(link['device_a'], link['port_a_phys'], link['a_interface'])
+                content += f"| {link['role_a']} | {d_a} | {link['a_lanes']} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | {link['a_alias']} | {link['a_vlan']} | **{link['a_oper']}** | **{link['a_admin']}** | {link['a_type']} |\n"
+
                 # Row B
-                content += f"| {link['role_b']} | {link['device_b']} | {link['port_b_phys']} | {link['b_interface']} | {link['b_lanes']} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | {link['b_alias']} | {link['b_vlan']} | **{link['b_oper']}** | **{link['b_admin']}** | {link['b_type']} |\n"
+                d_b = fmt_lnk(link['device_b'], link['port_b_phys'], link['b_interface'])
+                content += f"| {link['role_b']} | {d_b} | {link['b_lanes']} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | {link['b_alias']} | {link['b_vlan']} | **{link['b_oper']}** | **{link['b_admin']}** | {link['b_type']} |\n"
                 content += "\n"
 
                 # Impact analysis
@@ -723,7 +802,7 @@ class FabricValidator:
         # ==============================================================================
         imbalanced_leaves = [b for b in getattr(self, 'balance_checks', []) if "Imbalanced" in b['status']]
         if imbalanced_leaves:
-            content += "## 4. Rail Balance Imbalance Analysis\n\n"
+            content += "## 5. Rail Balance Imbalance Analysis\n\n"
             content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"
             content += "| Leaf | Expected Hosts | Actual Hosts | Status |\n"
             content += "|---|---|---|---|\n"
@@ -735,7 +814,7 @@ class FabricValidator:
         # Section 4: Physical Layer Validation
         # ==============================================================================
         if hasattr(self, 'phy_checks') and self.phy_checks:
-            content += "\n## 5. Physical Layer Validation\n\n"
+            content += "\n## 6. Physical Layer Validation\n\n"
             content += "| Link | Status | Issues |\n"
             content += "|---|---|---|\n"
             for check in self.phy_checks:
@@ -745,7 +824,7 @@ class FabricValidator:
         # Section 5: Host Redundancy & Bonding
         # ==============================================================================
         if hasattr(self, 'red_checks') and self.red_checks:
-            content += "\n## 6. Host Redundancy & Bonding\n\n"
+            content += "\n## 7. Host Redundancy & Bonding\n\n"
             content += "| Host | Status | Details |\n"
             content += "|---|---|---|\n"
             for check in self.red_checks:

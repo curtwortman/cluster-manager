@@ -38,6 +38,10 @@
         filter: ansible_local
       become: yes
 
+    - name: Configure lldpcli to use interface name as port ID vs MAC address
+      shell: lldpcli configure lldp portidsubtype ifname
+      become: yes
+
     - name: Get LLDP Neighbors (JSON)
       # Uses lldpcli. Ensure lldpd is installed and running.
       shell: lldpcli show neighbors -f json || echo "{}"
