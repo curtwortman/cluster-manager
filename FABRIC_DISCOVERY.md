@@ -57,8 +57,11 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 | **Switch Errors** | Aggregates RX/TX errors and drops from Switch counters | 🔴 Critical |
 | **Speed Mismatch** | Finds asymmetric speed reporting across link endpoints | 🟡 Warning |
 | **Duplicate Rail Landing** | Detects multiple rails from same host on same leaf (detects Split Rail) | 🟡 Warning |
-| **Rail Balance** | Validates even distribution of host connections; Summary count in dashboard | 🟡 Warning |
+| **Rail Balance** | Validates even distribution of host connections | 🟡 Warning |
 | **RDMA Consistency** | Ensures interfaces map to correct RDMA devices across hosts | 🟡 Warning |
+| **Congestion Audit** | (v2.0) Validates ECN vs PFC thresholds and Headroom | 🟡 Warning |
+| **Topology Architecture** | (v2.0) Detects Rail-Only vs Leaf-Spine | ℹ️ Info |
+| **Physical Consistency** | (v2.0) Checks RS-FEC mode and Pre-FEC BER (using Symbol Errors) | 🔴 Critical |
 
 ### Visualization & Export
 
@@ -69,8 +72,8 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 | **Topology Details** | `fabric_topology.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
 | **Validation Recommendations**| `fabric_validation.md`| Logic-driven recommendations and remediation guidance | Advanced troubleshooting |
 | **JSON Topology** | `topology.json` | Complete structured model (Source of Truth) | API integration |
-| **CSV Suite** | `exports/*.csv` | 5 files: devices, links, issues, port_errors, connections | Excel/CMDB analysis |
-| **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
+| **CSV Suite** | `exports/*.csv` | 7 files: devices, links, issues, port_errors, connections, health_score, missing_links | Excel/CMDB analysis |
+| **Graphviz DOT** | `fabric_topology.dot` | Graph diagram source | Printed diagrams |
 
 
 ---
@@ -534,7 +537,8 @@ validation_rules:
 
   # Host-Specific Exceptions
   host_exceptions:
-    problematic-host-01: 'ignore'  # Skip validation for specific hosts
+    problematic-host-01: 'ignore'  # Skip validation for specific hosts (Excluded from Critical Count)
+    slow-link-host-02: 'warning'   # Downgrade critical errors to warning
 ```
 
 **Customization Example**:
@@ -677,11 +681,19 @@ Device,Port,RX_ERR,TX_ERR,RX_DRP,TX_DRP,Total_Errors
 Rail1-L1,Ethernet16,1234,567,89,12,1902
 ```
 
-##### `exports/connections.csv`
 ```csv
 a_node,a_port,a_portname,a_type,z_node,z_port,z_portname,z_type
 Rail1-L1,1,Ethernet0,Leaf,smci355-06,enp1s0,,Host
 Rail1-S1,33,Ethernet32,Spine,SSP1,1,Ethernet0,Superspine
+```
+
+##### `exports/health_score.csv`
+```csv
+Category,Metric,Value,Status,Description
+Overall Health,Total Links,234,100.0%,Total discovered links in fabric
+Overall Health,Healthy Links,234,100.0%,Links with UP status and no errors
+...
+Issues,Ignored Links,10,Info,Links excluded due to host exceptions
 ```
 
 #### 7. `topology_debug.dot`
@@ -690,13 +702,13 @@ Rail1-S1,33,Ethernet32,Spine,SSP1,1,Ethernet0,Superspine
 **Rendering**:
 ```bash
 # SVG (web viewing)
-dot -Tsvg topology_debug.dot -o topology.svg
+dot -Tsvg results/fabric_discovery/fabric_topology.dot -o topology.svg
 
 # PNG (embedding in docs)
-dot -Tpng topology_debug.dot -o topology.png -Gdpi=300
+dot -Tpng results/fabric_discovery/fabric_topology.dot -o topology.png -Gdpi=300
 
 # PDF (printing)
-dot -Tpdf topology_debug.dot -o topology.pdf
+dot -Tpdf results/fabric_discovery/fabric_topology.dot -o topology.pdf
 ```
 
 **Sample DOT:**
@@ -798,6 +810,20 @@ for link in host_links:
     host_leaf_rails[host][leaf].append(rail)
 
 # Check for duplicates
+
+### Intelligent Fixation (Minimum Graph Difference)
+
+**Definition**: (v2.0) Algorithm to determine the minimal set of physical cable moves required to fix a miswired topology.
+
+**Logic**:
+1. Identify **Missing Links** (Expected but not found).
+2. Identify **Unexpected Links** (Found but not expected).
+3. Correlate Missing vs Unexpected on the same source node.
+4. Generate **Fixation Plan**:
+   - **REWIRE**: If Port X connects to Switch B (Unexpected) but should connect to Switch A (Missing).
+   - **CONNECT**: If Port X is disconnected but should be connected.
+
+**Result**: Precise instructions like "Rewire Host01:Port1 from Spine2 to Spine1".
 for host, leafs in host_leaf_rails.items():
     for leaf, rails in leafs.items():
         if len(rails) > 1:

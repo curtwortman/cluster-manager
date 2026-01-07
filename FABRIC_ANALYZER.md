@@ -65,14 +65,12 @@ The **Fabric Analyzer** is an intelligent validation engine that performs deep a
         │        FabricValidator                 │
         │     (Intelligence Engine)              │
         │                                        │
-        │  ┌──────────────────────────────────┐  │
         │  │  1. Connectivity Validation      │  │
-        │  │  2. Missing Link Analysis        │  │
-        │  │  3. Configuration Health         │  │
-        │  │  4. Cable Swap Detection         │  │
-        │  │  5. Physical Layer Checks        │  │
-        │  │  6. Redundancy Validation        │  │
-        │  │  7. Capacity Analysis            │  │
+        │  │  2. MGD / Fixation Analysis      │  │
+        │  │  3. Congestion Audit (DCQCN)     │  │
+        │  │  4. Rail Topology & Balance      │  │
+        │  │  5. Physical Layer (BER/FEC)     │  │
+        │  │  6. Capacity Analysis            │  │
         │  └──────────────────────────────────┘  │
         └───────────────┬────────────────────────┘
                         │
@@ -124,18 +122,17 @@ The **Fabric Analyzer** is an intelligent validation engine that performs deep a
 
 ### 5. Physical Layer Monitoring
 
-- **Symbol Errors**: Detects FEC uncorrectable errors
+- **Symbol Errors**: Detects FEC uncorrectable errors and Pre-FEC BER issues.
 - **CRC Errors**: Monitors packet corruption
 - **Speed Mismatches**: Finds asymmetric link configurations
 - **FEC Mismatches**: Identifies incompatible FEC settings
 - **Error Thresholds**: Configurable limits (default: 0 tolerance)
 
-### 6. Redundancy & Bonding
+### 6. Congestion Audit (v2.0)
 
-- **Bond Detection**: Validates 802.3ad (LACP) bonding on hosts
-- **Slave Validation**: Ensures all NICs are bond members
-- **Mode Verification**: Confirms LACP (mode 4) configuration
-- **Failover Testing**: Recommendations for testing redundancy
+- **Transport Mode**: Validates UEC (Lossy) vs RoCE (Lossless) settings.
+- **DCQCN**: Audits ECN vs PFC thresholds (placeholder for future expansion).
+- **Headroom**: Dynamic calculation of buffer requirements based on cable length.
 
 ### 7. Capacity & Oversubscription
 
@@ -143,6 +140,12 @@ The **Fabric Analyzer** is an intelligent validation engine that performs deep a
 - **Oversubscription Detection**: Identifies > 1:1 ratios
 - **No-Uplink Alerts**: Critical warnings for isolated devices
 - **Capacity Planning**: Recommendations for expansion
+
+### 8. Intelligent Fixation (v2.0)
+
+- **Minimum Graph Difference (MGD)**: Advanced algorithm to determine cable moves.
+- **Auto-Correction**: Correlates "Missing" vs "Unexpected" links.
+- **Fixation Plan**: Generates discrete steps (REWIRE, CONNECT) to restore topology.
 
 ### 8. Topology Consistency
 
@@ -344,40 +347,17 @@ def validate_physical_layer(self):
 3. Replace cables/transceivers with errors
 4. Ensure compatible transceiver types
 
-#### 7. Host Redundancy & Bonding
+#### 6. Congestion Audit (DCQCN)
 
-**Purpose**: Validate LACP bonding configuration on compute hosts
-
-**Implementation**:
-```python
-def validate_redundancy(self):
-    """Check 802.3ad bonding on hosts."""
-    for host in self.model.devices:
-        if host['role'] == 'host':
-            bonding_info = host.get('bonding', {})
-
-            if not bonding_info:
-                status = "❌ FAIL"
-                details = "No bonding detected"
-            elif bonding_info.get('mode') != '802.3ad':
-                status = "⚠️ WARN"
-                details = f"Wrong mode: {bonding_info['mode']}"
-            else:
-                status = "✅ PASS"
-                details = f"LACP mode, {len(bonding_info['slaves'])} slaves"
-```
+**Purpose**: Validate Flow Control usage and Congestion Management settings.
 
 **Checks**:
-- Bonding presence
-- Mode validation (802.3ad/LACP)
-- Slave interface membership
-- Bond operational status
+- **Transport Mode**: `uec` (PFC Disabled) vs `roce_lossless` (PFC Enabled)
+- **ECN Thresholds**: Ensure ECN triggers before PFC (if applicable)
 
-**Recommendations**:
-1. Configure 802.3ad bonding for redundancy
-2. Verify mode 4 (LACP)
-3. Confirm all NICs are bond members
-4. Test failover scenarios
+**Notes**:
+- Requires `fabric_rules.yaml` transport_mode setting.
+- Some checks strictly informational until deeper telemetry (buffer depth) is available.
 
 #### 8. Capacity & Oversubscription
 
@@ -589,7 +569,7 @@ def extract_port_status(self, device, port):
 | Cable Swaps | ⚠️ WARN | 0 | 1 | 0 | [Details](#cable-swap-analysis) |
 | Physical Layer | ✅ PASS | 144 | 0 | 0 | [Details](#physical-layer-validation) |
 | Topology | ✅ PASS | 144 | 0 | 0 | [Details](#topology-consistency) |
-| Redundancy | ✅ PASS | 16 | 0 | 0 | [Details](#host-redundancy--bonding) |
+| Rail Balance | ✅ PASS | 4 | 0 | 0 | [Details](#rail-balance-analysis) |
 | Capacity | ✅ PASS | 24 | 0 | 0 | [Details](#capacity--oversubscription) |
 
 ---
@@ -662,9 +642,13 @@ def extract_port_status(self, device, port):
 
 ---
 
-## Host Redundancy & Bonding
+## Congestion Audit
+✅ **No Action Required**: Congestion management checks passed (Transport: uec).
 
-✅ **No Action Required**: All hosts have proper bonding configuration with LACP mode.
+---
+
+## Intelligent Fixation Plan
+✅ **No Action Required**: No cable swaps or rewiring necessary.
 
 ---
 

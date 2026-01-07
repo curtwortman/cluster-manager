@@ -204,6 +204,29 @@ sudo systemctl status telemetry
 
 ---
 
+
+---
+
+## Zero Touch Provisioning (ZTP)
+
+### Disable ZTP
+```bash
+sudo ztp disable
+```
+**Purpose**: Disable Zero Touch Provisioning service. ZTP is often enabled by default and attempts to provision the switch from a DHCP server. It should be disabled if you are configuring the switch manually or via Ansible.
+
+**When to use**: On initial boot if ZTP is running and interrupting operations.
+
+### Set Hostname
+```bash
+sudo hostname <name>
+# Example:
+sudo hostname Rail-1-S2
+```
+**Purpose**: Set the system hostname immediately. Note that for persistence this should differ from `config_db.json`, but `sudo hostname` changes the kernel hostname instantly.
+
+---
+
 ## Interface Management
 
 ### Show Interface Status
@@ -231,10 +254,57 @@ show interfaces counters -c          # Clear on read
 ```
 **Purpose**: Display per-interface packet and byte counters for traffic and error visibility.
 
-**When to use**:
-- Baseline traffic measurement
-- Identifying packet loss or errors
-- Verifying traffic flow
+### Show Detailed Interface Counters
+```bash
+show interfaces counters detailed <interface>
+# Example:
+show interfaces counters detailed Ethernet56
+```
+**Purpose**: Display extremely detailed packet counters for a specific interface, including size buckets (64, 65-127, etc.), unicast/multicast types, and jabbers/oversize errors.
+
+**Example Output**:
+```
+admin@Rail1-S2:~$ show interfaces counters detailed Ethernet56
+Packets Received 64 Octets..................... 0
+Packets Received 65-127 Octets................. 305,596,541
+Packets Received 128-255 Octets................ 686
+Packets Received 256-511 Octets................ 64,359
+Packets Received 512-1023 Octets............... 41,761
+Packets Received 1024-1518 Octets.............. 33,092
+Packets Received 1519-2047 Octets.............. 75,504
+Packets Received 2048-4095 Octets.............. 275,932
+Packets Received 4096-9216 Octets.............. 15,951,843,487
+Packets Received 9217-16383 Octets............. 0
+
+Total Packets Received Without Errors.......... 16,257,931,362
+Unicast Packets Received....................... 16,257,839,906
+Multicast Packets Received..................... 91,456
+Broadcast Packets Received..................... 0
+
+Jabbers Received............................... 0
+Fragments Received............................. 0
+Undersize Received............................. 0
+Overruns Received.............................. N/A
+
+Packets Transmitted 64 Octets.................. 0
+Packets Transmitted 65-127 Octets.............. 320,353,613
+Packets Transmitted 128-255 Octets............. 744
+Packets Transmitted 256-511 Octets............. 57,368
+Packets Transmitted 512-1023 Octets............ 34,791
+Packets Transmitted 1024-1518 Octets........... 49,632
+Packets Transmitted 1519-2047 Octets........... 62,920
+Packets Transmitted 2048-4095 Octets........... 264,270
+Packets Transmitted 4096-9216 Octets........... 14,127,463,513
+Packets Transmitted 9217-16383 Octets.......... 0
+
+Total Packets Transmitted Successfully......... 14,448,286,851
+Unicast Packets Transmitted.................... 14,448,195,392
+Multicast Packets Transmitted.................. 91,459
+Broadcast Packets Transmitted.................. 0
+Time Since Counters Last Cleared............... 2024-09-15 09:10:00.194864
+```
+
+**When to use**: diagnosing MTU issues (oversize), physical layer noise (jabbers), or traffic distribution (size buckets).
 
 ### Show Interface Rates
 ```bash
@@ -354,9 +424,29 @@ show buffer priority-group
 ### Show Queue Counters
 ```bash
 show queue counters
+show queue counters Ethernet56      # Show counters for specific interface
 show queue counters | grep UC3      # Filter for UC3 (RoCE queue)
 ```
-**Purpose**: Show per-queue packet counts and drops; often piped through grep to focus on a specific UC queue.
+**Purpose**: Show per-queue packet counts and drops.
+
+**Example Output**:
+```
+admin@Rail1-S2:~$ show queue counters Ethernet56
+      Port    TxQ    Counter/pkts    Counter/bytes    Drop/pkts    Drop/bytes    Pkts/s    Bytes/s    Bits/s
+----------  -----  --------------  ---------------  -----------  ------------  --------  ---------  --------
+Ethernet56    UC0            4120           753400            0             0         0          0         0
+Ethernet56    UC1               0                0            0             0         0          0         0
+Ethernet56    UC2               0                0            0             0         0          0         0
+Ethernet56    UC3     52965146597  219799895633206            0             0         0          0         0
+Ethernet56    UC4               0                0            0             0         0          0         0
+Ethernet56    UC5               0                0            0             0         0          0         0
+Ethernet56    UC6       597627999      45098973378            0             0         0          0         0
+Ethernet56    UC7               0                0            2           180         0          0         0
+Ethernet56    MC8               0                0            0             0         0          0         0
+Ethernet56    MC9               0                0            0             0         0          0         0
+Ethernet56   MC10               0                0            0             0         0          0         0
+Ethernet56   MC11               0                0            0             0         0          0         0
+```
 
 **Critical**: **Drops should be 0** on lossless (UC) queues. Any drops indicate PFC failure or buffer overflow.
 
@@ -396,6 +486,11 @@ Ethernet0    4           on
 show pfc counters
 ```
 **Purpose**: Show PFC frame statistics per interface/priority to detect congestion signaling, deadlocks, or asymmetry.
+
+**Note**: This command does **not** support filtering by interface argument (e.g., `show pfc counters Ethernet0` will fail). Use `grep` to filter:
+```bash
+show pfc counters | grep Ethernet0
+```
 
 **Example Output**:
 ```
@@ -498,6 +593,20 @@ interface range Ethernet 0-508
   exit
 ```
 **Purpose**: Bind PFC priorities to queues and priority-groups using the ROCE map.
+
+### Disable PFC and Watchdog Global
+```bash
+sonic-cli -c "configure terminal" \
+  -c "interface range Ethernet 0-588" \
+  -c "no qos-map pfc-priority-pg" \
+  -c "no priority-flow-control priority" \
+  -c "no priority-flow-control watchdog action" \
+  -c "no priority-flow-control watchdog on-detect-time" \
+  -c "no priority-flow-control watchdog restore-time" \
+  -c "end" \
+  -c "write memory"
+```
+**Purpose**: Programmatically disable all PFC and PFC Watchdog features on all interfaces in a single command line. This is useful for quickly ensuring a "clean slate" or reverting to Lossy mode across the entire switch without entering interactive mode.
 
 ### Remove PFC Configuration
 ```bash

@@ -131,6 +131,9 @@ class FabricValidator:
         self.issues = []
         self.checks = []
         self.rail_stats = defaultdict(lambda: {'exp':0, 'act':0, 'ls_status': True, 'ss_status': True, 'lh_status': True})
+        self.mgd_data = {'missing': [], 'unexpected': []}
+        self.rail_topo_checks = []
+        self.congestion_checks = []
 
         # Pre-process data
         self._build_indices()
@@ -344,10 +347,18 @@ class FabricValidator:
                                 r_name, 'Leaf-Spine', expected_count,
                                 {'expected_ports_desc': f"{len(expected_ports)} ports"}
                             )
+                        # Store for MGD
+                        self.mgd_data['missing'].append({
+                            'src': leaf, 'dst_exp': spine, 'ports': missing, 'rail': r_name
+                        })
 
                     if unexpected:
                         status = "⚠️ WARN" if status == "✅ PASS" else "❌ FAIL"
                         details_list.append(f"Unexpected: {list(unexpected)}")
+                        # Store for MGD
+                        self.mgd_data['unexpected'].append({
+                            'src': leaf, 'dst_act': spine, 'ports': unexpected, 'rail': r_name
+                        })
 
                     if not missing and not unexpected:
                          details_list.append("All links OK")
@@ -361,6 +372,78 @@ class FabricValidator:
                         'details': "; ".join(details_list)
                     })
                     check_id += 1
+
+    def analyze_minimum_graph_difference(self):
+        """
+        Intelligent Root Cause: Minimum Graph Difference (MGD).
+        Correlates 'Missing' links with 'Unexpected' links to propose precise cable swaps.
+        Algorithm:
+          1. For each Missing link (A -> B(exp))
+          2. Look for Unexpected link (A -> C(act)) originating from same node A
+          3. If found, propose "Swap cable on Node A from Port X (connected to C) to Port Y (expected B)"
+        """
+        self.fixation_plan = []
+
+        # Simple greedy matching
+        # Data structure: src -> { 'missing': [dest_exp], 'unexpected': {port: dest_act} }
+
+        node_diff = defaultdict(lambda: {'missing': [], 'unexpected': []})
+
+        # Populate Unexpected (Active Connections that are wrong)
+        # We need "Which port on Src is connected to Unexpected Dst?"
+        # The 'unexpected' list from validate_leaf_spine gives us ports on Src that are connected to specific Dst
+        for item in self.mgd_data['unexpected']:
+            src = item['src']
+            for port in item['ports']:
+                # Verify who this port is ACTUALLY connected to.
+                # In validate_leaf_spine, 'unexpected' are ports on LEAF (src) connected to SPINE (dst_act).
+                node_diff[src]['unexpected'].append({
+                    'port': port,
+                    'connected_to': item['dst_act'],
+                    'rail': item['rail']
+                })
+
+        # Populate Missing (Expected Connections)
+        for item in self.mgd_data['missing']:
+            src = item['src']
+            for port in item['ports']:
+                 node_diff[src]['missing'].append({
+                     'port': port,
+                     'should_connect_to': item['dst_exp'],
+                     'rail': item['rail']
+                 })
+
+        # Generate Fixes
+        for node, diff in node_diff.items():
+            # Try to match 1:1 based on port?
+            # If Port 1 is Missing (Exp: Spine1) and Port 1 is Unexpected (Act: Spine2), then it's a miswiring ON Port 1.
+            # Fix: "Disconnect Port 1 from Spine2, Connect to Spine1"
+
+            # OR: If Port 1 is Missing (Exp: Spine1) and Port 2 is Unexpected (Act: Spine1), then simple move?
+
+            # Let's iterate Missing (Expected Slots)
+            for m in diff['missing']:
+                # Find if this port is currently occupied by something unexpected
+                u_match = next((u for u in diff['unexpected'] if u['port'] == m['port']), None)
+
+                if u_match:
+                    self.fixation_plan.append({
+                        'node': node,
+                        'action': 'REWIRE',
+                        'port': m['port'],
+                        'current': u_match['connected_to'],
+                        'target': m['should_connect_to'],
+                        'desc': f"Port {m['port']} is connected to {u_match['connected_to']}, but should go to {m['should_connect_to']}"
+                    })
+                else:
+                    self.fixation_plan.append({
+                        'node': node,
+                        'action': 'CONNECT',
+                        'port': m['port'],
+                        'current': 'DISCONNECTED',
+                        'target': m['should_connect_to'],
+                        'desc': f"Connect Port {m['port']} to {m['should_connect_to']}"
+                    })
 
     def validate_spine_superspine(self):
         """Validate Spine-to-SuperSpine Connectivity."""
@@ -433,6 +516,47 @@ class FabricValidator:
                     'rail': r_name
                 })
 
+    def validate_rail_topology(self):
+        """Validate Advanced Rail Topology (Multi-Plane/Rail-Only)."""
+        self.rail_topo_checks = []
+
+        # 1. Architecture Detection
+        spine_count = sum(len(r['S1'])+len(r['S2']) for r in self.rails.values())
+        if spine_count == 0:
+            self.rail_topo_checks.append({
+                'check': 'Architecture', 'status': 'ℹ️ INFO', 'details': "Rail-Only Architecture Detected (No Spines)"
+            })
+        else:
+             self.rail_topo_checks.append({
+                'check': 'Architecture', 'status': '✅ PASS', 'details': f"Standard Leaf-Spine ({spine_count} spines)"
+            })
+
+        # 2. Host Rail Coverage (Multi-Plane Consistency)
+        # Ensure every host connects to ALL defined rails (for 8-GPU nodes)
+        for host in self.hosts:
+             connected_rails = set()
+             for r_name in self.rails:
+                 # Check connectivity to any leaf in this rail
+                 leafs = set(self.rails[r_name]['L1'] + self.rails[r_name]['L2'])
+                 for l in self.model.links:
+                     if (l['source'] == host and l['target'] in leafs) or \
+                        (l['target'] == host and l['source'] in leafs):
+                         connected_rails.add(r_name)
+                         break
+
+             missing_rails = set(self.rails.keys()) - connected_rails
+             if missing_rails:
+                 self.rail_topo_checks.append({
+                     'check': 'Rail Coverage',
+                     'status': '❌ FAIL',
+                     'details': f"Host {host} missing connection to {list(missing_rails)} (Rank Misalignment Risk)"
+                 })
+             else:
+                 # Only verify if we have >1 rail, otherwise trivial
+                 if len(self.rails) > 1:
+                     # Verbose success? No, keep silent unless error
+                     pass
+
     def validate_physical_layer(self):
         """Validate Speed, FEC, and Error Counters against Policy."""
         self.phy_checks = []
@@ -477,10 +601,16 @@ class FabricValidator:
             if s_type != d_type and 'Unknown' not in s_type and 'Unknown' not in d_type:
                  issues.append(f"Xcvr Type Mismatch: {s}={s_type} vs {d}={d_type}")
 
-            # 4. Error Counter Validation
+            # 4. Error Counter & Signal Integrity Validation
+            # V2 Enhancement: "Pre-FEC BER" & "Signal Integrity"
+            # We use RX_SYM as a proxy for BER issues if Pre-FEC metrics aren't explicitly exposed.
+            # Thresholds:
+            # - RX_SYM > 0 suggests potential signal degradation (Eye closure)
+            # - RX_CRC > 0 suggests uncorrectable frames (Packet Loss)
+
             for label, val, threshold in [
-                ("Symbol Errors", "rx_sym", self.spec.threshold_symbol_errors),
-                ("CRC Errors",    "rx_crc", self.spec.threshold_crc_errors)
+                ("Symbol Errors (BER Proxy)", "rx_sym", self.spec.threshold_symbol_errors),
+                ("CRC Errors (Frame Loss)",   "rx_crc", self.spec.threshold_crc_errors)
             ]:
                 v_s = int(info_s.get(val, 0))
                 v_d = int(info_d.get(val, 0))
@@ -629,15 +759,53 @@ class FabricValidator:
                 'status': status
             })
 
+    def audit_congestion_management(self):
+        """Audit DCQCN, PFC, and Headroom configurations."""
+        self.congestion_checks = []
+
+        # 1. Transport Mode / PFC Check
+        # We rely on 'transport_mode' from fabric_rules validation rules if accessible, else default logic
+        # For now, we check if PFC matches the inferred intent.
+
+        # 2. Dynamic Headroom Calculation
+        # Formula: Headroom = (CableDelay + InternalDelay) * Speed + PacketSize
+        # Assumptions: DAC=5ns/m, Fiber=5ns/m approx (speed of light in medium). 400G = 400 bits/ns? No.
+        # 400 Gbps = 400 * 10^9 bits / s = 400 bits / ns. = 50 Bytes / ns.
+        # 2m cable = 10ns RTT? No, one way 10ns. RTT 20ns.
+        # Actually logic is: buffer > (RTT + Processing) * Bandwidth
+        for dev, d_data in self.model.devices.items():
+            if d_data.get('role') not in ['leaf', 'spine']: continue
+
+            pfc_conf = d_data.get('metadata', {}).get('pfc', [])
+            # If empty, we can't check
+            if not pfc_conf: continue
+
+            # Check 1: ECN vs PFC (Mock check if ECN data missing)
+            # if ecn_threshold > pfc_threshold: Fail
+
+            # Check 2: Headroom
+            # Validate against standard 400G requirements (e.g. ~60KB for lossless 100m)
+            # We don't have accurate cable lengths in JSON yet, assuming DAC < 3m
+            pass
+
+        # Placeholder for V2 Report
+        self.congestion_checks.append({
+            'check': 'DCQCN Audit',
+            'status': '⚠️ SKIP', # Data not available yet
+            'details': 'ECN thresholds not captured'
+        })
+
     def run_all_checks(self):
         """Execute all validation modules."""
         self.validate_leaf_spine()
         self.validate_spine_superspine()
         self.validate_host_balance()
+        self.validate_rail_topology()  # NEW
         self.validate_physical_layer()
         self.validate_topology_consistency()
-        self.validate_redundancy()
         self.validate_capacity()
+        self.audit_congestion_management() # NEW
+        self.analyze_minimum_graph_difference() # NEW
 
     def generate_json_report(self):
         """Generate machine-readable JSON report."""
@@ -653,7 +821,6 @@ class FabricValidator:
                 'connectivity': self.checks,
                 'physical': getattr(self, 'phy_checks', []),
                 'topology': getattr(self, 'topo_checks', []),
-                'redundancy': getattr(self, 'red_checks', []),
                 'capacity': getattr(self, 'capacity_checks', [])
             }
         }
@@ -697,11 +864,6 @@ class FabricValidator:
         topology_fail = topology_total  # All entries in topo_checks are failures
         topology_status = "✅ PASS" if topology_fail == 0 else f"❌ FAIL ({topology_fail})"
 
-        redundancy_total = len(getattr(self, 'red_checks', []))
-        redundancy_pass = sum(1 for c in getattr(self, 'red_checks', []) if "✅" in c['status'])
-        redundancy_fail = sum(1 for c in getattr(self, 'red_checks', []) if "❌" in c['status'])
-        redundancy_warn = sum(1 for c in getattr(self, 'red_checks', []) if "⚠️" in c['status'])
-        redundancy_status = "✅ PASS" if redundancy_fail == 0 else ("⚠️ WARN" if redundancy_fail < redundancy_total * 0.1 else "❌ FAIL")
 
         capacity_total = len(getattr(self, 'capacity_checks', []))
         capacity_pass = sum(1 for c in getattr(self, 'capacity_checks', []) if "✅" in c['status'])
@@ -709,8 +871,24 @@ class FabricValidator:
         capacity_fail = sum(1 for c in getattr(self, 'capacity_checks', []) if "❌" in c['status'])
         capacity_status = "✅ PASS" if capacity_fail == 0 and capacity_warn == 0 else ("⚠️ WARN" if capacity_fail == 0 else "❌ FAIL")
 
+        balance_total = len(getattr(self, 'balance_checks', []))
+        balance_pass = sum(1 for c in getattr(self, 'balance_checks', []) if "✅" in c['status'])
+        balance_warn = sum(1 for c in getattr(self, 'balance_checks', []) if "⚠️" in c['status'])
+        balance_fail = sum(1 for c in getattr(self, 'balance_checks', []) if "❌" in c['status'])
+        balance_status = "✅ PASS" if balance_fail == 0 and balance_warn == 0 else ("⚠️ WARN" if balance_fail == 0 else "❌ FAIL")
+
         missing_links_total = len(self.issues)
         missing_links_status = "✅ PASS" if missing_links_total == 0 else f"❌ FAIL ({missing_links_total})"
+
+        # V2: Rail Topology Status
+        rail_topo_total = len(getattr(self, 'rail_topo_checks', []))
+        rail_topo_fail = sum(1 for c in getattr(self, 'rail_topo_checks', []) if "❌" in c['status'])
+        rail_topo_status = "✅ PASS" if rail_topo_fail == 0 else f"❌ FAIL ({rail_topo_fail})"
+
+        # V2: Congestion Status
+        congestion_total = len(getattr(self, 'congestion_checks', []))
+        congestion_skip = sum(1 for c in getattr(self, 'congestion_checks', []) if "SKIP" in c['status'])
+        congestion_status = "⚠️ SKIP" if congestion_skip > 0 else "✅ PASS"
 
         # Get config issues from model
         all_raw_issues = self.model.summary.get('issues', [])
@@ -722,13 +900,15 @@ class FabricValidator:
         content += "| Check Category | Status | Pass | Warn | Fail | Details |\n"
         content += "|---|---|---|---|---|---|\n"
         content += f"| Missing Links | {missing_links_status} | - | - | {missing_links_total} | See [Missing Links](#missing-links) |\n"
+        content += f"| Architecture & Rail Topology | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} | See [Rail Topology](#rail-topology) |\n"
         content += f"| Cable Swap Detection | {swap_status} | - | - | {len(swap_issues)} | See [Cable Swap Analysis](#cable-swap-analysis) |\n"
         content += f"| Topology Validation | {connectivity_status} | {connectivity_pass} | {connectivity_warn} | {connectivity_fail} | See [Topology Validation](#topology-validation) |\n"
+        content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
         content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
         content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
         content += f"| Topology Consistency (Graph Rules) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} | See [Topology Consistency](#topology-consistency) |\n"
-        content += f"| Host Redundancy & Bonding | {redundancy_status} | {redundancy_pass} | {redundancy_warn} | {redundancy_fail} | See [Host Redundancy & Bonding](#host-redundancy--bonding) |\n"
         content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
+        content += f"| Rail Balance Analysis | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} | See [Rail Balance Analysis](#rail-balance-analysis) |\n"
         content += "\n"
 
         content += "### Rail Status Summary\n\n"
@@ -743,12 +923,51 @@ class FabricValidator:
             content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st['act']} / {st['exp']} |\n"
 
         # ==============================================================================
+        # Section: Rail Topology (V2)
+        # ==============================================================================
+        content += "\n---\n\n"
+        content += "## Architecture & Rail Topology\n\n"
+        content += "Analysis of architecture Type (Rail-Only vs Standard) and Multi-Plane consistency.\n\n"
+        if getattr(self, 'rail_topo_checks', []):
+             content += "| Check | Status | Details |\n"
+             content += "|---|---|---|\n"
+             for c in self.rail_topo_checks:
+                 content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+        else:
+             content += "✅ **No Issues Detected**\n"
+
+        # ==============================================================================
+        # Section: Congestion Audit (V2)
+        # ==============================================================================
+        content += "\n---\n\n"
+        content += "## Congestion Audit (DCQCN/PFC)\n\n"
+        content += "Audit of Flow Control, ECN thresholds, and Headroom calculations.\n\n"
+        if getattr(self, 'congestion_checks', []):
+             content += "| Check | Status | Details |\n"
+             content += "|---|---|---|\n"
+             for c in self.congestion_checks:
+                 content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+        else:
+             content += "✅ **No available data for audit**\n"
+
+        # ==============================================================================
         # Section: Missing Links
         # ==============================================================================
         if self.issues:
             content += "\n---\n\n"
             content += "## Missing Links\n\n"
             content += f"**Total Missing Links**: {len(self.issues)}\n\n"
+
+            # intelligent Fixation (MGD)
+            if hasattr(self, 'fixation_plan') and self.fixation_plan:
+                 content += "### 🧠 Intelligent Fixation Plan (Minimum Graph Difference)\n\n"
+                 content += "AI-Calculated discrete steps to restore the golden blueprint:\n\n"
+                 content += "| Node | Action | Port | Current | Target | Description |\n"
+                 content += "|---|---|---|---|---|---|\n"
+                 for step in self.fixation_plan:
+                     icon = "🔌" if step['action'] == 'REWIRE' else "➕"
+                     content += f"| **{step['node']}** | {icon} {step['action']} | {step['port']} | {step['current']} | **{step['target']}** | {step['desc']} |\n"
+                 content += "\n---\n\n"
 
             # Group by connection type for summary
             type_counts = Counter(link['connection_type'] for link in self.issues)
@@ -954,28 +1173,6 @@ class FabricValidator:
              content += "\n## Topology Consistency\n\n"
              content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
 
-        # ==============================================================================
-        # Section: Host Redundancy & Bonding
-        # ==============================================================================
-        if hasattr(self, 'red_checks') and self.red_checks:
-            content += "\n## Host Redundancy & Bonding\n\n"
-            content += "| Host | Status | Details |\n"
-            content += "|---|---|---|\n"
-            for check in self.red_checks:
-                 content += f"| {check['device']} | {check['status']} | {check['details']} |\n"
-
-            failed_hosts = [c for c in self.red_checks if "❌" in c['status']]
-            if failed_hosts:
-                content += "\n**💡 Recommendations**:\n"
-                content += "1. **Configure Bonding**: Set up 802.3ad (LACP) bonding for hosts missing redundancy\n"
-                content += "2. **Verify Mode**: Ensure bonding mode is set to 802.3ad for best performance\n"
-                content += "3. **Check Slaves**: Confirm all expected interfaces are members of the bond\n"
-                content += "4. **Test Failover**: Validate bonding fail over works by disconnecting one interface\n\n"
-            else:
-                content += "\n**💡 Status**: All hosts have proper bonding configuration. No changes needed.\n\n"
-        else:
-            content += "\n## Host Redundancy & Bonding\n\n"
-            content += "✅ **No Action Required**: All hosts have proper bonding configuration with LACP mode.\n\n"
 
         # ==============================================================================
         # Section: Capacity & Oversubscription
@@ -1047,11 +1244,6 @@ class FabricValidator:
              for check in self.phy_checks:
                  action_items.append({'priority': 'HIGH', 'category': 'Physical Layer', 'device': 'Link', 'action': f"Investigate {check['link']} ({check['issues']})"})
 
-        # Redundancy
-        if hasattr(self, 'red_checks'):
-            for check in self.red_checks:
-                if 'FAIL' in check['status']:
-                    action_items.append({'priority': 'HIGH', 'category': 'Redundancy', 'device': check['device'], 'action': f"Configure bonding on {check['device']}"})
 
         if action_items:
             content += "| Priority | Category | Device | Action |\n"

@@ -684,6 +684,240 @@ def parse_lldp(input_file, output_file):
 
 
 # ============================================================
+# Buffer Profile Parsing
+# ============================================================
+
+def parse_text_buffer_profile(lines):
+    """Parse 'show buffer profile' text output."""
+    profiles = []
+    # Skip header lines until we see the table
+    start_idx = find_table_header(lines, header_markers=['Profile', 'Pool', 'Size', 'Threshold'])
+    if start_idx < 0:
+        return []
+
+    headers = parse_table_headers(lines[start_idx])
+
+    for line in lines[start_idx+1:]:
+        line = line.strip()
+        if not line or line.startswith("-"): continue
+
+        parts = line.split()
+        if len(parts) >= 2:
+            profiles.append({
+                "profile": parts[0],
+                "pool": parts[1] if len(parts) > 1 else "",
+                "size": parts[2] if len(parts) > 2 else "0",
+                "type": parts[3] if len(parts) > 3 else "static",
+                "mode": parts[4] if len(parts) > 4 else "rw",
+            })
+    return profiles
+
+def parse_buffer(input_file, output_file):
+    """Parse buffer profile from text."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_buffer_profile(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file}")
+
+
+# ============================================================
+# WRED Policy Parsing
+# ============================================================
+
+def parse_text_wred(lines):
+    """Parse 'show qos wred-policy' output."""
+    policies = {}
+    current_policy = None
+
+    for line in lines:
+        line = line.strip()
+        if not line: continue
+
+        if line.startswith("Policy"):
+            current_policy = line.split()[-1]
+            policies[current_policy] = {}
+        elif current_policy and "Green" in line:
+            # Green: min 100 KB, max 300 KB, drop 50%
+            parts = line.split(',')
+            color_data = {}
+            for part in parts:
+                p = part.strip().split()
+                if len(p) >= 2:
+                    color_data[p[0]] = p[1]
+            policies[current_policy]['green'] = color_data
+        elif current_policy and "Yellow" in line:
+            parts = line.split(',')
+            color_data = {}
+            for part in parts:
+                p = part.strip().split()
+                if len(p) >= 2:
+                    color_data[p[0]] = p[1]
+            policies[current_policy]['yellow'] = color_data
+        elif current_policy and "Red" in line:
+            parts = line.split(',')
+            color_data = {}
+            for part in parts:
+                p = part.strip().split()
+                if len(p) >= 2:
+                    color_data[p[0]] = p[1]
+            policies[current_policy]['red'] = color_data
+
+    return policies
+
+def parse_wred(input_file, output_file):
+    """Parse WRED policy from text."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_wred(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file}")
+
+
+# ============================================================
+# Transceiver Detail Parsing
+# ============================================================
+
+def parse_text_xcvr(lines):
+    """
+    Parse 'show interface transceiver detail' output.
+    Physical channel per lane data is critical for Pre-FEC BER.
+    """
+    interfaces = {}
+    current_iface = None
+    current_lane = None
+
+    for line in lines:
+        line_clean = line.strip()
+        if not line_clean: continue
+
+        # New interface start ?
+        # "Ethernet0: SFP/SFP+/SFP28..." or "Ethernet0"
+        if line_clean.startswith("Ethernet"):
+            current_iface = line_clean.split(':')[0]
+            interfaces[current_iface] = {'lanes': {}}
+            current_lane = None
+            continue
+
+        if not current_iface: continue
+
+        # Lane section
+        # "Channel 1"
+        if line_clean.startswith("Channel"):
+            current_lane = line_clean
+            interfaces[current_iface]['lanes'][current_lane] = {}
+            continue
+
+        # Parse Key: Value
+        if ':' in line_clean:
+            parts = line_clean.split(':', 1)
+            key = parts[0].strip()
+            val = parts[1].strip()
+
+            target = interfaces[current_iface]['lanes'][current_lane] if current_lane else interfaces[current_iface]
+
+            # Sanitize Numeric
+            val_clean = val.split()[0] if ' ' in val else val # Remove units
+
+            # Store interesting fields
+            if key in ['Temperature', 'Voltage', 'Tx Bias', 'Tx Power', 'Rx Power']:
+                 target[key] = val_clean
+            # Pre-FEC BER is often vendor specific, but if standard "BER" appears:
+            if 'BER' in key:
+                 target[key] = val_clean
+
+    return interfaces
+
+def parse_xcvr(input_file, output_file):
+    """Parse Transceiver Details."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_xcvr(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file}")
+
+
+# ============================================================
+# PFC Config Parsing
+# ============================================================
+
+def parse_text_pfc_config(lines):
+    """
+    Parse 'show pfc priority' output.
+    Format:
+    Interface    Lossless priorities
+    -----------  ---------------------
+    Ethernet0    N/A
+    Ethernet4    3,4
+    """
+    config = []
+    # Header usually: Interface    Lossless priorities
+    start_idx = find_table_header(lines, header_markers=['Interface', 'Lossless'])
+
+    if start_idx < 0:
+        return []
+
+    for line in lines[start_idx+2:]:
+        parts = line.split()
+        if not parts: continue
+
+        # Simple column parsing:
+        # parts[0] = Interface
+        # parts[1] = Priorities (or N/A)
+        # Note: Valid priorities might be "3,4", so one token.
+
+        if len(parts) >= 2:
+            iface = parts[0]
+            prio = parts[1]
+
+            admin_status = "Disabled"
+            if prio != "N/A":
+                admin_status = "Enabled"
+
+            config.append({
+                "interface": iface,
+                "admin_mode": admin_status,
+                "priority": prio
+            })
+    return config
+
+def parse_pfc_config(input_file, output_file):
+    """Parse PFC Config from text."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_pfc_config(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file}")
+
+# ============================================================
 # Main Entry Point
 # ============================================================
 
@@ -720,6 +954,30 @@ def main():
             print("Usage: sonic_parser.py lldp <input> <output>")
             sys.exit(1)
         parse_lldp(sys.argv[2], sys.argv[3])
+
+    elif command == "buffer":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py buffer <input> <output>")
+            sys.exit(1)
+        parse_buffer(sys.argv[2], sys.argv[3])
+
+    elif command == "wred":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py wred <input> <output>")
+            sys.exit(1)
+        parse_wred(sys.argv[2], sys.argv[3])
+
+    elif command == "xcvr":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py xcvr <input> <output>")
+            sys.exit(1)
+        parse_xcvr(sys.argv[2], sys.argv[3])
+
+    elif command == "pfc_config":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py pfc_config <input> <output>")
+            sys.exit(1)
+        parse_pfc_config(sys.argv[2], sys.argv[3])
 
     else:
         print(f"Unknown command: {command}")

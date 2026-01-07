@@ -216,8 +216,12 @@ def analyze_fabric(hostvars):
             # Extract custom network facts if available
             scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
             bonding_info = scaleout_net.get('bonding', {})
+            pause_params = scaleout_net.get('pause_params', {})
 
-            model.add_device(hostname, 'host', mgmt_ip, metadata={'bonding': bonding_info})
+            model.add_device(hostname, 'host', mgmt_ip, metadata={
+                'bonding': bonding_info,
+                'pause_params': pause_params
+            })
 
             lldp = vars.get('lldp_info', {})
             interfaces = lldp.get('lldp', {}).get('interface', [])
@@ -237,7 +241,6 @@ def analyze_fabric(hostvars):
                 if net_info:
                     bdf = net_info.get('pci', '').lower() # e.g. 0000:41:00.0
 
-                    # 1. basic Identity
                     identity.update({
                         'Hostname': hostname,
                         'Interface': if_name,
@@ -245,7 +248,9 @@ def analyze_fabric(hostvars):
                         'MAC Address': net_info.get('mac', 'N/A'),
                         'RDMA Dev': net_info.get('rdma_dev', 'N/A'),
                         'IP Address': net_info.get('ip', 'N/A'),
-                        'Status': 'Active'
+                        'Status': 'Active',
+                        'NUMA Node': net_info.get('numa_node', 'N/A'),
+                        'PCIe Link': net_info.get('pcie_link', 'N/A')
                     })
 
                     # 2. Find Port UUID via properties matching (mirrors net_summary.py)
@@ -421,7 +426,19 @@ def analyze_fabric(hostvars):
                         'total': total_errors
                     })
 
-            metadata = {'ports': port_matrix}
+            # Load new switch facts
+            buffer_data = vars.get('switch_buffer_data', [])
+            wred_data = vars.get('switch_wred_data', {})
+            xcvr_data = vars.get('switch_xcvr_data', {})
+            pfc_config = vars.get('switch_pfc_config', [])
+
+            metadata = {
+                'ports': port_matrix,
+                'buffers': buffer_data,
+                'wred': wred_data,
+                'xcvr': xcvr_data,
+                'pfc': pfc_config
+            }
             model.add_device(hostname, role, mgmt_ip, metadata)
 
             for neighbor in lldp_data:
@@ -550,9 +567,8 @@ def calculate_link_status_color(link):
 
 def _load_validation_rules(model=None):
     """Load and return validation rules and mappings."""
-    # Define path for validation rules in the results directory
-    rules_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../results/fabric_discovery'))
-    rules_path = os.path.join(rules_dir, 'fabric_rules.yaml')
+    # Define path for validation rules in the project root
+    rules_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../fabric_rules.yaml'))
 
     val_rules = {}
     loaded_rail_map = {}
@@ -672,6 +688,7 @@ def validate_fabric(model):
     switch_links = g_rules.get('switch_links', switch_links)
     host_nics = g_rules.get('host_nics', host_nics)
     total_host_links = g_rules.get('total_host_links', total_host_links)
+    total_host_links = g_rules.get('total_host_links', total_host_links)
     total_switch_links = g_rules.get('total_switch_links', total_switch_links)
 
     # Extract Rail Balance Rules
@@ -685,17 +702,27 @@ def validate_fabric(model):
         if isinstance(hosts, str): hosts = [hosts]
 
         effective_severity = severity
+        is_ignored = False
 
+        # Check for exceptions
         for h in hosts:
             if h in host_exceptions:
                 action = host_exceptions[h].lower()
                 if action == 'ignore':
-                    return False # Skip entirely
+                    is_ignored = True
+                    effective_severity = 'warning' # Downgrade to warning (User request)
                 elif action == 'warning':
                     effective_severity = 'warning'
 
-        # Check for link down / criticals
+        # Construct Label
         label = "❌" if effective_severity == 'critical' else "⚠️"
+
+        if is_ignored:
+            summary['ignored_links'] += 1 # Factor into health score filtering
+            summary['issues'].append(f"⚠️ Ignored: {desc}")
+            summary['warnings'] += 1 # Count as warning as requested
+            return True
+
         summary['issues'].append(f"{label} {desc}")
 
         if effective_severity == 'critical':
@@ -704,6 +731,47 @@ def validate_fabric(model):
             summary['warnings'] += 1
 
         return True
+
+    transport_mode = g_rules.get('transport_mode', 'roce_lossless') # Options: roce_lossless, uec, roce_loose
+
+    # 0. Transport Mode / PFC Validation
+    # ----------------------------------
+    for hostname, device in model.devices.items():
+        role = device.get('role', 'unknown')
+        metadata = device.get('metadata', {})
+
+        # Switch Validation
+        if role in ['leaf', 'spine', 'superspine']:
+            pfc_config = metadata.get('pfc', [])
+            # Config format: [{'interface': 'Ethernet0', 'admin_mode': 'Enabled', ...}]
+
+            for item in pfc_config:
+                iface = item.get('interface')
+                admin = item.get('admin_mode', 'N/A').lower()
+
+                # Validation Logic
+                if transport_mode == 'roce_lossless':
+                    if admin != 'enabled':
+                        add_issue(f"PFC Disabled on {hostname}:{iface} (Required for RoCE Lossless)", 'warning', hostname)
+                elif transport_mode in ['uec', 'roce_lossy']:
+                    if admin == 'enabled':
+                        add_issue(f"PFC Enabled on {hostname}:{iface} (Should be Disabled for {transport_mode.upper()})", 'warning', hostname)
+
+        # Host Validation
+        elif role == 'host':
+            pause_params = metadata.get('pause_params', {}) # {'eth0': '...'}
+            for iface, output in pause_params.items():
+                # Parse ethtool output: "RX: on", "TX: on"
+                # Note: this is flow control (PAUSE), not necessarily PFC, but often correlated.
+                # UEC implies NO Flow Control.
+
+                rx_on = "RX: on" in output
+                tx_on = "TX: on" in output
+
+                if transport_mode in ['uec', 'roce_lossy']:
+                    if rx_on or tx_on:
+                         add_issue(f"Flow Control Enabled on {hostname}:{iface} (Should be Disabled for {transport_mode.upper()})", 'warning', hostname)
+
 
     leaf_rail_map = defaultdict(lambda: defaultdict(int))
 
@@ -2032,7 +2100,7 @@ def main():
     print(f"Output files:")
     print(f"   • {args.output_dir}/fabric_summary.md")
     print(f"   • {args.output_dir}/fabric_topology.md")
-    print(f"   • {args.output_dir}/fabric_validation.md")
+
     print(f"   • {args.output_dir}/fabric_dashboard.html")
     print(f"   • {args.output_dir}/exports/*.csv")
     print(f"   • {args.output_dir}/fabric_topology.json")

@@ -51,8 +51,8 @@
 
     - name: Parse and Register Node Facts
       set_fact:
-        ip_info: "{{ ip_addr_out.stdout | from_json }}"
-        lldp_info: "{{ lldp_out.stdout | from_json }}"
+        ip_info: "{{ (ip_addr_out.stdout | default('[]')) | from_json }}"
+        lldp_info: "{{ (lldp_out.stdout | default('{}')) | from_json }}"
 
 - name: Discovery on Switches
   hosts: switch_servers
@@ -87,6 +87,18 @@
 
         # IP Interfaces
         show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
+
+        # [v2.0] Buffer Profile
+        show buffer profile > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
+
+        # [v2.0] WRED Policy
+        show qos wred-policy > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
+
+        # [v2.0] Transceiver Details (Link Integrity)
+        show interface transceiver detail > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
+
+        # [v2.0] PFC Config (UEC/ROCE Validation)
+        show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
       register: capture_out
       ignore_errors: yes
 
@@ -103,6 +115,12 @@
 
         # Generate Matrix (Status + IP + Counters)
         $CMD matrix $Dir/int_status.txt $Dir/ip_interfaces.txt $Dir/int_counters.txt $Dir/port_matrix.json
+
+        # [v2.0] Parse New Data
+        $CMD buffer $Dir/buffer_profile.txt $Dir/buffer_profile.json
+        $CMD wred $Dir/wred_policy.txt $Dir/wred_policy.json
+        $CMD xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json
+        $CMD pfc_config $Dir/pfc_config.txt $Dir/pfc_config.json
       args:
         executable: /bin/bash
 
@@ -115,6 +133,10 @@
         - lldp.json
         - port_matrix.json
         - counters.json
+        - buffer_profile.json
+        - wred_policy.json
+        - xcvr_detail.json
+        - pfc_config.json
 
     - name: Register Switch Data
       # Read the files we just fetched into Ansible facts for the local aggregator to use
@@ -125,12 +147,20 @@
       loop:
         - lldp.json
         - port_matrix.json
+        - buffer_profile.json
+        - wred_policy.json
+        - xcvr_detail.json
+        - pfc_config.json
       ignore_errors: yes
 
     - name: Decode Switch Facts
       set_fact:
         switch_lldp_data: "{{ (switch_files.results[0].content | b64decode | from_json) if switch_files.results[0].content is defined else [] }}"
         switch_port_data: "{{ (switch_files.results[1].content | b64decode | from_json) if switch_files.results[1].content is defined else [] }}"
+        switch_buffer_data: "{{ (switch_files.results[2].content | b64decode | from_json) if switch_files.results[2].content is defined else [] }}"
+        switch_wred_data: "{{ (switch_files.results[3].content | b64decode | from_json) if switch_files.results[3].content is defined else {} }}"
+        switch_xcvr_data: "{{ (switch_files.results[4].content | b64decode | from_json) if switch_files.results[4].content is defined else {} }}"
+        switch_pfc_config: "{{ (switch_files.results[5].content | b64decode | from_json) if switch_files.results[5].content is defined else {} }}"
 
 - name: Aggregate, Analyze and Visualize
   hosts: localhost
