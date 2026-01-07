@@ -13,7 +13,7 @@ import os
 import csv
 from collections import defaultdict, Counter
 from datetime import datetime
-import statistics
+
 import re
 from itertools import groupby
 from operator import itemgetter
@@ -28,10 +28,10 @@ def load_data(input_file):
     with open(input_file, 'r') as f:
         return json.load(f)
 
-def extract_port_number(ifname):
-    """Extract numeric port ID for sorting."""
-    nums = re.findall(r'\d+', ifname)
-    return int(nums[-1]) if nums else 0
+def extract_port_num(pname):
+    """Extract integer port number from string like 'Ethernet1/1' or 'Eth4'."""
+    m = re.search(r'(\d+)', pname)
+    return int(m.group(1)) if m else 0
 
 def get_safe_value(data, key):
     """Safely extract value from data which might be a dict with 'value' key or a direct value."""
@@ -39,6 +39,43 @@ def get_safe_value(data, key):
     if isinstance(val, dict):
         return val.get('value')
     return val
+
+def parse_scaleout_ip(ip):
+    """Parse ScaleOut IP address (172.x.y.z) into components."""
+    if not ip or ip == 'N/A': return None
+    try:
+        clean_ip = ip.split('/')[0]
+        octets = clean_ip.split('.')
+        if len(octets) != 4 or octets[0] != '172': return None
+        return {
+            'tier': int(octets[1]),
+            'group': int(octets[2]),
+            'host': int(octets[3]),
+            'raw': clean_ip
+        }
+    except ValueError:
+        return None
+
+def format_port_for_csv(node, raw_port, role):
+    """Format port for CSV export: (PortID, PortName)."""
+    # Host logic: Port=Name, PortName=""
+    if 'Host' in role:
+        return raw_port, ""
+
+    # Switch logic: Port=ID, PortName=Name
+    # Infer ID from EthernetX -> (X // 8) + 1, assuming breaking out 8x ports?
+    # Or just standard Ethernet mapping.
+    # Current Logic seems to imply breakout or specific mapping (val // 8) + 1
+    match = re.search(r'Ethernet(\d+)', raw_port, re.IGNORECASE)
+    if match:
+        val = int(match.group(1))
+        # Preserving original logic: pid = (val // 8) + 1
+        # This seems specific to a certain platform (e.g. 8 lanes per cage?)
+        pid = (val // 8) + 1
+        return str(pid), raw_port
+
+    # Fallback for unknown switch port formats
+    return raw_port, raw_port
 
 # ==============================================================================
 # 2. Topology Construction
@@ -48,6 +85,7 @@ class FabricModel:
     def __init__(self):
         self.devices = {}
         self.links = []
+        self._link_map = {} # optimization for O(1) lookup
         self.issues = []
         self.tiers = defaultdict(list)
         self.rail_mapping = defaultdict(dict)
@@ -86,14 +124,19 @@ class FabricModel:
 
         link_id = f"{n1}:{p1}<->{n2}:{p2}"
 
-        for l in self.links:
-            if l['id'] == link_id:
-                # Merge details if provided
-                if 'details' in kwargs:
-                    if 'details' not in l:
-                        l['details'] = {}
-                    l['details'].update(kwargs['details'])
-                return
+        # Optimization: O(1) lookup
+        if link_id in self._link_map:
+            l = self._link_map[link_id]
+            # Merge details if provided
+            if 'details' in kwargs:
+                if 'details' not in l:
+                    l['details'] = {}
+                l['details'].update(kwargs['details'])
+
+            # Prioritize 'host-link' type if discovered from host side
+            if kwargs.get('type') == 'host-link':
+                l['type'] = 'host-link'
+            return
 
         link_data = {
             'id': link_id,
@@ -104,6 +147,7 @@ class FabricModel:
         }
         link_data.update(kwargs)
         self.links.append(link_data)
+        self._link_map[link_id] = link_data
 
 # ==============================================================================
 # 6. CSV Exports
@@ -111,7 +155,7 @@ class FabricModel:
 
 def generate_p2p_csv(model, output_dir):
     """Generate Point-to-Point connections CSV."""
-    p2p_path = os.path.join(output_dir, "exports/connections_p2p.csv")
+    p2p_path = os.path.join(output_dir, "exports/connections.csv")
     os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
 
     with open(p2p_path, 'w', newline='') as f:
@@ -148,25 +192,8 @@ def generate_p2p_csv(model, output_dir):
             a_role = model.devices.get(a_node, {}).get('role', 'Unknown').capitalize()
             z_role = model.devices.get(z_node, {}).get('role', 'Unknown').capitalize()
 
-            # Helper to format port columns
-            def fmt_port(node, raw_port, role):
-                # Host logic: Port=Name, PortName=""
-                if 'Host' in role:
-                    return raw_port, ""
-
-                # Switch logic: Port=ID, PortName=Name
-                # Infer ID from EthernetX -> (X // 8) + 1
-                match = re.search(r'Ethernet(\d+)', raw_port)
-                if match:
-                    val = int(match.group(1))
-                    pid = (val // 8) + 1
-                    return str(pid), raw_port
-
-                # Fallback for unknown switch port formats
-                return raw_port, raw_port
-
-            a_pid, a_pname = fmt_port(a_node, a_port_raw, a_role)
-            z_pid, z_pname = fmt_port(z_node, z_port_raw, z_role)
+            a_pid, a_pname = format_port_for_csv(a_node, a_port_raw, a_role)
+            z_pid, z_pname = format_port_for_csv(z_node, z_port_raw, z_role)
 
             writer.writerow([a_node, a_pid, a_pname, a_role, z_node, z_pid, z_pname, z_role])
 
@@ -178,13 +205,14 @@ def generate_p2p_csv(model, output_dir):
 def analyze_fabric(hostvars):
     model = FabricModel()
 
-    # Phase 1: Ingest Hosts
     for hostname, vars in hostvars.items():
         # Normalize hostname
         hostname = hostname.split('.')[0]
+        group_names = vars.get('group_names', [])
+        mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
 
-        if 'ubuntu_servers' in vars.get('group_names', []):
-            mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
+        # Phase 1: Ingest Hosts
+        if 'ubuntu_servers' in group_names:
             # Extract custom network facts if available
             scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
             bonding_info = scaleout_net.get('bonding', {})
@@ -364,18 +392,12 @@ def analyze_fabric(hostvars):
                     elif l['target'] == hostname and l['target_port'] == ifname:
                         l['rail'] = idx
 
-    # Phase 2: Ingest Switches
-    for hostname, vars in hostvars.items():
-        # Normalize hostname
-        hostname = hostname.split('.')[0]
-
-        if 'switch_servers' in vars.get('group_names', []):
+        # Phase 2: Ingest Switches
+        elif 'switch_servers' in group_names:
             role = 'switch'
             if 'SSP' in hostname or 'superspine' in hostname.lower(): role = 'superspine'
             elif '-S' in hostname or 'spine' in hostname.lower(): role = 'spine'
             elif '-L' in hostname or 'leaf' in hostname.lower(): role = 'leaf'
-
-            mgmt_ip = vars.get('ansible_host', '')
 
             port_matrix = vars.get('switch_port_data', [])
             lldp_data = vars.get('switch_lldp_data', [])
@@ -526,32 +548,16 @@ def calculate_link_status_color(link):
 # 4. Advanced Health & Validation
 # ==============================================================================
 
-def validate_fabric(model):
-    summary = {
-        'healthy_links': 0,
-        'warnings': 0,
-        'critical': 0,
-        'issues': [],
-        'speed_mismatches': [],
-        'duplicate_rail_landings': []
-    }
-
-    # Load Validation Rules
-    val_rules = {}
-    expected_speed = '400G'
-    expected_mtu = 9100
-    expected_fec = 'rs'
-    switch_links = 32
-    host_nics = 8
-    total_host_links = 72
-    total_switch_links = 144
-    loaded_rail_map = {}
-    rdma_subnet_map = {}
-    host_exceptions = {}
-
+def _load_validation_rules(model=None):
+    """Load and return validation rules and mappings."""
     # Define path for validation rules in the results directory
     rules_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../results/fabric_discovery'))
     rules_path = os.path.join(rules_dir, 'fabric_rules.yaml')
+
+    val_rules = {}
+    loaded_rail_map = {}
+    rdma_subnet_map = {}
+    host_exceptions = {}
 
     # Ensure defaults are available for generation
     default_rules = {
@@ -575,8 +581,30 @@ def validate_fabric(model):
                 'total_switch_links': 144
             },
             'rail_balance': {
-                'allowed_rails_per_leaf': [1, 4],
+                'allowed_rails_per_leaf': [4, 5],
                 'enforce_balance': True
+            },
+            'topology': {
+                'leaf_spine_ports': {
+                    'l1_s1': {'start': 256, 'end': 288, 'step': 4},  # Ethernet256-284
+                    'l1_s2': {'start': 312, 'end': 344, 'step': 4},  # Ethernet312-340
+                    'l2_s1': {'start': 256, 'end': 296, 'step': 4},  # Ethernet256-292
+                    'l2_s2': {'start': 312, 'end': 352, 'step': 4},  # Ethernet312-348
+                },
+                'spine_superspine_ports': {
+                    'start': 256, 'end': 328, 'step': 4  # Ethernet256-324
+                },
+                'expected_links': {
+                    'leaf_spine_l1': 8,   # L1 leaf to each spine
+                    'leaf_spine_l2': 10,  # L2 leaf to each spine
+                    'spine_superspine': 18,  # Spine to superspine
+                    'hosts_per_leaf': 4
+                },
+                'error_thresholds': {
+                    'symbol_errors': 0,
+                    'crc_errors': 0,
+                    'flaps': 5
+                }
             },
             'host_exceptions': {
                 'ccs-aus-g13-41': 'ignore'
@@ -600,32 +628,56 @@ def validate_fabric(model):
                  rules = yaml.safe_load(f) or {}
                  val_rules = rules.get('validation_rules', {})
 
-                 # Extract Global Rules
-                 g_rules = val_rules.get('global', {})
-                 expected_speed = g_rules.get('speed', expected_speed)
-                 expected_mtu = g_rules.get('mtu', expected_mtu)
-                 expected_fec = g_rules.get('fec', expected_fec)
-                 switch_links = g_rules.get('switch_links', switch_links)
-                 host_nics = g_rules.get('host_nics', host_nics)
-                 total_host_links = g_rules.get('total_host_links', total_host_links)
-                 total_switch_links = g_rules.get('total_switch_links', total_switch_links)
-
-                 # Extract Rail Balance Rules
-                 rail_balance_rules = val_rules.get('rail_balance', {})
-                 allowed_rails_per_leaf = rail_balance_rules.get('allowed_rails_per_leaf', [1, 4])
-                 enforce_rail_balance = rail_balance_rules.get('enforce_balance', True)
-
-                 # Extract Exceptions
-                 host_exceptions = val_rules.get('host_exceptions', {})
-
                  # Extract Maps
                  rdma_subnet_map = val_rules.get('rdma_subnets', {})
                  rail_config = val_rules.get('rail_alignment', {})
+                 host_exceptions = val_rules.get('host_exceptions', {})
+
                  for rail, devices in rail_config.items():
                      for dev in devices:
                          loaded_rail_map[dev] = rail
     except Exception as e:
         print(f"Warning: Failed to load fabric_rules.yaml: {e}")
+
+    return val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions
+
+def validate_fabric(model):
+    summary = {
+        'healthy_links': 0,
+        'warnings': 0,
+        'critical': 0,
+        'issues': [],
+        'speed_mismatches': [],
+        'duplicate_rail_landings': [],
+        'ignored_links': 0
+    }
+
+    # Load Validation Rules
+    val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions = _load_validation_rules(model)
+
+    # Initialize Defaults
+    expected_speed = '400G'
+    expected_mtu = 9100
+    expected_fec = 'rs'
+    switch_links = 32
+    host_nics = 8
+    total_host_links = 72
+    total_switch_links = 144
+
+    # Extract Global Rules
+    g_rules = val_rules.get('global', {})
+    expected_speed = g_rules.get('speed', expected_speed)
+    expected_mtu = g_rules.get('mtu', expected_mtu)
+    expected_fec = g_rules.get('fec', expected_fec)
+    switch_links = g_rules.get('switch_links', switch_links)
+    host_nics = g_rules.get('host_nics', host_nics)
+    total_host_links = g_rules.get('total_host_links', total_host_links)
+    total_switch_links = g_rules.get('total_switch_links', total_switch_links)
+
+    # Extract Rail Balance Rules
+    rail_balance_rules = val_rules.get('rail_balance', {})
+    allowed_rails_per_leaf = rail_balance_rules.get('allowed_rails_per_leaf', [1, 4])
+    enforce_rail_balance = rail_balance_rules.get('enforce_balance', True)
 
     # Helper to add issues checking exceptions
     def add_issue(desc, severity='critical', hosts=None):
@@ -695,7 +747,9 @@ def validate_fabric(model):
     for l in model.links:
         if l.get('status', 'up').lower() not in ['up', 'connected']:
              l['health'] = 'critical'
-             add_issue(f"Link Down: {l['id']}", 'critical', [l['source'], l['target']])
+             if not add_issue(f"Link Down: {l['id']}", 'critical', [l['source'], l['target']]):
+                 summary['ignored_links'] += 1
+                 l['health'] = 'ignored'
         else:
              summary['healthy_links'] += 1
              l['health'] = 'healthy'
@@ -712,6 +766,10 @@ def validate_fabric(model):
             n1, n2 = sorted([l['source'], l['target']])
             base_link = f"{n1}<->{n2}"
             link_speed_map[base_link].append((l['id'], speed))
+
+    # Log total ignored links if any
+    if summary['ignored_links'] > 0:
+        summary['issues'].append(f"ℹ️ {summary['ignored_links']} links ignored due to configured host exceptions")
 
     # Detect speed mismatches
     for base_link, speed_records in link_speed_map.items():
@@ -774,36 +832,25 @@ def validate_fabric(model):
             details = l.get('details', {}).get('Host Interface', {})
             ip = details.get('IP Address', 'N/A')
 
-            if ip and ip != 'N/A':
-                # Remove CIDR
-                ip_clean = ip.split('/')[0]
-                octets = ip_clean.split('.')
+            parsed = parse_scaleout_ip(ip)
+            if not parsed: continue
 
-                if len(octets) != 4 or octets[0] != '172':
-                    continue
+            leaf_grp = parsed['group']
+            host_off = parsed['host']
 
-                # Basic pattern validation
-                try:
-                    tier = int(octets[1])
-                    leaf_grp = int(octets[2])
-                    host_off = int(octets[3])
+            # Validate Leaf Group (1 or 2)
+            if leaf_grp not in [1, 2]:
+                issue = f"Host {host} IP {ip}: Invalid Leaf Group {leaf_grp} (expected 1 or 2)"
+                summary['ip_mismatches'].append(issue)
+                summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
+                summary['warnings'] += 1
 
-                    # Validate Leaf Group (1 or 2)
-                    if leaf_grp not in [1, 2]:
-                         issue = f"Host {host} IP {ip}: Invalid Leaf Group {leaf_grp} (expected 1 or 2)"
-                         summary['ip_mismatches'].append(issue)
-                         summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
-                         summary['warnings'] += 1
-
-                    # Validate Host Offset (must be even: 0, 2, 4, 6, 8)
-                    if host_off % 2 != 0:
-                         issue = f"Host {host} IP {ip}: Invalid Host Offset {host_off} (expected even number)"
-                         summary['ip_mismatches'].append(issue)
-                         summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
-                         summary['warnings'] += 1
-
-                except ValueError:
-                    continue
+            # Validate Host Offset (must be even: 0, 2, 4, 6, 8)
+            if host_off % 2 != 0:
+                issue = f"Host {host} IP {ip}: Invalid Host Offset {host_off} (expected even number)"
+                summary['ip_mismatches'].append(issue)
+                summary['issues'].append(f"⚠️ IP Mismatch: {issue}")
+                summary['warnings'] += 1
 
     # 4. RDMA Consistency Check
     # Map: Interface Name -> set(RDMA Devices)
@@ -843,21 +890,17 @@ def validate_fabric(model):
 
                  # Check RDMA -> IP Subnet Mapping
                  expected_subnet = rdma_subnet_map.get(rdma)
-                 if expected_subnet and ip != 'N/A':
-                     ip_clean = ip.split('/')[0]
-                     octets = ip_clean.split('.')
-                     if len(octets) == 4 and octets[0] == '172':
-                         try:
-                             actual_subnet = int(octets[1])
-                             if actual_subnet != expected_subnet:
-                                 iface = details.get('Interface', 'Unknown')
-                                 issue = f"Host {host}:{iface}: RDMA {rdma} maps to Subnet {expected_subnet} but IP is {ip} (Subnet {actual_subnet})"
-                                 # Flag major mismatches only (ignore management/other nets)
-                                 summary['ip_mismatches'].append(issue)
-                                 summary['issues'].append(f"⚠️ RDMA/IP Mismatch: {issue}")
-                                 summary['warnings'] += 1
-                         except ValueError:
-                             pass
+                 if expected_subnet:
+                     parsed = parse_scaleout_ip(ip)
+                     if parsed:
+                         actual_subnet = parsed['tier']
+                         if actual_subnet != expected_subnet:
+                             iface = details.get('Interface', 'Unknown')
+                             issue = f"Host {host}:{iface}: RDMA {rdma} maps to Subnet {expected_subnet} but IP is {ip} (Subnet {actual_subnet})"
+                             # Flag major mismatches only (ignore management/other nets)
+                             summary['ip_mismatches'].append(issue)
+                             summary['issues'].append(f"⚠️ RDMA/IP Mismatch: {issue}")
+                             summary['warnings'] += 1
 
     # 4.5 BDF Consistency Check
     # Verify that interfaces assigned to the same RDMA device have consistent BDF addresses across hosts
@@ -934,26 +977,22 @@ def validate_fabric(model):
                 return (int(nums[-1]) // 4) + 1
 
             # Check 1: Leaf Group (IP Based)
-            if ip != 'N/A':
-                 ip_clean = ip.split('/')[0]
-                 octets = ip_clean.split('.')
-                 if len(octets) == 4 and octets[0] == '172':
-                     try:
-                         leaf_grp = int(octets[2]) # 1 or 2
-                         expected_suffix = f"-L{leaf_grp}"
-                         other_suffix = f"-L{3-leaf_grp}"
+            parsed = parse_scaleout_ip(ip)
+            if parsed:
+                 leaf_grp = parsed['group'] # 1 or 2
+                 expected_suffix = f"-L{leaf_grp}"
+                 other_suffix = f"-L{3-leaf_grp}"
 
-                         if not neighbor.endswith(expected_suffix) and neighbor.endswith(other_suffix):
-                                 lp = get_logical_port(neighbor_port)
-                                 curr_disp = f"{neighbor}.{lp}:{neighbor_port}"
-                                 rec_switch = f"{neighbor[:-1]}{leaf_grp}"
-                                 rec_disp = f"{rec_switch}.{lp}:{neighbor_port}"
+                 if not neighbor.endswith(expected_suffix) and neighbor.endswith(other_suffix):
+                         lp = get_logical_port(neighbor_port)
+                         curr_disp = f"{neighbor}.{lp}:{neighbor_port}"
+                         rec_switch = f"{neighbor[:-1]}{leaf_grp}"
+                         rec_disp = f"{rec_switch}.{lp}:{neighbor_port}"
 
-                                 issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {curr_disp} (Wrong Leaf)"
-                                 rec = f"Swap cable from {curr_disp} to {rec_disp}"
-                                 if add_issue(f"Cable Swap Detected: {issue} -> Recommendation: {rec}", 'critical', [host, neighbor]):
-                                     summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
-                     except ValueError: pass
+                         issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {curr_disp} (Wrong Leaf)"
+                         rec = f"Swap cable from {curr_disp} to {rec_disp}"
+                         if add_issue(f"Cable Swap Detected: {issue} -> Recommendation: {rec}", 'critical', [host, neighbor]):
+                             summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
 
             # Check 2: Rail Alignment (RDMA Based)
             if rdma in rdma_rail_map:
@@ -987,31 +1026,26 @@ def validate_fabric(model):
             ip = details.get('IP Address', 'N/A')
             iface = details.get('Interface', 'Unknown')
 
-            if ip != 'N/A':
-                 ip_clean = ip.split('/')[0]
-                 octets = ip_clean.split('.')
-                 if len(octets) == 4 and octets[0] == '172':
-                     try:
-                         leaf_grp = int(octets[2]) # 1 or 2
+            parsed = parse_scaleout_ip(ip)
+            if parsed:
+                 leaf_grp = parsed['group'] # 1 or 2
 
-                         # Determine Expected Suffix
-                         expected_suffix = f"-L{leaf_grp}"
-                         other_suffix = f"-L{3-leaf_grp}" # if 1->2, if 2->1
+                 # Determine Expected Suffix
+                 expected_suffix = f"-L{leaf_grp}"
+                 other_suffix = f"-L{3-leaf_grp}" # if 1->2, if 2->1
 
-                         # Check Neighbor Name
-                         if not neighbor.endswith(expected_suffix):
-                             # Check if it actually goes to the OTHER leaf group
-                             if neighbor.endswith(other_suffix):
-                                 issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {neighbor} (Wrong Leaf)"
-                                 rec = f"Swap cable from {neighbor} to {neighbor[:-1]}{leaf_grp}"
-                                 summary['issues'].append(f"❌ Cable Swap Detected: {issue} -> Recommendation: {rec}")
-                                 summary['critical'] += 1
-                                 summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
-                             else:
-                                 # Connected to something completely different (e.g. Spine? or non-standard name)
-                                 # Ignore for now unless it strictly matches the 'other' leaf pattern to avoid noise
-                                 pass
-                     except ValueError:
+                 # Check Neighbor Name
+                 if not neighbor.endswith(expected_suffix):
+                     # Check if it actually goes to the OTHER leaf group
+                     if neighbor.endswith(other_suffix):
+                         issue = f"Host {host} intf {iface} (LeafGroup {leaf_grp}) connected to {neighbor} (Wrong Leaf)"
+                         rec = f"Swap cable from {neighbor} to {neighbor[:-1]}{leaf_grp}"
+                         summary['issues'].append(f"❌ Cable Swap Detected: {issue} -> Recommendation: {rec}")
+                         summary['critical'] += 1
+                         summary['cable_swaps'] = summary.get('cable_swaps', 0) + 1
+                     else:
+                         # Connected to something completely different (e.g. Spine? or non-standard name)
+                         # Ignore for now unless it strictly matches the 'other' leaf pattern to avoid noise
                          pass
     # 5. Detect Topology Type
     topo_votes = []
@@ -1040,7 +1074,7 @@ def validate_fabric(model):
         summary['topology_type'] = "Unknown"
 
     # 4. Calculate Scores
-    total = len(model.links)
+    total = len(model.links) - summary['ignored_links']
     summary['healthy_percentage'] = (summary['healthy_links'] / total * 100) if total else 0
     summary['warning_percentage'] = (summary['warnings'] / total * 100) if total else 0
     summary['critical_percentage'] = (summary['critical'] / total * 100) if total else 0
@@ -1055,63 +1089,57 @@ def generate_health_score_csv(model, summary, output_dir):
     """Generate detailed health score breakdown CSV"""
     import csv
 
-    path = os.path.join(output_dir, "health_score.csv")
+    path = os.path.join(output_dir, "exports/health_score.csv")
 
     with open(path, 'w', newline='') as f:
         writer = csv.writer(f)
 
-        # Header
-        writer.writerow(['Metric', 'Value', 'Percentage', 'Description'])
+        # Unified Header
+        writer.writerow(['Category', 'Metric', 'Value', 'Status', 'Description'])
 
         # Overall Health
-        total_links = len(model.links)
-        writer.writerow(['Total Links', total_links, '100.0%', 'Total discovered links in fabric'])
-        writer.writerow(['Healthy Links', summary['healthy_links'],
+        total_links = len(model.links) - summary.get('ignored_links', 0)
+        writer.writerow(['Overall Health', 'Total Links', total_links, '100.0%', 'Total discovered links in fabric'])
+        writer.writerow(['Overall Health', 'Healthy Links', summary['healthy_links'],
                         f"{summary['healthy_percentage']:.1f}%",
                         'Links with UP status and no errors'])
-        writer.writerow(['Links with Warnings', summary['warnings'],
+        writer.writerow(['Overall Health', 'Links with Warnings', summary['warnings'],
                         f"{summary['warning_percentage']:.1f}%",
                         'Links with non-critical issues'])
-        writer.writerow(['Critical Issues', summary['critical'],
+        writer.writerow(['Overall Health', 'Critical Issues', summary['critical'],
                         f"{summary['critical_percentage']:.1f}%",
                         'Links down or with critical errors'])
-        writer.writerow([])
 
         # Issue Breakdown
-        writer.writerow(['Issue Type', 'Count', '', 'Details'])
-        writer.writerow(['Speed Mismatches', len(summary.get('speed_mismatches', [])), '',
-                        'Links with asymmetric or unexpected speeds'])
-        writer.writerow(['Duplicate Rail Landings', len(summary.get('duplicate_rail_landings', [])), '',
-                        'Hosts with improper rail distribution'])
-        writer.writerow(['IP Mismatches', len(summary.get('ip_mismatches', [])), '',
-                        'RDMA/IP subnet mapping inconsistencies'])
-        writer.writerow(['Cable Swaps', summary.get('cable_swaps', 0), '',
-                        'Detected incorrect cable connections'])
-        writer.writerow(['BDF Mismatches', len(summary.get('bdf_mismatches', [])), '',
-                        'Interfaces with inconsistent BDF addresses across hosts'])
-        writer.writerow([])
+        writer.writerow(['Issues', 'Speed Mismatches', len(summary.get('speed_mismatches', [])),
+                        'Check Details', 'Links with asymmetric or unexpected speeds'])
+        writer.writerow(['Issues', 'Duplicate Rail Landings', len(summary.get('duplicate_rail_landings', [])),
+                        'Check Details', 'Hosts with improper rail distribution'])
+        writer.writerow(['Issues', 'IP Mismatches', len(summary.get('ip_mismatches', [])),
+                        'Check Details', 'RDMA/IP subnet mapping inconsistencies'])
+        writer.writerow(['Issues', 'Cable Swaps', summary.get('cable_swaps', 0),
+                        'Check Details', 'Detected incorrect cable connections'])
+        writer.writerow(['Issues', 'BDF Mismatches', len(summary.get('bdf_mismatches', [])),
+                        'Check Details', 'Interfaces with inconsistent BDF addresses across hosts'])
+        writer.writerow(['Issues', 'Ignored Links', summary.get('ignored_links', 0),
+                        'Info', 'Links excluded due to host exceptions'])
 
         # Port Errors
         total_port_errors = sum(err['total'] for err in model.port_errors)
-        writer.writerow(['Port Error Summary', '', '', ''])
-        writer.writerow(['Total Port Errors', total_port_errors, '',
-                        'Sum of all port-level errors across fabric'])
-        writer.writerow(['Devices with Errors', len(model.port_errors), '',
-                        'Number of devices reporting port errors'])
-        writer.writerow([])
+        writer.writerow(['Port Health', 'Total Port Errors', total_port_errors,
+                        'Check Logs', 'Sum of all port-level errors across fabric'])
+        writer.writerow(['Port Health', 'Devices with Errors', len(model.port_errors),
+                        'Check Logs', 'Number of devices reporting port errors'])
 
         # Device Health
-        writer.writerow(['Device Health', '', '', ''])
         device_roles = Counter([d['role'] for d in model.devices.values()])
         for role, count in sorted(device_roles.items()):
-            writer.writerow([f'{role.title()} Devices', count, '',
-                            f'Total {role} devices discovered'])
-        writer.writerow([])
+            writer.writerow(['Device Inventory', f'{role.title()} Devices', count,
+                            'Active', f'Total {role} devices discovered'])
 
         # Topology
-        writer.writerow(['Topology Information', '', '', ''])
-        writer.writerow(['Topology Type', summary.get('topology_type', 'Unknown'), '',
-                        'Detected network topology'])
+        writer.writerow(['Topology', 'Topology Type', summary.get('topology_type', 'Unknown'),
+                        'Info', 'Detected network topology'])
 
     print(f"✅ Generated health score CSV: {path}")
     return path
@@ -1355,7 +1383,7 @@ def generate_csv_exports(model, summary, output_dir):
         writer.writerow(['Issue_Type', 'Description', 'Severity'])
         for issue in summary['issues']:
             severity = "Critical" if "❌" in issue else "Warning"
-            issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Rail Balance"
+            issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Host Exception" if "ignored" in issue else "Rail Balance"
             writer.writerow([issue_type, issue, severity])
 
     # 4. Port Errors CSV
@@ -1377,10 +1405,7 @@ def generate_csv_exports(model, summary, output_dir):
 # 6. Detailed Fabric Report Generation
 # ==============================================================================
 
-def extract_port_num(pname):
-    """Extract integer port number from string like 'Ethernet1/1' or 'Eth4'."""
-    m = re.search(r'(\d+)', pname)
-    return int(m.group(1)) if m else 0
+
 
 def condense_ranges(items):
     """Condense a list of integers into ranges (e.g. 1-4, 8)."""

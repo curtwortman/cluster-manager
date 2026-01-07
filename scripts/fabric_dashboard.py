@@ -10,8 +10,12 @@ import json
 import os
 from collections import defaultdict
 from datetime import datetime
+import yaml
+import re
+import csv
 
-def calculate_link_status_color(link):
+
+def calculate_link_status_color(link, rules=None):
     """
     Calculate status color based on merged stats.
     Red: FEC Uncorr > 0, Tx/Rx Bad > 0, Speed != 400G, Link != UP
@@ -40,12 +44,21 @@ def calculate_link_status_color(link):
     # Simplify: If speed is reported and not containing "400", flag it.
     # Note: Host reports Speed='400000', Switch reports Speed='400G' or '400000'.
     speed = str(link.get('speed', 'Unknown'))
-    if '400' not in speed and speed != 'Unknown':
+
+    # Determine target speed from rules or default to 400
+    target_speed = '400'
+    if rules:
+        r_speed = rules.get('validation_rules', {}).get('global', {}).get('speed', '400G')
+        # Extract numeric part e.g. 400 from 400G
+        m = re.search(r'\d+', str(r_speed))
+        if m: target_speed = m.group(0)
+
+    if target_speed not in speed and speed != 'Unknown':
          # Check host identity speed if available
          h_speed = str(details.get('Host Interface', {}).get('Speed', ''))
-         if '400' not in h_speed and h_speed != 'N/A' and h_speed != '':
+         if target_speed not in h_speed and h_speed != 'N/A' and h_speed != '':
               return 'red'
-         # If switch speed is definitely not 400 (e.g. 100G)
+         # If switch speed is definitely not target (e.g. 100G)
          if speed != 'Unknown': return 'red'
 
     # Link Status
@@ -63,46 +76,41 @@ def calculate_link_status_color(link):
 
     return 'green'
 
-def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf_rail_map, output_dir):
-    """Generate interactive HTML dashboard with embedded CSV data."""
-    path = os.path.join(output_dir, "fabric_dashboard.html")
-
-    # Load CSV data to embed in HTML (avoids CORS issues with file:// protocol)
-    import csv
-    csv_data_embedded = {}
-    csv_files = ['devices', 'links', 'issues', 'port_errors']
-
-    for csv_file in csv_files:
-        csv_path = os.path.join(output_dir, 'exports', f'{csv_file}.csv')
-        if os.path.exists(csv_path):
-            with open(csv_path, 'r') as f:
-                reader = csv.DictReader(f)
-                csv_data_embedded[csv_file] = list(reader)
+def _load_embedded_csvs(output_dir):
+    data = {}
+    csv_files = ['devices', 'links', 'issues', 'port_errors', 'health_score']
+    for name in csv_files:
+        path = os.path.join(output_dir, 'exports', f'{name}.csv')
+        if os.path.exists(path):
+            with open(path, 'r') as f:
+                data[name] = list(csv.DictReader(f))
         else:
-            csv_data_embedded[csv_file] = []
+            data[name] = []
+    return json.dumps(data)
 
-    csv_data_json = json.dumps(csv_data_embedded)
-
-    # Load Markdown reports to embed
-    md_reports_embedded = {}
+def _load_embedded_markdown(output_dir):
+    data = {}
     md_files = {
         'summary': 'fabric_summary.md',
         'details': 'fabric_topology.md',
-        'validation': 'fabric_validation.md'
+        'validation': 'fabric_validation.md',
+        'rules': 'fabric_rules.yaml'
     }
-
     for key, filename in md_files.items():
-        md_path = os.path.join(output_dir, filename)
-        if os.path.exists(md_path):
-            with open(md_path, 'r') as f:
-                md_reports_embedded[key] = f.read()
+        path = os.path.join(output_dir, filename)
+        if os.path.exists(path):
+            with open(path, 'r') as f:
+                content = f.read()
+                if key == 'rules':
+                    data[key] = f"```yaml\n{content}\n```"
+                else:
+                    data[key] = content
         else:
-            md_reports_embedded[key] = f"# {filename}\nReport not found. Please ensure discovery/analysis scripts have run."
+            data[key] = f"# {filename}\nReport not found. Please ensure discovery/analysis scripts have run."
+    return json.dumps(data)
 
-    md_data_json = json.dumps(md_reports_embedded)
-
-
-    # Ensure all link endpoints are included in nodes
+def _build_topology_json(devices, links):
+    # Nodes
     viz_nodes = set(devices.keys())
     for l in links:
         viz_nodes.add(l['source'])
@@ -115,43 +123,68 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         else:
             nodes_list.append({"id": n, "group": "external"})
 
-    nodes_json = json.dumps(nodes_list)
-    links_json = json.dumps([{
+    # Links
+    links_list = [{
         "source": l['source'],
         "target": l['target'],
         "value": 1,
         "health": l.get('health', 'unknown'),
         "speed": str(l.get('speed', 'Unknown')),
         "rail": l.get('rail', 'N/A')
-    } for l in links])
+    } for l in links]
 
+    return json.dumps(nodes_list), json.dumps(links_list)
+
+def _build_rail_data(leaf_rail_map, devices, rules):
     # Prepare rail balance data
+    # 1. Identify expected rails (default to host_nics or found max)
+    expected_rails_count = 8
+    if rules:
+        expected_rails_count = rules.get('validation_rules', {}).get('global', {}).get('host_nics', 8)
+
+    # Collect found rails
+    rail_ids = set()
+    for rails in leaf_rail_map.values():
+        for r_key in rails.keys():
+             try: rail_ids.add(int(r_key))
+             except: pass
+
+    # Ensure we cover at least 0 to expected-1
+    for i in range(expected_rails_count):
+        rail_ids.add(i)
+
+    sorted_rails = sorted(list(rail_ids))
+
+    # 2. Ensure all known leaves are included
+    all_leaves = set(leaf for leaf, d in devices.items() if d.get('role') == 'leaf')
+
+    final_leaf_map = leaf_rail_map.copy()
+    for leaf in all_leaves:
+        if leaf not in final_leaf_map:
+            final_leaf_map[leaf] = {}
+
     rail_data = []
-    for leaf in sorted(leaf_rail_map.keys()):
-        rails = leaf_rail_map[leaf]
-        # Handle dict keys being strings in JSON but ints in original code if loaded from JSON
-        # Safely get rail counts assuming keys 0,1,2,3
-        r0 = rails.get(0) or rails.get('0') or 0
-        r1 = rails.get(1) or rails.get('1') or 0
-        r2 = rails.get(2) or rails.get('2') or 0
-        r3 = rails.get(3) or rails.get('3') or 0
+    for leaf in sorted(final_leaf_map.keys()):
+        role = devices.get(leaf, {}).get('role', 'unknown')
+        if role != 'leaf' and leaf not in all_leaves:
+             if 'leaf' not in leaf.lower():
+                  continue
 
-        rail_data.append({
-            'leaf': leaf,
-            'rail0': r0,
-            'rail1': r1,
-            'rail2': r2,
-            'rail3': r3
-        })
-    rail_json = json.dumps(rail_data)
+        rails = final_leaf_map[leaf]
+        row = {'leaf': leaf}
+        for r in sorted_rails:
+             row[f'rail{r}'] = rails.get(r) or rails.get(str(r)) or 0
+        rail_data.append(row)
 
-    # Prepare Connection Details Data
+    return json.dumps(rail_data), json.dumps(sorted_rails)
+
+def _build_breakdown_data(devices, links, rules):
+    # Adj Map Construction
     adj_details = defaultdict(lambda: defaultdict(list))
     total_conns = defaultdict(int)
 
     unique_links = {}
     for l in links:
-        # Deduplicate based on physical link endpoints (direction agnostic)
         endpoints = sorted([(l['source'], l['source_port']), (l['target'], l['target_port'])])
         key = tuple(endpoints)
 
@@ -164,13 +197,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'details': l.get('details', {}).copy()
             }
         else:
-             # Merge details if available
              if l.get('details'):
                  unique_links[key]['details'].update(l['details'])
 
     for l in unique_links.values():
         src, dst = l['source'], l['target']
-        # Add to both sides
         adj_details[src][dst].append({
             'local': l['source_port'],
             'remote': l['target_port'],
@@ -184,8 +215,10 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         total_conns[src] += 1
         total_conns[dst] += 1
 
+    # Breakdown Construction
     breakdown_data = []
     role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
+
     def get_sort_key(dev_name):
         role = devices.get(dev_name, {}).get('role', 'unknown')
         if role == 'unknown':
@@ -205,7 +238,6 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
              if n_role == 'unknown':
                  n_role = devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
 
-             # formatting port pairs with details
              port_pairs = []
              for c in connections:
                  port_item = {'details': c['details']}
@@ -231,11 +263,10 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                      'speed': c['details'].get('Switch Port', {}).get('Speed', 'Unknown'),
                      'status': c['details'].get('Switch Port', {}).get('Status', 'Unknown')
                  }
-                 port_item['status_color'] = calculate_link_status_color(tmp_link)
+                 port_item['status_color'] = calculate_link_status_color(tmp_link, rules)
 
                  port_pairs.append(port_item)
 
-             # Sort by label
              port_pairs.sort(key=lambda x: x['label'])
 
              neighbors.append({
@@ -251,7 +282,32 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             "total": total_conns[dev],
             "neighbors": neighbors
         })
-    breakdown_json = json.dumps(breakdown_data)
+    return json.dumps(breakdown_data)
+
+def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf_rail_map, output_dir):
+    """Generate interactive HTML dashboard with embedded CSV data."""
+    path = os.path.join(output_dir, "fabric_dashboard.html")
+
+    # Load Rules for dynamic thresholds
+    rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+    rules = {}
+    if os.path.exists(rules_path):
+        with open(rules_path, 'r') as f:
+            rules = yaml.safe_load(f)
+
+    # Load Embedded Data
+    csv_data_json = _load_embedded_csvs(output_dir)
+    md_data_json = _load_embedded_markdown(output_dir)
+
+    # Build Visualization Data
+    nodes_json, links_json = _build_topology_json(devices, links)
+    rail_json, rails_list_json = _build_rail_data(leaf_rail_map, devices, rules)
+    breakdown_json = _build_breakdown_data(devices, links, rules)
+
+    # Get max expected count for heatmap intensity from rules
+    max_rail_count = 8
+    if rules:
+         max_rail_count = rules.get('validation_rules', {}).get('topology', {}).get('expected_links', {}).get('hosts_per_leaf', 8)
 
     html = f"""<!DOCTYPE html>
 <html>
@@ -413,7 +469,6 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             height: 3px;
             border-radius: 2px;
         }}
-        #rail-heatmap {{ margin-top: 20px; }}
         table {{
             width: 100%;
             border-collapse: collapse;
@@ -708,6 +763,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             <div class="card" onclick="showModal('details')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
                 <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Topology Details</div>
             </div>
+            <div class="card" onclick="showModal('rules')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Rules</div>
+            </div>
             <div class="card" onclick="showModal('validation')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
                 <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Validation Recommendations</div>
             </div>
@@ -732,6 +790,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         const nodes = {nodes_json};
         const links = {links_json};
         const railData = {rail_json};
+        const railsList = {rails_list_json};
+        const maxRailCount = {max_rail_count};
         const breakdownData = {breakdown_json};
         const csvData = {csv_data_json};
         const mdData = {md_data_json};
@@ -752,7 +812,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'health_score': 'Health Score Breakdown',
                 'summary': 'Summary Report',
                 'details': 'Topology Details',
-                'validation': 'Validation Recommendations'
+                'validation': 'Validation Recommendations',
+                'rules': 'Validation Rules'
             }};
 
             modalTitle.textContent = titles[type] || 'Data Details';
@@ -760,23 +821,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Use embedded data
             setTimeout(() => {{
-                if (type === 'health_score') {{
-                    modalBody.innerHTML = `
-                        <div style="text-align: center; padding: 20px;">
-                            <p style="margin-bottom: 20px; color: var(--text-primary);">
-                                Download the detailed health score breakdown CSV file for comprehensive metrics.
-                            </p>
-                            <a href="health_score.csv" download="health_score.csv"
-                               style="display: inline-block; padding: 12px 24px; background: #10b981; color: white;
-                                      text-decoration: none; border-radius: 6px; font-weight: 600;">
-                                📥 Download health_score.csv
-                            </a>
-                            <p style="margin-top: 20px; font-size: 0.9em; color: var(--text-muted);">
-                                Includes: Link health metrics, issue breakdown, port error summary, and topology information
-                            </p>
-                        </div>
-                    `;
-                }} else if (['summary', 'details', 'validation'].includes(type)) {{
+                if (['summary', 'details', 'validation', 'rules'].includes(type)) {{
                     if (mdData[type]) {{
                         modalBody.innerHTML = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
                     }} else {{
@@ -797,33 +842,51 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 return;
             }}
 
-            let balancedCount = 0;
-            let imbalancedCount = 0;
+            // Build Role Map for coloring
+            const roleMap = {{}};
+            if (typeof nodes !== 'undefined') {{
+                nodes.forEach(n => {{ roleMap[n.id] = n.group; }});
+            }}
 
-            // Simple table
+            const leaves = railData.map(d => d.leaf);
+            const rails = railsList;
+
+            // Transposed Table: Columns = Leaves, Rows = Rails
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em; border: 1px solid var(--border-color);">';
 
-            // Header: Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3
+            // Header Row: "Rail ID" then Leaves
             html += '<thead><tr>';
-            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color);">Leaf Switch</th>';
-            const rails = [0, 1, 2, 3];
-            rails.forEach(r => {{
-                html += '<th style="background: var(--th-bg); padding: 8px; text-align: center; border: 1px solid var(--border-color);">Rail ' + r + '</th>';
+            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">NIC ID</th>';
+
+            leaves.forEach(leaf => {{
+                const role = (roleMap[leaf] || 'unknown').toLowerCase();
+                let color = 'var(--text-color)';
+
+                if (role === 'leaf') {{
+                    color = '#10b981'; // Green
+                }} else if (['external', 'unknown', 'management'].some(t => role.includes(t))) {{
+                    color = '#9ca3af'; // Grey
+                }}
+
+                html += '<th style="background: var(--th-bg); padding: 12px 6px; text-align: center; border: 1px solid var(--border-color); writing-mode: vertical-rl; transform: rotate(180deg); height: 160px; white-space: nowrap; color: ' + color + '; font-weight: bold;">' + leaf + '</th>';
             }});
             html += '</tr></thead><tbody>';
 
-            railData.forEach(row => {{
+            // Rows: Iterate Rails
+            rails.forEach(r => {{
                 html += '<tr>';
-                html += '<td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: #10b981; border: 1px solid var(--border-color);">' + row.leaf + '</td>';
+                html += '<td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: var(--rail-text-color); border: 1px solid var(--border-color); text-align: center;">NIC ' + r + '</td>';
 
-                rails.forEach(r => {{
+                // Cells: Iterate Leaves (Columns)
+                railData.forEach(row => {{
                     const count = row['rail' + r] || 0;
+
                     let bg = '';
                     let text = 'var(--text-muted)';
                     let weight = 'normal';
 
                     if (count > 0) {{
-                        const intensity = Math.min(count / 8, 1);
+                        const intensity = Math.min(count / maxRailCount, 1);
                          if (document.body.classList.contains('light-mode')) {{
                              bg = 'rgba(100, 116, 139, ' + (0.2 + (intensity * 0.8)) + ')';
                          }} else {{
@@ -835,7 +898,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                         text = 'rgba(128,128,128,0.2)';
                     }}
 
-                    html += '<td style="background: ' + bg + '; color: ' + text + '; font-weight: ' + weight + '; text-align: center; border: 1px solid var(--border-color); padding: 6px;">' + count + '</td>';
+                    html += '<td style="background: ' + bg + '; color: ' + text + '; font-weight: ' + weight + '; text-align: center; border: 1px solid var(--border-color); padding: 6px; min-width: 30px;">' + count + '</td>';
                 }});
                 html += '</tr>';
             }});
@@ -843,25 +906,25 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             document.getElementById('rail-heatmap').innerHTML = html;
 
-            // Update Stats UI
+            // Updated Stats Calculation (Dynamic)
+            let balancedCount = 0;
+            let imbalancedCount = 0;
+
             railData.forEach(row => {{
-                const counts = [row.rail0, row.rail1, row.rail2, row.rail3].filter(v => v > 0);
+                const counts = rails.map(r => row['rail'+r] || 0).filter(v => v > 0);
                 if (counts.length > 0) {{
                     const max = Math.max(...counts);
                     const min = Math.min(...counts);
-                    if (max - min > 1) {{
-                        imbalancedCount++;
-                    }} else {{
+                    // Heuristic: If spread is low and sufficient rails connected
+                    if (max - min <= 1 && counts.length >= Math.min(rails.length, 4)) {{
                         balancedCount++;
+                    }} else {{
+                        imbalancedCount++;
                     }}
-                }} else {{
-                    balancedCount++;
                 }}
             }});
 
-            document.getElementById('rail-stats').innerHTML = `
-                <div><strong>Balanced Leaf:</strong> ${{balancedCount}} | <strong>Imbalanced:</strong> ${{imbalancedCount}}</div>
-            `;
+            document.getElementById('rail-stats').innerHTML = `Balanced Leaves: <span style="color:#10b981">${{balancedCount}}</span> | Imbalanced: <span style="color:#f59e0b">${{imbalancedCount}}</span>`;
         }}
         function closeModal() {{
             document.getElementById('csvModal').style.display = 'none';
@@ -1251,7 +1314,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em;">';
 
             // Header
-            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Device</th>';
+            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Switch</th>';
             matrixNodes.forEach(n => {{
                 let color = n.group === 'superspine' ? '#ef4444' : n.group === 'spine' ? '#f59e0b' : '#10b981';
                 html += `<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ${{color}}; width: 20px; white-space: nowrap;">${{n.id}}</div></th>`;

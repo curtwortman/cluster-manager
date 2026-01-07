@@ -35,12 +35,12 @@ def get_status_summary(report):
             summary = f"{num_fails} FAIL, {num_warns} WARN"
         else:
             summary = f"{num_fails} FAIL"
-        return ('FAIL', '✗', summary)
+        return ('FAIL', '❌', summary)
     elif report['has_warnings']:
         num_warns = len(report['warning_checks'])
-        return ('WARN', '⚠', f"{num_warns} WARN")
+        return ('WARN', '⚠️', f"{num_warns} WARN")
     else:
-        return ('PASS', '✓', 'All checks PASS')
+        return ('PASS', '✅', 'All checks PASS')
 
 
 def write_check_details(f, report, status_code):
@@ -49,16 +49,16 @@ def write_check_details(f, report, status_code):
         if report.get('failed_checks'):
             f.write(f"    FAILED ({len(report['failed_checks'])}):\n")
             for check in report['failed_checks']:
-                f.write(f"      ✗ {check}\n")
+                f.write(f"      ❌ {check}\n")
         if report.get('warning_checks'):
             f.write(f"    WARNINGS ({len(report['warning_checks'])}):\n")
             for check in report['warning_checks']:
-                f.write(f"      ⚠ {check}\n")
+                f.write(f"      ⚠️ {check}\n")
     elif status_code == 'WARN':
         if report.get('warning_checks'):
             f.write(f"    WARNINGS ({len(report['warning_checks'])}):\n")
             for check in report['warning_checks']:
-                f.write(f"      ⚠ {check}\n")
+                f.write(f"      ⚠️ {check}\n")
 
 
 def generate_matrix_report(results_dir, timestamp, reports, report_type='switch_debug'):
@@ -173,7 +173,7 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
             if report.get('all_checks'):
                 f.write(f"    All Checks ({len(report['all_checks'])}):\n")
                 for check in report['all_checks']:
-                    check_status = '✗' if 'FAIL' in check else ('⚠' if 'WARN' in check else '✓')
+                    check_status = '❌' if 'FAIL' in check else ('⚠️' if 'WARN' in check else '✅')
                     f.write(f"      {check_status} {check}\n")
 
             # Separator between switches

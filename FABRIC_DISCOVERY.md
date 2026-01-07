@@ -66,10 +66,10 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 |--------|------|-------------|------------------|
 | **HTML Dashboard** | `fabric_dashboard.html` | Interactive graph, connection matrices, rail heatmap with info summary | Daily health monitoring |
 | **Summary Report** | `fabric_summary.md` | Executive report with matrices and detailed audits | Team sharing, reports |
-| **Topology Details** | `fabric_details.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
+| **Topology Details** | `fabric_topology.md` | Granular topology breakdown, port mappings, and per-host patterns | Deep dive investigation |
 | **Validation Recommendations**| `fabric_validation.md`| Logic-driven recommendations and remediation guidance | Advanced troubleshooting |
 | **JSON Topology** | `topology.json` | Complete structured model (Source of Truth) | API integration |
-| **CSV Suite** | `exports/*.csv` | 5 files: devices, links, issues, port_errors, connections_p2p | Excel/CMDB analysis |
+| **CSV Suite** | `exports/*.csv` | 5 files: devices, links, issues, port_errors, connections | Excel/CMDB analysis |
 | **Graphviz DOT** | `topology_debug.dot` | Graph diagram source | Printed diagrams |
 
 
@@ -431,7 +431,7 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 | node01 | eth0 | 100 | 0 | 0 | **100** |
 ```
 
-#### 2. `fabric_details.md` (Topology Details)
+#### 2. `fabric_topology.md` (Topology Details)
 
 **Purpose**: Granular per-device topology breakdown and wiring patterns.
 **Format**: Markdown with detailed tables.
@@ -450,8 +450,142 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 - **Impact Assessment**: Analyzes how failures affect fabric redundancy and bandwidth.
 - **Guidance & Recommendations**: Provides specific CLI commands or physical actions to resolve detected issues.
 - **Topology Verification**: Confirms the discovered physical state against intended architecture.
+- **Pass/Fail Clarity**: Explicit "✅ No Action Required" for passing sections, "💡 Recommendations" for issues.
 
-#### 4. `fabric_dashboard.html`
+**Enhanced Reporting** (v2.0+):
+- **Executive Summary Table**: Overview of all validation checks with pass/fail status and links to details
+- **Status Standardization**: Consistent use of ✅ PASS, ❌ FAIL, ⚠️ WARN icons
+- **Actionable Recommendations**: Every section includes specific remediation steps when issues are found
+
+**See Also**: [`FABRIC_ANALYZER.md`](FABRIC_ANALYZER.md) for comprehensive analyzer documentation
+
+#### 3b. `fabric_rules.yaml` (Validation Configuration)
+
+**Purpose**: Externalized validation rules and topology specifications for configurable fabric analysis.
+**Format**: YAML configuration file.
+**Location**: `results/fabric_discovery/fabric_rules.yaml`
+
+**Key Features**:
+- **Auto-Generated**: Created automatically on first run if not present
+- **Topology-Agnostic**: Customize for different fabric designs without code changes
+- **Version Controlled**: Keep different specs for different environments
+- **Comprehensive**: Covers port ranges, expected counts, thresholds, RDMA mappings
+
+**Structure**:
+```yaml
+validation_rules:
+  # Topology Specifications (NEW in v2.0)
+  topology:
+    leaf_spine_ports:          # Port ranges per leaf type and spine
+      l1_s1: {start: 256, end: 288, step: 4}   # L1 to S1: 8 ports
+      l1_s2: {start: 312, end: 344, step: 4}   # L1 to S2: 8 ports
+      l2_s1: {start: 256, end: 296, step: 4}   # L2 to S1: 10 ports
+      l2_s2: {start: 312, end: 352, step: 4}   # L2 to S2: 10 ports
+
+    spine_superspine_ports:    # Spine to SuperSpine range
+      start: 256
+      end: 328
+      step: 4                  # 18 ports total
+
+    expected_links:            # Expected connection counts
+      leaf_spine_l1: 8         # L1 leaf to each spine
+      leaf_spine_l2: 10        # L2 leaf to each spine
+      spine_superspine: 18     # Spine to superspine
+      hosts_per_leaf: 4        # Hosts per leaf switch
+
+    error_thresholds:          # Acceptable error levels
+      symbol_errors: 0
+      crc_errors: 0
+      flaps: 5
+
+  # Global Fabric Settings
+  global:
+    mtu: 9100
+    speed: '400G'
+    fec: 'rs'
+    switch_links: 32
+    host_nics: 8
+    total_host_links: 72
+    total_switch_links: 144
+
+  # Rail Balance Configuration
+  rail_balance:
+    allowed_rails_per_leaf: [4, 5]  # Valid host counts per leaf
+    enforce_balance: true
+
+  # RDMA Subnet Mappings
+  rdma_subnets:
+    ionic_0: 1
+    ionic_1: 225
+    ionic_2: 161
+    ionic_3: 193
+    ionic_4: 129
+    ionic_5: 97
+    ionic_7: 33
+    ionic_8: 65
+
+  # Rail Alignment (Interface to Rail mapping)
+  rail_alignment:
+    Rail1: ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8']
+    Rail2: ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
+
+  # IP Address Pattern
+  ip_pattern: "172.<RailID><PodID>.<LeafGroup>.<HostID>"
+
+  # Host-Specific Exceptions
+  host_exceptions:
+    problematic-host-01: 'ignore'  # Skip validation for specific hosts
+```
+
+**Customization Example**:
+```yaml
+# For a different fabric design with 6 ports to each spine
+topology:
+  expected_links:
+    leaf_spine_l1: 6          # Changed from 8
+    leaf_spine_l2: 6          # Changed from 10
+
+  leaf_spine_ports:
+    l1_s1: {start: 128, end: 152, step: 4}  # Custom port range
+    l1_s2: {start: 256, end: 280, step: 4}
+```
+
+**Benefits**:
+- ✅ No hardcoded topology constraints in code
+- ✅ Easy adaptation to different fabric architectures
+- ✅ Clear documentation of expected design
+- ✅ Version-controlled fabric specifications
+
+#### 4. `health_score.csv` (NEW in v2.0)
+
+**Purpose**: Structured health metrics for each rail, suitable for monitoring systems and trend analysis.
+**Format**: CSV with rail-level granularity.
+**Location**: `results/fabric_discovery/exports/health_score.csv`
+
+**Schema**:
+```csv
+rail,leaf_spine_pass,leaf_spine_warn,leaf_spine_fail,spine_ssp_pass,spine_ssp_warn,spine_ssp_fail,leaf_host_pass,leaf_host_warn,leaf_host_fail,total_links,active_links,issues
+Rail1,32,0,0,36,0,0,16,0,0,84,84,0
+Rail2,32,0,2,34,2,0,16,0,0,84,80,4
+```
+
+**Use Cases**:
+- Time-series monitoring (import into Grafana, Prometheus)
+- Trend analysis (track health over time)
+- Automated alerting (parse for threshold violations)
+- Capacity planning (correlate with utilization metrics)
+
+**Integration Example**:
+```bash
+# Import to InfluxDB
+while IFS=, read -r rail ls_p ls_w ls_f ss_p ss_w ss_f lh_p lh_w lh_f total active issues; do
+    [ "$rail" = "rail" ] && continue  # Skip header
+    curl -XPOST 'http://influxdb:8086/write?db=fabric' \
+      --data-binary "fabric_health,rail=$rail leaf_spine_pass=$ls_p,spine_ssp_pass=$ss_p,active_links=$active"
+done < health_score.csv
+```
+
+#### 5. `fabric_dashboard.html`
 
 **Purpose**: Interactive web-based dashboard for single-pane-of-glass fabric visibility.
 **Features**:
@@ -543,7 +677,7 @@ Device,Port,RX_ERR,TX_ERR,RX_DRP,TX_DRP,Total_Errors
 Rail1-L1,Ethernet16,1234,567,89,12,1902
 ```
 
-##### `exports/connections_p2p.csv`
+##### `exports/connections.csv`
 ```csv
 a_node,a_port,a_portname,a_type,z_node,z_port,z_portname,z_type
 Rail1-L1,1,Ethernet0,Leaf,smci355-06,enp1s0,,Host
@@ -937,8 +1071,42 @@ Include in your report:
 
 See `.agent/fabric_discovery_enhancements.md` for planned features and roadmap.
 
+
 ---
 
-**Last Updated**: 2026-01-02
-**Version**: 2.0
+## Changelog
+
+### Version 2.1 (2026-01-07)
+- ✅ **NEW**: `fabric_rules.yaml` - Externalized validation configuration
+- ✅ **NEW**: `health_score.csv` - Structured health metrics export
+- ✅ **ENHANCED**: `fabric_validation.md` - Comprehensive recommendations for all sections
+- ✅ **ENHANCED**: Status icons standardized (✅ PASS, ❌ FAIL, ⚠️ WARN)
+- ✅ **ENHANCED**: Executive Summary with validation checks table
+- ✅ **FIXED**: Port range definitions based on actual topology (Ethernet256-324)
+- ✅ **FIXED**: Rail balance validation (allowed_rails_per_leaf: [4, 5])
+- ✅ **IMPROVED**: Explicit "No Action Required" for passing validation sections
+- 📚 **NEW DOC**: `FABRIC_ANALYZER.md` comprehensive analyzer documentation
+
+### Version 2.0 (2026-01-04)
+- ✅ Enhanced dashboard with modal report viewers
+- ✅ Interactive topology graph with D3.js
+- ✅ Rail balance heatmap and summary
+- ✅ CSV export suite (5 files)
+- ✅ Detailed fabric_validation.md with intelligence engine
+
+### Version 1.0 (2026-01-02)
+- Initial release
+- Basic topology discovery
+- HTML dashboard
+- JSON/Markdown reports
+
+---
+
+**Last Updated**: 2026-01-07
+**Version**: 2.1
 **Maintainer**: HPC Fabric Team
+
+**Related Documentation**:
+- [`FABRIC_ANALYZER.md`](FABRIC_ANALYZER.md) - Comprehensive validation engine documentation
+- [`SWITCH_GUIDE.md`](SWITCH_GUIDE.md) - SONiC switch configuration guide
+

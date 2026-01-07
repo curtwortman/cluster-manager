@@ -1395,7 +1395,6 @@
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [always]
-      when: false  # Skip if already copied in Phase 3
 
     - name: "[Matrix] Run Matrix Parser"
       shell: |

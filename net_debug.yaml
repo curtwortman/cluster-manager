@@ -63,6 +63,7 @@
         path: "{{ remote_results_dir }}"
         state: directory
         mode: "0777"
+      tags: [always]
 
     - name: Ensure custom facts directory exists
       file:
@@ -1943,8 +1944,8 @@
           interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
           port: "{{ ansible_local.scaleout_net.port | default({}) }}"
           port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
-          interface_matrix: "{{ matrix_json_slurp['content'] | b64decode | from_json }}"
-          lldp_neighbors: "{{ lldp_json_slurp['content'] | b64decode | from_json | default({}) }}"
+          interface_matrix: "{{ (matrix_json_slurp.content | b64decode | from_json) if matrix_json_slurp.content is defined else {} }}"
+          lldp_neighbors: "{{ (lldp_json_slurp.content | b64decode | from_json) if lldp_json_slurp.content is defined else {} }}"
       tags: [always]
 
     # Write comprehensive report to JSON file (one per node)
