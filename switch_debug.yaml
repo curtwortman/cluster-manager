@@ -1347,6 +1347,140 @@
       tags: [phase5, optimization]
 
 
+
+    - name: "[BGP] Diagnose BGP Session Health"
+      shell: |
+        echo -e "\n--- [BGP Diagnosis] Checking BGP session health ---" >> {{ detail_log }}
+
+        # Step 1: Get total expected neighbors from CONFIG_DB
+        EXPECTED=$(redis-cli -n 4 keys "BGP_NEIGHBOR|*" 2>/dev/null | wc -l)
+        echo "Expected BGP neighbors (CONFIG_DB): $EXPECTED" >> {{ detail_log }}
+
+        # Step 2: Get BGP summary from FRR
+        BGP_SUMMARY=$(vtysh -c "show ip bgp summary" 2>/dev/null)
+        TOTAL_ESTABLISHED=$(echo "$BGP_SUMMARY" | grep -E "^Ethernet" | awk '$NF ~ /^[0-9]+$/ {count++} END {print count+0}')
+
+        # Step 3: Get failed neighbors
+        FAILED_NEIGHBORS=$(echo "$BGP_SUMMARY" | grep -E "Idle|Active|Connect" | awk '{print $1}' | grep -v "Neighbor" || echo "")
+        FAILED_COUNT=$(echo "$FAILED_NEIGHBORS" | grep -c "Ethernet" || echo "0")
+
+        echo "Total established: $TOTAL_ESTABLISHED" >> {{ detail_log }}
+        echo "Total failed: $FAILED_COUNT" >> {{ detail_log }}
+
+        if [ "$FAILED_COUNT" -eq 0 ]; then
+          echo "BGP Status: HEALTHY - All sessions established" >> {{ detail_log }}
+          echo "STATUS=HEALTHY total=$TOTAL_ESTABLISHED failed=0"
+          exit 0
+        fi
+
+        echo "Failed neighbors:" >> {{ detail_log }}
+        echo "$FAILED_NEIGHBORS" >> {{ detail_log }}
+
+        # Step 4: Classify failures (AUTO vs MANUAL)
+        AUTO_COUNT=0
+        MANUAL_COUNT=0
+        AUTO_LIST=""
+        MANUAL_LIST=""
+
+        for neighbor_ip in $FAILED_NEIGHBORS; do
+          # Check if neighbor exists in CONFIG_DB
+          KEY="BGP_NEIGHBOR|${neighbor_ip}"
+          EXISTS=$(redis-cli -n 4 EXISTS "$KEY" 2>/dev/null)
+
+          if [ "$EXISTS" = "1" ]; then
+            # Neighbor is auto-configured, just needs restart
+            echo "  $neighbor_ip: AUTO-CONFIGURED (needs clear)" >> {{ detail_log }}
+            AUTO_COUNT=$((AUTO_COUNT + 1))
+            AUTO_LIST="$AUTO_LIST $neighbor_ip"
+          else
+            # Neighbor is missing from CONFIG_DB
+            echo "  $neighbor_ip: NOT CONFIGURED (needs config bgp startup)" >> {{ detail_log }}
+            MANUAL_COUNT=$((MANUAL_COUNT + 1))
+            MANUAL_LIST="$MANUAL_LIST $neighbor_ip"
+          fi
+        done
+
+        echo -e "\n=== BGP Diagnosis Summary ===" >> {{ detail_log }}
+        echo "Total Failed: $FAILED_COUNT" >> {{ detail_log }}
+        echo "  - Auto-configured (need restart): $AUTO_COUNT" >> {{ detail_log }}
+        echo "  - Not configured (need config): $MANUAL_COUNT" >> {{ detail_log }}
+        echo "Run with --tags bgp to auto-fix these issues" >> {{ detail_log }}
+
+        # Output for Ansible (save lists for potential restart)
+        echo "STATUS=DEGRADED total=$TOTAL_ESTABLISHED failed=$FAILED_COUNT auto=$AUTO_COUNT manual=$MANUAL_COUNT"
+        echo "AUTO_NEIGHBORS=$AUTO_LIST"
+        echo "MANUAL_NEIGHBORS=$MANUAL_LIST"
+      register: bgp_diagnosis
+      tags: [phase5]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[BGP] Update Summary with Diagnosis"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['BGP Health: ' + (bgp_diagnosis.stdout_lines[0] | default('UNKNOWN'))] }}"
+      tags: [phase5]
+      when: bgp_diagnosis is defined and bgp_diagnosis.stdout_lines is defined
+
+    # ==========================================
+    # BGP Auto-Restart (Only with --tags bgp)
+    # ==========================================
+    - name: "[BGP] Auto-Restart Failed BGP Sessions"
+      shell: |
+        echo -e "\n--- [BGP Auto-Restart] Applying fixes ---" >> {{ detail_log }}
+
+        # Extract neighbor lists from diagnosis
+        AUTO_NEIGHBORS="{{ bgp_diagnosis.stdout_lines | select('match', '^AUTO_NEIGHBORS=') | first | default('AUTO_NEIGHBORS=') | regex_replace('^AUTO_NEIGHBORS=', '') }}"
+        MANUAL_NEIGHBORS="{{ bgp_diagnosis.stdout_lines | select('match', '^MANUAL_NEIGHBORS=') | first | default('MANUAL_NEIGHBORS=') | regex_replace('^MANUAL_NEIGHBORS=', '') }}"
+
+        RESTARTED=0
+        CONFIGURED=0
+
+        # Restart auto-configured neighbors
+        if [ -n "$AUTO_NEIGHBORS" ] && [ "$AUTO_NEIGHBORS" != "" ]; then
+          echo "Restarting auto-configured BGP neighbors..." >> {{ detail_log }}
+          for ip in $AUTO_NEIGHBORS; do
+            if [ -n "$ip" ]; then
+              echo "  Clearing BGP session: $ip" >> {{ detail_log }}
+              vtysh -c "clear ip bgp $ip" 2>&1 >> {{ detail_log }}
+              RESTARTED=$((RESTARTED + 1))
+            fi
+          done
+        fi
+
+        # Configure missing neighbors
+        if [ -n "$MANUAL_NEIGHBORS" ] && [ "$MANUAL_NEIGHBORS" != "" ]; then
+          echo "Configuring missing BGP neighbors..." >> {{ detail_log }}
+          echo "  Running: config bgp startup all" >> {{ detail_log }}
+          config bgp startup all 2>&1 >> {{ detail_log }}
+          CONFIGURED=$(echo "$MANUAL_NEIGHBORS" | wc -w)
+        fi
+
+        # Wait for BGP to stabilize
+        echo "Waiting 10 seconds for BGP to stabilize..." >> {{ detail_log }}
+        sleep 10
+
+        # Check results
+        STILL_FAILED=$(vtysh -c "show ip bgp summary" 2>/dev/null | grep -E "Idle|Active|Connect" | wc -l)
+
+        echo -e "\n=== BGP Auto-Restart Summary ===" >> {{ detail_log }}
+        echo "Auto-restarted: $RESTARTED neighbors" >> {{ detail_log }}
+        echo "Auto-configured: $CONFIGURED neighbors" >> {{ detail_log }}
+        echo "Still failed after fix: $STILL_FAILED neighbors" >> {{ detail_log }}
+
+        # Output for Ansible
+        echo "FIXED restarted=$RESTARTED configured=$CONFIGURED still_failed=$STILL_FAILED"
+      register: bgp_restart_result
+      tags: [never, bgp]
+      when: bgp_diagnosis is defined and 'DEGRADED' in bgp_diagnosis.stdout
+      changed_when: "'restarted=' in bgp_restart_result.stdout and 'restarted=0' not in bgp_restart_result.stdout"
+      ignore_errors: yes
+
+    - name: "[BGP] Update Summary with Auto-Restart Status"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['BGP Auto-Restart: ' + (bgp_restart_result.stdout | default('NOT RUN'))] }}"
+      tags: [never, bgp]
+      when: bgp_restart_result is defined and bgp_restart_result.stdout is defined
+
   post_tasks:
     - name: Fetch detailed log to control node
       fetch:
@@ -1517,139 +1651,6 @@
     # ==========================================
     # BGP Diagnosis (Always Runs)
     # ==========================================
-    - name: "[BGP] Diagnose BGP Session Health"
-      shell: |
-        echo -e "\n--- [BGP Diagnosis] Checking BGP session health ---" >> {{ detail_log }}
-
-        # Step 1: Get total expected neighbors from CONFIG_DB
-        EXPECTED=$(redis-cli -n 4 keys "BGP_NEIGHBOR|*" 2>/dev/null | wc -l)
-        echo "Expected BGP neighbors (CONFIG_DB): $EXPECTED" >> {{ detail_log }}
-
-        # Step 2: Get BGP summary from FRR
-        BGP_SUMMARY=$(vtysh -c "show ip bgp summary" 2>/dev/null)
-        TOTAL_ESTABLISHED=$(echo "$BGP_SUMMARY" | grep -E "^Ethernet" | awk '$NF ~ /^[0-9]+$/ {count++} END {print count+0}')
-
-        # Step 3: Get failed neighbors
-        FAILED_NEIGHBORS=$(echo "$BGP_SUMMARY" | grep -E "Idle|Active|Connect" | awk '{print $1}' | grep -v "Neighbor" || echo "")
-        FAILED_COUNT=$(echo "$FAILED_NEIGHBORS" | grep -c "Ethernet" || echo "0")
-
-        echo "Total established: $TOTAL_ESTABLISHED" >> {{ detail_log }}
-        echo "Total failed: $FAILED_COUNT" >> {{ detail_log }}
-
-        if [ "$FAILED_COUNT" -eq 0 ]; then
-          echo "BGP Status: HEALTHY - All sessions established" >> {{ detail_log }}
-          echo "STATUS=HEALTHY total=$TOTAL_ESTABLISHED failed=0"
-          exit 0
-        fi
-
-        echo "Failed neighbors:" >> {{ detail_log }}
-        echo "$FAILED_NEIGHBORS" >> {{ detail_log }}
-
-        # Step 4: Classify failures (AUTO vs MANUAL)
-        AUTO_COUNT=0
-        MANUAL_COUNT=0
-        AUTO_LIST=""
-        MANUAL_LIST=""
-
-        for neighbor_ip in $FAILED_NEIGHBORS; do
-          # Check if neighbor exists in CONFIG_DB
-          KEY="BGP_NEIGHBOR|${neighbor_ip}"
-          EXISTS=$(redis-cli -n 4 EXISTS "$KEY" 2>/dev/null)
-
-          if [ "$EXISTS" = "1" ]; then
-            # Neighbor is auto-configured, just needs restart
-            echo "  $neighbor_ip: AUTO-CONFIGURED (needs clear)" >> {{ detail_log }}
-            AUTO_COUNT=$((AUTO_COUNT + 1))
-            AUTO_LIST="$AUTO_LIST $neighbor_ip"
-          else
-            # Neighbor is missing from CONFIG_DB
-            echo "  $neighbor_ip: NOT CONFIGURED (needs config bgp startup)" >> {{ detail_log }}
-            MANUAL_COUNT=$((MANUAL_COUNT + 1))
-            MANUAL_LIST="$MANUAL_LIST $neighbor_ip"
-          fi
-        done
-
-        echo -e "\n=== BGP Diagnosis Summary ===" >> {{ detail_log }}
-        echo "Total Failed: $FAILED_COUNT" >> {{ detail_log }}
-        echo "  - Auto-configured (need restart): $AUTO_COUNT" >> {{ detail_log }}
-        echo "  - Not configured (need config): $MANUAL_COUNT" >> {{ detail_log }}
-        echo "Run with --tags bgp to auto-fix these issues" >> {{ detail_log }}
-
-        # Output for Ansible (save lists for potential restart)
-        echo "STATUS=DEGRADED total=$TOTAL_ESTABLISHED failed=$FAILED_COUNT auto=$AUTO_COUNT manual=$MANUAL_COUNT"
-        echo "AUTO_NEIGHBORS=$AUTO_LIST"
-        echo "MANUAL_NEIGHBORS=$MANUAL_LIST"
-      register: bgp_diagnosis
-      tags: [phase2, routing]
-      changed_when: false
-      ignore_errors: yes
-
-    - name: "[BGP] Update Summary with Diagnosis"
-      set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['BGP Health: ' + (bgp_diagnosis.stdout_lines[0] | default('UNKNOWN'))] }}"
-      tags: [phase2, routing]
-      when: bgp_diagnosis is defined and bgp_diagnosis.stdout_lines is defined
-
-    # ==========================================
-    # BGP Auto-Restart (Only with --tags bgp)
-    # ==========================================
-    - name: "[BGP] Auto-Restart Failed BGP Sessions"
-      shell: |
-        echo -e "\n--- [BGP Auto-Restart] Applying fixes ---" >> {{ detail_log }}
-
-        # Extract neighbor lists from diagnosis
-        AUTO_NEIGHBORS="{{ bgp_diagnosis.stdout_lines | select('match', '^AUTO_NEIGHBORS=') | first | default('AUTO_NEIGHBORS=') | regex_replace('^AUTO_NEIGHBORS=', '') }}"
-        MANUAL_NEIGHBORS="{{ bgp_diagnosis.stdout_lines | select('match', '^MANUAL_NEIGHBORS=') | first | default('MANUAL_NEIGHBORS=') | regex_replace('^MANUAL_NEIGHBORS=', '') }}"
-
-        RESTARTED=0
-        CONFIGURED=0
-
-        # Restart auto-configured neighbors
-        if [ -n "$AUTO_NEIGHBORS" ] && [ "$AUTO_NEIGHBORS" != "" ]; then
-          echo "Restarting auto-configured BGP neighbors..." >> {{ detail_log }}
-          for ip in $AUTO_NEIGHBORS; do
-            if [ -n "$ip" ]; then
-              echo "  Clearing BGP session: $ip" >> {{ detail_log }}
-              vtysh -c "clear ip bgp $ip" 2>&1 >> {{ detail_log }}
-              RESTARTED=$((RESTARTED + 1))
-            fi
-          done
-        fi
-
-        # Configure missing neighbors
-        if [ -n "$MANUAL_NEIGHBORS" ] && [ "$MANUAL_NEIGHBORS" != "" ]; then
-          echo "Configuring missing BGP neighbors..." >> {{ detail_log }}
-          echo "  Running: config bgp startup all" >> {{ detail_log }}
-          config bgp startup all 2>&1 >> {{ detail_log }}
-          CONFIGURED=$(echo "$MANUAL_NEIGHBORS" | wc -w)
-        fi
-
-        # Wait for BGP to stabilize
-        echo "Waiting 10 seconds for BGP to stabilize..." >> {{ detail_log }}
-        sleep 10
-
-        # Check results
-        STILL_FAILED=$(vtysh -c "show ip bgp summary" 2>/dev/null | grep -E "Idle|Active|Connect" | wc -l)
-
-        echo -e "\n=== BGP Auto-Restart Summary ===" >> {{ detail_log }}
-        echo "Auto-restarted: $RESTARTED neighbors" >> {{ detail_log }}
-        echo "Auto-configured: $CONFIGURED neighbors" >> {{ detail_log }}
-        echo "Still failed after fix: $STILL_FAILED neighbors" >> {{ detail_log }}
-
-        # Output for Ansible
-        echo "FIXED restarted=$RESTARTED configured=$CONFIGURED still_failed=$STILL_FAILED"
-      register: bgp_restart_result
-      tags: [never, bgp]
-      when: bgp_diagnosis is defined and 'DEGRADED' in bgp_diagnosis.stdout
-      changed_when: "'restarted=' in bgp_restart_result.stdout and 'restarted=0' not in bgp_restart_result.stdout"
-      ignore_errors: yes
-
-    - name: "[BGP] Update Summary with Auto-Restart Status"
-      set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + ['BGP Auto-Restart: ' + (bgp_restart_result.stdout | default('NOT RUN'))] }}"
-      tags: [never, bgp]
-      when: bgp_restart_result is defined and bgp_restart_result.stdout is defined
-
     - name: Display Consolidated Summary
       debug:
         msg:

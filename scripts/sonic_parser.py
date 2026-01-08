@@ -12,6 +12,7 @@ Usage:
 import sys
 import json
 import re
+import datetime
 import subprocess
 
 
@@ -917,6 +918,178 @@ def parse_pfc_config(input_file, output_file):
         json.dump(data, f, indent=2)
     print(f"Successfully converted {input_file} to {output_file}")
 
+def parse_queue(input_file, output_file):
+    """Parse queue counters from JSON or text."""
+    json_data = try_parse_json(input_file)
+
+    if json_data:
+        print(f"Detected JSON format in {input_file}")
+        data = normalize_json_queue(json_data)
+    else:
+        print(f"Using text parsing for {input_file}")
+        try:
+            with open(input_file, 'r') as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            print(f"Error: Input file {input_file} not found.")
+            sys.exit(1)
+        data = parse_text_queue(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file} ({len(data)} entries)")
+
+def normalize_json_queue(json_data):
+    """Normalize SONiC JSON queue counter format."""
+    normalized = []
+    # Handle list of dicts (common in some SONiC versions)
+    if isinstance(json_data, list):
+        for item in json_data:
+            normalized.append(item)
+    # Handle dict of dicts (e.g. Ethernet0:0 as key)
+    elif isinstance(json_data, dict):
+        for key, stats in json_data.items():
+            parts = key.split(':')
+            if len(parts) >= 2:
+                iface = parts[0]
+                queue = parts[-1]
+            else:
+                iface = key
+                queue = "N/A"
+
+            # Create a flattened row, preserving existing keys but standardizing some
+            row = {"Interface": iface, "TxQ": queue}
+            for k, v in stats.items():
+                row[k] = str(v)
+            normalized.append(row)
+    return normalized
+
+def parse_text_queue(lines):
+    """Parse text format queue counters."""
+    data = []
+    start_idx = find_table_header(lines)
+    if start_idx < 0:
+        return []
+
+    headers = parse_table_headers(lines[start_idx])
+
+    # Identify key column indices
+    port_idx = -1
+    txq_idx = -1
+
+    for i, h in enumerate(headers):
+        if h.lower() == 'port':
+            port_idx = i
+        elif h.lower() == 'txq':
+            txq_idx = i
+
+    for line in lines[start_idx+1:]:
+        line = line.strip()
+        if not line or line.startswith("-"):
+            continue
+
+        line = clean_ansi_codes(line)
+        line = clean_numeric_units(line)
+        parts = line.split()
+        if not parts:
+            continue
+
+        row_dict = {}
+        for i, header in enumerate(headers):
+            key = normalize_counter_key(header)
+            # Basic mapping
+            if i < len(parts):
+                row_dict[key] = parts[i]
+            else:
+                row_dict[key] = "0"
+
+        # Ensure we have Interface and TxQ
+        if port_idx != -1 and port_idx < len(parts):
+             row_dict['Interface'] = parts[port_idx]
+        if txq_idx != -1 and txq_idx < len(parts):
+             row_dict['TxQ'] = parts[txq_idx]
+
+        data.append(row_dict)
+
+    return data
+
+def generate_metrics_summary(counters_file, queue_file, output_file):
+    """Generate a summary text file from parsed counters and queue data."""
+    try:
+        with open(counters_file, 'r') as f:
+            counters = json.load(f)
+        with open(queue_file, 'r') as f:
+            queues = json.load(f)
+    except Exception as e:
+        print(f"Error loading input files: {e}")
+        return
+
+    summary = []
+    summary.append("=== Switch Metrics Summary ===")
+    summary.append(f"Generated at: {datetime.datetime.now().isoformat()}\\n")
+
+    # Interface Health
+    issues_found = False
+    summary.append("--- Interface Issues (Drops/Errors) ---")
+    header_fmt = "{:<15} {:<10} {:<10} {:<10} {:<10}"
+    summary.append(header_fmt.format("Interface", "Rx_Err", "Tx_Err", "Rx_Drp", "Tx_Drp"))
+    summary.append("-" * 60)
+
+    for iface in counters:
+        name = iface.get('Interface', 'Unknown')
+        rx_err = float(iface.get('RX_ERR', '0').replace(',',''))
+        tx_err = float(iface.get('TX_ERR', '0').replace(',',''))
+        rx_drp = float(iface.get('RX_DRP', '0').replace(',',''))
+        tx_drp = float(iface.get('TX_DRP', '0').replace(',',''))
+
+        if rx_err > 0 or tx_err > 0 or rx_drp > 0 or tx_drp > 0:
+            issues_found = True
+            summary.append(header_fmt.format(name, int(rx_err), int(tx_err), int(rx_drp), int(tx_drp)))
+
+    if not issues_found:
+        summary.append("No interface errors or drops detected.")
+    summary.append("")
+
+    # Queue Congestion
+    congestion_found = False
+    summary.append("--- Queue Congestion (Drops/Watermarks) ---")
+    # Dynamic header detection for queue stats often involves 'Drop' or 'Watermark'
+    q_header_fmt = "{:<15} {:<5} {:<15} {:<15}"
+    summary.append(q_header_fmt.format("Interface", "Q", "Drops", "Watermark"))
+    summary.append("-" * 60)
+
+    for q in queues:
+        name = q.get('Interface', 'Unknown')
+        txq = q.get('TxQ', 'N/A')
+
+        # Try to find drop/watermark keys
+        drops = 0
+        watermark = 0
+
+        for k, v in q.items():
+            k_lower = k.lower()
+            if 'drop' in k_lower and 'pkt' in k_lower:
+                try:
+                    drops += float(v.strip().replace(',',''))
+                except ValueError:
+                    pass
+            if 'watermark' in k_lower and 'byte' in k_lower:
+                try:
+                    watermark = max(watermark, float(v.strip().replace(',','')))
+                except ValueError:
+                    pass
+
+        if drops > 0 or watermark > 0:
+            congestion_found = True
+            summary.append(q_header_fmt.format(name, txq, int(drops), int(watermark)))
+
+    if not congestion_found:
+        summary.append("No queue congestion detected (0 drops, 0 watermark).")
+
+    with open(output_file, 'w') as f:
+        f.write("\\n".join(summary))
+    print(f"Summary generated at {output_file}")
+
 # ============================================================
 # Main Entry Point
 # ============================================================
@@ -985,6 +1158,18 @@ def main():
             sys.exit(1)
         parse_pfc_config(sys.argv[2], sys.argv[3])
 
+    elif command == "queue":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py queue <input> <output>")
+            sys.exit(1)
+        parse_queue(sys.argv[2], sys.argv[3])
+
+    elif command == "metrics_summary":
+        if len(sys.argv) != 5:
+            print("Usage: sonic_parser.py metrics_summary <counters_json> <queue_json> <output>")
+            sys.exit(1)
+        generate_metrics_summary(sys.argv[2], sys.argv[3], sys.argv[4])
+
     else:
         print(f"Unknown command: {command}")
         print(__doc__)
@@ -995,7 +1180,7 @@ def main():
 def parse_bgp(input_file, output_file):
     """Parse BGP summary output and extract neighbor statistics."""
     import re
-    
+
     try:
         with open(input_file, 'r') as f:
             content = f.read()
@@ -1004,7 +1189,7 @@ def parse_bgp(input_file, output_file):
         with open(output_file, 'w') as f:
             json.dump({'total_neighbors': 0, 'established': 0, 'idle': 0, 'neighbors': []}, f, indent=2)
         return
-    
+
     # Initialize result
     result = {
         'total_neighbors': 0,
@@ -1014,7 +1199,7 @@ def parse_bgp(input_file, output_file):
         'connect': 0,
         'neighbors': []
     }
-    
+
     # Parse summary line if available
     for line in content.split('\n'):
         if 'BGP Neighbors: Total configured=' in line or 'Total configured=' in line:
@@ -1022,7 +1207,7 @@ def parse_bgp(input_file, output_file):
             if match:
                 result['total_neighbors'] = int(match.group(1))
                 result['established'] = int(match.group(2))
-    
+
     # Parse individual neighbor lines from table
     in_table = False
     for line in content.split('\n'):
@@ -1030,7 +1215,7 @@ def parse_bgp(input_file, output_file):
         if 'Neighbor' in line or 'Neighbhor' in line:  # Note: SONiC has typo sometimes
             in_table = True
             continue
-        
+
         if in_table and 'Ethernet' in line:
             parts = line.split()
             if len(parts) >= 10:
@@ -1043,7 +1228,7 @@ def parse_bgp(input_file, output_file):
                     'state': parts[-2],
                     'pfx_rcd': parts[-1]
                 }
-                
+
                 # Count by state
                 state = parts[-2].lower()
                 if state == 'idle':
@@ -1056,16 +1241,16 @@ def parse_bgp(input_file, output_file):
                 elif state.isdigit():
                     neighbor['state'] = 'Established'
                     neighbor['pfx_rcd'] = state
-                
+
                 result['neighbors'].append(neighbor)
-    
+
     # Recalculate stats from parsed neighbors (more accurate than summary line)
     result['established'] = len([n for n in result['neighbors'] if n.get('state') == 'Established'])
     result['idle'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'idle'])
     result['active'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'active'])
     result['connect'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'connect'])
     result['total_neighbors'] = len([n for n in result['neighbors'] if n.get('as') != '0'])
-    
+
     # Write result
     with open(output_file, 'w') as f:
         json.dump(result, f, indent=2)

@@ -1,0 +1,204 @@
+---
+- name: Collect Switch Metrics and Diagnostics
+  hosts: switch_servers
+  gather_facts: no
+  vars:
+    playname: "switch_metrics"
+    results_dir: "results/{{ playname }}"
+    remote_results_dir: "/tmp/sonic_metrics"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    # Initialize summary list
+    switch_metrics_summary: []
+
+  pre_tasks:
+    - name: Set Unified Timestamp
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+
+  tasks:
+    - name: Ensure Local Results Directory Exists
+      delegate_to: localhost
+      file:
+        path: "{{ results_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: '0755'
+
+    - name: Ensure Remote Directory Exists
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: '0755'
+
+    # Optional Clear Counters
+    - name: Clear Interface Counters
+      shell: "show interface counters --clear 2>/dev/null || sonic-clear counters 2>/dev/null || clear counters 2>/dev/null"
+      tags: [never, clear]
+      when: ansible_run_tags is defined and 'clear' in ansible_run_tags
+
+    # ---------------------------------------------------------
+    # Metric Collection
+    # ---------------------------------------------------------
+
+    - name: Collect Detailed Interface Counters
+      shell: |
+        show interfaces counters detailed > {{ remote_results_dir }}/counters_detailed.txt
+        # Try capturing JSON if supported
+        show interfaces counters detailed -o json > {{ remote_results_dir }}/counters_detailed.json 2>/dev/null || true
+      ignore_errors: yes
+
+    - name: Collect Queue Counters
+      shell: |
+        show queue counters > {{ remote_results_dir }}/queue_counters.txt
+        # Try capturing JSON
+        show queue counters -o json > {{ remote_results_dir }}/queue_counters.json 2>/dev/null || true
+      ignore_errors: yes
+
+    # ---------------------------------------------------------
+    # Matrix Data Collection (Matching switch_debug.yaml)
+    # ---------------------------------------------------------
+
+    - name: "[Matrix] Collect Interface Matrix Data"
+      shell: |
+        show interfaces status -o json > {{ remote_results_dir }}/matrix_status.json 2>/dev/null || \
+          show interfaces status --display json > {{ remote_results_dir }}/matrix_status.json 2>/dev/null || \
+          show interfaces status > {{ remote_results_dir }}/matrix_status.txt
+
+        show ip interfaces -o json > {{ remote_results_dir }}/matrix_ip.json 2>/dev/null || \
+          show ip interfaces --display json > {{ remote_results_dir }}/matrix_ip.json 2>/dev/null || \
+          show ip interfaces > {{ remote_results_dir }}/matrix_ip.txt
+
+        show interfaces counters -o json > {{ remote_results_dir }}/matrix_counters.json 2>/dev/null || \
+          show interfaces counters --display json > {{ remote_results_dir }}/matrix_counters.json 2>/dev/null || \
+          show interfaces counters > {{ remote_results_dir }}/matrix_counters.txt
+
+    - name: Copy Parser Script
+      copy:
+        src: scripts/sonic_parser.py
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
+        mode: '0755'
+
+    - name: "[Matrix] Run Matrix Parser"
+      shell: |
+        python3 {{ remote_results_dir }}/sonic_parser.py matrix \
+          {{ remote_results_dir }}/matrix_status.txt \
+          {{ remote_results_dir }}/matrix_ip.txt \
+          {{ remote_results_dir }}/matrix_counters.txt \
+          {{ remote_results_dir }}/interface_matrix.{{ datetime }}.json
+
+    # ---------------------------------------------------------
+    # Metric Parsing
+    # ---------------------------------------------------------
+
+    - name: Parse Counters Detailed
+      shell: |
+        python3 {{ remote_results_dir }}/sonic_parser.py counters \
+          {{ remote_results_dir }}/counters_detailed.txt \
+          {{ remote_results_dir }}/counters_parsed.json
+      ignore_errors: yes
+
+    - name: Parse Queue Counters
+      shell: |
+        python3 {{ remote_results_dir }}/sonic_parser.py queue \
+          {{ remote_results_dir }}/queue_counters.txt \
+          {{ remote_results_dir }}/queue_parsed.json
+      ignore_errors: yes
+
+    - name: Generate Health Summary
+      shell: |
+        python3 {{ remote_results_dir }}/sonic_parser.py metrics_summary \
+          {{ remote_results_dir }}/counters_parsed.json \
+          {{ remote_results_dir }}/queue_parsed.json \
+          {{ remote_results_dir }}/metrics_summary.txt
+      ignore_errors: yes
+
+    # ---------------------------------------------------------
+    # Fetch Results
+    # ---------------------------------------------------------
+
+    - name: Fetch Results to Controller
+      fetch:
+        src: "{{ item }}"
+        dest: "{{ results_dir }}/{{ inventory_hostname }}/"
+        flat: yes
+        fail_on_missing: no
+      loop:
+        - "{{ remote_results_dir }}/counters_detailed.txt"
+        - "{{ remote_results_dir }}/queue_counters.txt"
+        - "{{ remote_results_dir }}/counters_parsed.json"
+        - "{{ remote_results_dir }}/queue_parsed.json"
+        - "{{ remote_results_dir }}/metrics_summary.txt"
+        - "{{ remote_results_dir }}/interface_matrix.{{ datetime }}.json"
+
+    # ---------------------------------------------------------
+    # Reporting Preparation
+    # ---------------------------------------------------------
+
+    - name: "[Matrix] Read Interface Matrix JSON"
+      slurp:
+        src: "{{ remote_results_dir }}/interface_matrix.{{ datetime }}.json"
+      register: matrix_json_slurp
+
+    - name: Build Comprehensive Report Data
+      set_fact:
+        node_debug_summary:
+          hostname: "{{ inventory_hostname }}"
+          host: "{{ ansible_host | default(inventory_hostname) }}"
+          timestamp: "{{ datetime }}"
+          # Using metrics summary text as detail log equivalent
+          detail_log: "{{ results_dir | realpath }}/{{ inventory_hostname }}/metrics_summary.txt"
+          has_failures: false
+          has_warnings: false
+          all_checks: []
+          failed_checks: []
+          warning_checks: []
+          interface_matrix: "{{ matrix_json_slurp['content'] | b64decode | from_json }}"
+
+    - name: Write Comprehensive Report to File
+      copy:
+        content: "{{ node_debug_summary | to_nice_json }}"
+        dest: "{{ results_dir }}/{{ inventory_hostname }}/switch_metrics_summary.{{ datetime }}.json"
+      delegate_to: localhost
+
+    - name: Display Summary
+      debug:
+        msg: "Metrics collected for {{ inventory_hostname }}. check {{ results_dir }}/{{ inventory_hostname }}/metrics_summary.txt"
+
+# ---------------------------------------------------------
+# Consolidation and Comparison
+# ---------------------------------------------------------
+
+- name: Generate Consolidated Report and Compare Matrices
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "switch_metrics"
+    results_dir: "./results/{{ playname }}"
+    debug_results_dir: "./results/switch_debug"
+  tasks:
+    - name: Get datetime from first switch host
+      set_fact:
+        datetime: "{{ hostvars[groups['switch_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+
+    - name: Generate Consolidated Summary Report (creates matrix log)
+      command: "{{ playbook_dir }}/scripts/switch_summary.py {{ results_dir | realpath }} {{ datetime }} switch_metrics"
+      register: switch_summary_report
+      changed_when: false
+
+    - name: Find Latest Switch Debug Matrix Log
+      shell: "ls -t {{ debug_results_dir }}/switch_debug_matrix.*.log 2>/dev/null | head -n 1"
+      register: latest_debug_matrix
+      ignore_errors: true
+
+    - name: Compare Switch Metrics Matrix with Latest Debug Matrix
+      command: "{{ playbook_dir }}/scripts/compare_matrices.py {{ results_dir }}/switch_metrics_matrix.{{ datetime }}.log {{ latest_debug_matrix.stdout }}"
+      when: latest_debug_matrix.stdout != ""
+      register: comparison_result
+      ignore_errors: true
+
+    - name: Display Comparison Result
+      debug:
+        msg:
+          - "Matrix Generation Complete: {{ results_dir }}/switch_metrics_matrix.{{ datetime }}.log"
+          - "Comparison with {{ latest_debug_matrix.stdout | default('NONE') }}:"
+          - "{{ comparison_result.stdout_lines | default(['No debug matrix found to compare.']) }}"

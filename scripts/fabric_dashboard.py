@@ -38,7 +38,12 @@ def calculate_link_status_color(link, rules=None):
     if get_int(host_stats, 'TxBad') > 0 or get_int(host_stats, 'RxBad') > 0: return 'red'
 
     # Error Packets (Switch)
-    if get_int(switch_stats, 'RX Error') > 0 or get_int(switch_stats, 'TX Error') > 0: return 'red'
+    if get_int(switch_stats, 'RX_ERR') > 0 or get_int(switch_stats, 'TX_ERR') > 0: return 'red'
+
+    # Drops and Overruns (Switch)
+    # Check for both standard SONiC keys (RX_DRP...) and potential variants
+    for k in ['RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR', 'RxDrop', 'TxDrop', 'RxOvr', 'TxOvr']:
+        if get_int(switch_stats, k) > 0: return 'red'
 
     # Speed Check (Host side 400G is usually 400000 or similar, Switch "400G")
     # Simplify: If speed is reported and not containing "400", flag it.
@@ -102,11 +107,11 @@ def _load_embedded_markdown(output_dir):
             with open(path, 'r') as f:
                 content = f.read()
                 if key == 'rules':
-                    data[key] = f"```yaml\n{content}\n```"
+                    data[key] = "```yaml\n" + content + "\n```"
                 else:
                     data[key] = content
         else:
-            data[key] = f"# {filename}\nReport not found. Please ensure discovery/analysis scripts have run."
+            data[key] = "# " + filename + "\nReport not found. Please ensure discovery/analysis scripts have run."
     return json.dumps(data)
 
 def _build_topology_json(devices, links):
@@ -121,17 +126,37 @@ def _build_topology_json(devices, links):
         if n in devices:
             nodes_list.append({"id": n, "group": devices[n]['role']})
         else:
-            nodes_list.append({"id": n, "group": "external"})
+            nodes_list.append({"id": n, "group": "unknown"})
 
     # Links
-    links_list = [{
-        "source": l['source'],
-        "target": l['target'],
-        "value": 1,
-        "health": l.get('health', 'unknown'),
-        "speed": str(l.get('speed', 'Unknown')),
-        "rail": l.get('rail', 'N/A')
-    } for l in links]
+    links_list = []
+    for l in links:
+        # Determine roles
+        s_role = "unknown"
+        if l['source'] in devices: s_role = devices[l['source']]['role']
+        t_role = "unknown"
+        if l['target'] in devices: t_role = devices[l['target']]['role']
+
+        # Calculate health
+        health = l.get('health')
+        if not health:
+             # Calculate dynamically
+             # Note: calculate_link_status_color expects a dict with 'details'
+             c = calculate_link_status_color(l)
+             health = 'critical' if c == 'red' else c
+
+        # Override for unknown nodes
+        if s_role == 'unknown' or t_role == 'unknown':
+             health = 'unknown'
+
+        links_list.append({
+            "source": l['source'],
+            "target": l['target'],
+            "value": 1,
+            "health": health,
+            "speed": str(l.get('speed', 'Unknown')),
+            "rail": l.get('rail', 'N/A')
+        })
 
     return json.dumps(nodes_list), json.dumps(links_list)
 
@@ -834,6 +859,15 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 }}
             }}, 100);
         }}
+
+        function showContentModal(title, element) {{
+            const modal = document.getElementById('csvModal');
+            document.getElementById('modalTitle').textContent = title;
+            const body = document.getElementById('modalBody');
+            body.innerHTML = '';
+            body.appendChild(element);
+            modal.style.display = 'block';
+        }}
         // Render Rail Balance Matrix
         function renderRailBalanceMatrix() {{
             if (!railData || railData.length === 0) {{
@@ -988,7 +1022,99 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
         // Render Breakdown
         const bdList = document.getElementById('breakdown-list');
-        breakdownData.forEach(dev => {{
+
+        function createNeighborElement(n) {{
+            // Calculate rollup status for neighbor level
+            let neighborWorstStatus = 'green';
+            n.ports.forEach(p => {{
+                if (p.status_color === 'red') neighborWorstStatus = 'red';
+                else if (p.status_color === 'yellow' && neighborWorstStatus !== 'red') neighborWorstStatus = 'yellow';
+            }});
+
+            // Neighbor Block
+            const nBlock = document.createElement('details');
+            nBlock.className = 'level-2';
+            nBlock.style.cssText = "margin-bottom: 8px; padding-left: 10px;";
+
+            const nSummary = document.createElement('summary');
+            nSummary.style.cssText = "cursor: pointer; outline: none; margin-bottom: 5px; color: var(--text-color); display: flex; justify-content: space-between; align-items: center;";
+
+            const neighborStatusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{neighborWorstStatus === 'red' ? '#ef4444' : neighborWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{neighborWorstStatus}}"></span>`;
+
+            nSummary.innerHTML = `
+                <div>
+                    <strong>${{n.name}}</strong>
+                    <span style="color: var(--text-muted); font-size: 0.85em;">(${{n.role}})</span>:
+                    ${{n.links}} links
+                </div>
+                ${{neighborStatusDot}}
+            `;
+
+            const nContent = document.createElement('div');
+            nContent.style.cssText = "padding-left: 35px; font-size: 0.9em; color: var(--text-muted); margin-bottom: 10px;";
+
+            // Port mapping pairs
+            nContent.innerHTML = n.ports.map(p => {{
+                let statusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{p.status_color === 'red' ? '#ef4444' : p.status_color === 'yellow' ? '#f59e0b' : '#10b981'}};" title="Status: ${{p.status_color}}"></span>`;
+
+                let displayHtml = p.label;
+                if (p.type === 'host') {{
+                        displayHtml = `<div style="display: grid; grid-template-columns: 1fr 100px 100px 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                        <span>
+                                            <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                            <span style="color: #e2e8f0;">${{p.local}}</span>
+                                            <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                        </span>
+                                        <span style="color: #c084fc;">${{p.ip}}</span>
+                                        <span style="color: #60a5fa;">${{p.rdma}}</span>
+                                        ${{statusDot}}
+                                    </div>`;
+                }} else {{
+                        displayHtml = `<div style="display: grid; grid-template-columns: 1fr 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
+                                        <span>
+                                            <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                            <span style="color: #e2e8f0;">${{p.local}}</span>
+                                            <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                        </span>
+                                        ${{statusDot}}
+                                    </div>`;
+                }}
+
+                if (p.details && Object.keys(p.details).length > 0) {{
+                        const rows = Object.entries(p.details).map(([k, v]) => {{
+                            if (typeof v === 'object' && v !== null) {{
+                                // Nested object (e.g. Port Statistics)
+                                const subRows = Object.entries(v).map(([sk, sv]) => `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color);"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`).join('');
+                                return `<div style="margin-top: 8px; margin-bottom: 8px;">
+                                        <details open>
+                                            <summary style="opacity: 0.9; color: var(--text-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
+                                            <div style="background: rgba(128,128,128,0.1); border-radius: 4px; padding: 8px; margin-top: 4px; color: var(--text-color);">${{subRows}}</div>
+                                        </details>
+                                        </div>`;
+                            }}
+                            return `<div style="margin-bottom: 2px; color: var(--text-color);"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
+                        }}).join('');
+                        const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em; color: var(--text-color);">${{rows}}</div>`;
+                        return `<details class="level-3" style="margin-bottom: 4px;">
+                                    <summary style="display: flex; align-items: center; cursor: pointer; outline: none; padding: 2px 0; width: 100%; list-style: none;">
+                                        <span class="custom-marker">&#9654;</span>
+                                        ${{displayHtml}}
+                                    </summary>
+                                    ${{detailBlock}}
+                                </details>`;
+                }} else {{
+                        return `<div style="padding: 2px 0; width: 100%;">${{displayHtml}}</div>`;
+                }}
+            }}).join('');
+
+            nBlock.appendChild(nSummary);
+            nBlock.appendChild(nContent);
+            return nBlock;
+        }}
+
+        function createDeviceElement(dev) {{
             // Calculate rollup status for device level
             let devWorstStatus = 'green';
             dev.neighbors.forEach(n => {{
@@ -1022,99 +1148,16 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             content.style.cssText = "padding: 15px; background: var(--card-bg); border-top: 1px solid var(--border-color);";
 
             dev.neighbors.forEach(n => {{
-                // Calculate rollup status for neighbor level
-                let neighborWorstStatus = 'green';
-                n.ports.forEach(p => {{
-                    if (p.status_color === 'red') neighborWorstStatus = 'red';
-                    else if (p.status_color === 'yellow' && neighborWorstStatus !== 'red') neighborWorstStatus = 'yellow';
-                }});
-
-                // Neighbor Block
-                const nBlock = document.createElement('details');
-                nBlock.className = 'level-2';
-                nBlock.style.cssText = "margin-bottom: 8px; padding-left: 10px;";
-
-                const nSummary = document.createElement('summary');
-                nSummary.style.cssText = "cursor: pointer; outline: none; margin-bottom: 5px; color: var(--text-color); display: flex; justify-content: space-between; align-items: center;";
-
-                const neighborStatusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{neighborWorstStatus === 'red' ? '#ef4444' : neighborWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{neighborWorstStatus}}"></span>`;
-
-                nSummary.innerHTML = `
-                    <div>
-                        <strong>${{n.name}}</strong>
-                        <span style="color: var(--text-muted); font-size: 0.85em;">(${{n.role}})</span>:
-                        ${{n.links}} links
-                    </div>
-                    ${{neighborStatusDot}}
-                `;
-
-                const nContent = document.createElement('div');
-                nContent.style.cssText = "padding-left: 35px; font-size: 0.9em; color: var(--text-muted); margin-bottom: 10px;";
-
-                // Port mapping pairs
-                nContent.innerHTML = n.ports.map(p => {{
-                    let statusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{p.status_color === 'red' ? '#ef4444' : p.status_color === 'yellow' ? '#f59e0b' : '#10b981'}};" title="Status: ${{p.status_color}}"></span>`;
-
-                    let displayHtml = p.label;
-                    if (p.type === 'host') {{
-                         displayHtml = `<div style="display: grid; grid-template-columns: 1fr 100px 100px 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
-                                            <span>
-                                                <span style="color: #94a3b8;">${{p.dev}} :</span>
-                                                <span style="color: #e2e8f0;">${{p.local}}</span>
-                                                <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
-                                                <span style="color: #e2e8f0;">${{p.remote}}</span>
-                                            </span>
-                                            <span style="color: #c084fc;">${{p.ip}}</span>
-                                            <span style="color: #60a5fa;">${{p.rdma}}</span>
-                                            ${{statusDot}}
-                                        </div>`;
-                    }} else {{
-                         displayHtml = `<div style="display: grid; grid-template-columns: 1fr 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
-                                            <span>
-                                                <span style="color: #94a3b8;">${{p.dev}} :</span>
-                                                <span style="color: #e2e8f0;">${{p.local}}</span>
-                                                <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
-                                                <span style="color: #e2e8f0;">${{p.remote}}</span>
-                                            </span>
-                                            ${{statusDot}}
-                                        </div>`;
-                    }}
-
-                    if (p.details && Object.keys(p.details).length > 0) {{
-                         const rows = Object.entries(p.details).map(([k, v]) => {{
-                             if (typeof v === 'object' && v !== null) {{
-                                  // Nested object (e.g. Port Statistics)
-                                  const subRows = Object.entries(v).map(([sk, sv]) => `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color);"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`).join('');
-                                  return `<div style="margin-top: 8px; margin-bottom: 8px;">
-                                            <details open>
-                                                <summary style="opacity: 0.9; color: var(--text-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
-                                                <div style="background: rgba(128,128,128,0.1); border-radius: 4px; padding: 8px; margin-top: 4px; color: var(--text-color);">${{subRows}}</div>
-                                            </details>
-                                          </div>`;
-                             }}
-                             return `<div style="margin-bottom: 2px; color: var(--text-color);"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
-                         }}).join('');
-                         const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em; color: var(--text-color);">${{rows}}</div>`;
-                         return `<details class="level-3" style="margin-bottom: 4px;">
-                                     <summary style="display: flex; align-items: center; cursor: pointer; outline: none; padding: 2px 0; width: 100%; list-style: none;">
-                                         <span class="custom-marker">&#9654;</span>
-                                         ${{displayHtml}}
-                                     </summary>
-                                     ${{detailBlock}}
-                                 </details>`;
-                    }} else {{
-                         return `<div style="padding: 2px 0; width: 100%;">${{displayHtml}}</div>`;
-                    }}
-                }}).join('');
-
-                nBlock.appendChild(nSummary);
-                nBlock.appendChild(nContent);
-                content.appendChild(nBlock);
+                content.appendChild(createNeighborElement(n));
             }});
 
             details.appendChild(summary);
             details.appendChild(content);
-            bdList.appendChild(details);
+            return details;
+        }}
+
+        breakdownData.forEach(dev => {{
+            bdList.appendChild(createDeviceElement(dev));
         }});
 
         // Progressive Multi-level Expand/Collapse Functions
@@ -1181,10 +1224,65 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             .selectAll("line")
             .data(links)
             .join("line")
-            .attr("stroke", d => d.health === 'critical' ? '#ef4444' : '#64748b')
-            .attr("stroke-width", d => d.health === 'critical' ? 3 : 1.5)
-            .attr("stroke-dasharray", d => d.health === 'critical' ? "5,5" : "none")
-            .attr("stroke-opacity", 0.6);
+            .attr("stroke", d => {{
+               if(d.health === 'critical' || d.health === 'red') return '#ef4444';
+               if(d.health === 'unknown') return '#9ca3af';
+               return '#64748b';
+            }})
+            .attr("stroke-width", d => (d.health === 'critical' || d.health === 'red') ? 3 : 1.5)
+            .attr("stroke-dasharray", d => {{
+               if(d.health === 'critical' || d.health === 'red') return "5,5";
+               if(d.health === 'unknown') return "5,5";
+               return "none";
+            }})
+            .attr("stroke-opacity", 0.6)
+            .style("cursor", "pointer")
+            .on("click", (event, d) => {{
+                // Find source device
+                const sId = typeof d.source === 'object' ? d.source.id : d.source;
+                const tId = typeof d.target === 'object' ? d.target.id : d.target;
+
+                const sDev = breakdownData.find(x => x.device === sId);
+                const tDev = breakdownData.find(x => x.device === tId);
+
+                const div = document.createElement('div');
+                div.innerHTML = `<p style="margin-bottom:15px; text-align:center;">Link Details: <strong>${{sId}}</strong> &harr; <strong>${{tId}}</strong></p>`;
+
+                if(sDev) {{
+                    const n = sDev.neighbors.find(x => x.name === tId);
+                    if(n) {{
+                        const el = createNeighborElement(n);
+                        el.open = true; // Expand
+                        el.querySelectorAll('details').forEach(d => d.open = true);
+                        const label = document.createElement('div');
+                        label.innerHTML = `<strong>${{sId}} View:</strong>`;
+                        label.style.marginBottom = "5px";
+                        div.appendChild(label);
+                        div.appendChild(el);
+                    }}
+                }}
+
+                if(tDev) {{
+                    const n = tDev.neighbors.find(x => x.name === sId);
+                    if(n) {{
+                        const el = createNeighborElement(n);
+                        el.open = true;
+                        el.querySelectorAll('details').forEach(d => d.open = true);
+                        const label = document.createElement('div');
+                        label.innerHTML = `<strong style="display:block; margin-top:15px; margin-bottom:5px;">${{tId}} View:</strong>`;
+                        div.appendChild(label);
+                        div.appendChild(el);
+                    }}
+                }}
+
+                showContentModal('Link Interaction Details', div);
+            }});
+
+        // Calculate Critical Nodes (Red Status)
+        const criticalNodes = new Set();
+        if(csvData['port_errors']) {{
+             csvData['port_errors'].forEach(e => criticalNodes.add(e.device));
+        }}
 
         const node = svg.append("g")
             .selectAll("circle")
@@ -1198,14 +1296,32 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 if(d.group === 'superspine') return '#ef4444';
                 return '#9ca3af';
             }})
-            .attr("stroke", "#ffffff")
+            .attr("stroke", d => {{
+                if(criticalNodes.has(d.id)) return '#ef4444';
+                return '#ffffff';
+            }})
             .attr("stroke-width", 2)
+            .attr("stroke-dasharray", d => {{
+               if(d.group === 'superspine' || criticalNodes.has(d.id)) return "3,1";
+               return "none";
+            }})
+            .style("cursor", "pointer")
+            .on("click", (event, d) => {{
+                const dev = breakdownData.find(x => x.device === d.id);
+                if(dev) {{
+                    const el = createDeviceElement(dev);
+                    el.open = true; // Expand main device
+                    showContentModal(dev.device + ' Details', el);
+                }} else {{
+                    showContentModal(d.id, document.createTextNode('No details available for this node.'));
+                }}
+            }})
             .call(d3.drag()
                 .on("start", dragstarted)
                 .on("drag", dragged)
                 .on("end", dragended));
 
-        node.append("title").text(d => `${{d.id}}\\nRole: ${{d.group}}`);
+        node.append("title").text(d => d.id + "\\nRole: " + d.group);
 
         const labels = svg.append("g")
             .selectAll("text")
@@ -1219,7 +1335,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
         function updateGraphColors(linkColor) {{
             // Update link color for non-critical links
-            link.attr("stroke", d => d.health === 'critical' ? '#ef4444' : linkColor);
+            link.attr("stroke", d => {{
+               if(d.health === 'critical' || d.health === 'red') return '#ef4444';
+               if(d.health === 'unknown') return '#9ca3af';
+               return linkColor;
+            }});
 
             // Update label text color based on mode
             const textColor = document.body.classList.contains('light-mode') ? '#334155' : '#e2e8f0';
@@ -1317,14 +1437,14 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Switch</th>';
             matrixNodes.forEach(n => {{
                 let color = n.group === 'superspine' ? '#ef4444' : n.group === 'spine' ? '#f59e0b' : '#10b981';
-                html += `<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ${{color}}; width: 20px; white-space: nowrap;">${{n.id}}</div></th>`;
+                html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ' + color + '; width: 20px; white-space: nowrap;">' + n.id + '</div></th>';
             }});
             html += '</tr></thead><tbody>';
 
             // Rows
             matrixNodes.forEach(row => {{
                 let rowColor = row.group === 'superspine' ? '#ef4444' : row.group === 'spine' ? '#f59e0b' : '#10b981';
-                html += `<tr><td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: ${{rowColor}}; border: 1px solid var(--border-color); white-space: nowrap;">${{row.id}}</td>`;
+                html += '<tr><td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: ' + rowColor + '; border: 1px solid var(--border-color); white-space: nowrap;">' + row.id + '</td>';
 
                 matrixNodes.forEach(col => {{
                     const count = matrix[row.id][col.id];
@@ -1339,9 +1459,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                         // Heatmap intensity
                         const intensity = Math.min(count / 12, 1);
                         if (document.body.classList.contains('light-mode')) {{
-                             bg = `rgba(100, 116, 139, ${{0.2 + (intensity * 0.8)}})`;
+                             bg = 'rgba(100, 116, 139, ' + (0.2 + (intensity * 0.8)) + ')';
                         }} else {{
-                             bg = `rgba(148, 163, 184, ${{0.2 + (intensity * 0.7)}})`;
+                             bg = 'rgba(148, 163, 184, ' + (0.2 + (intensity * 0.7)) + ')';
                         }}
                         text = document.body.classList.contains('light-mode') ? '#fff' : '#000';
                         weight = 'bold';
@@ -1350,7 +1470,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     }}
 
                     const cellContent = row.id === col.id ? '·' : (count > 0 ? count : '·');
-                    html += `<td style="background: ${{bg}}; color: ${{text}}; font-weight: ${{weight}}; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">${{cellContent}}</td>`;
+                    html += '<td style="background: ' + bg + '; color: ' + text + '; font-weight: ' + weight + '; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">' + cellContent + '</td>';
                 }});
                 html += '</tr>';
             }});
@@ -1417,7 +1537,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em;">';
 
             // Header
-            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Host \\ Leaf</th>';
+            html += '<thead><tr><th style="background: var(--th-bg); padding: 8px; text-align: left;">Host / Leaf</th>';
             leafNodes.forEach(n => {{
                 html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: #10b981; width: 20px; white-space: nowrap;">' + n.id + '</div></th>';
             }});
@@ -1447,7 +1567,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     }}
 
                     const cellContent = count > 0 ? count : '·';
-                    html += `<td style="background: ${{bg}}; color: ${{text}}; font-weight: ${{weight}}; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">${{cellContent}}</td>`;
+                    html += '<td style="background: ' + bg + '; color: ' + text + '; font-weight: ' + weight + '; text-align: center; border: 1px solid var(--border-color); padding: 4px; min-width: 25px;">' + cellContent + '</td>';
                 }});
                 html += '</tr>';
             }});
