@@ -137,13 +137,15 @@ def _build_topology_json(devices, links):
         t_role = "unknown"
         if l['target'] in devices: t_role = devices[l['target']]['role']
 
-        # Calculate health
-        health = l.get('health')
-        if not health:
-             # Calculate dynamically
-             # Note: calculate_link_status_color expects a dict with 'details'
-             c = calculate_link_status_color(l)
-             health = 'critical' if c == 'red' else c
+        # Always recalculate health based on detailed error statistics
+        # This ensures links with errors (drops, FEC errors, etc.) are properly marked
+        # even if they are operationally 'up'
+        c = calculate_link_status_color(l)
+        health = 'red' if c == 'red' else ('yellow' if c == 'yellow' else 'green')
+
+        # Check if link was marked as ignored due to host exceptions
+        if l.get('health') == 'ignored':
+            health = 'ignored'
 
         # Override for unknown nodes
         if s_role == 'unknown' or t_role == 'unknown':
@@ -1302,7 +1304,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             }})
             .attr("stroke-width", 2)
             .attr("stroke-dasharray", d => {{
-               if(d.group === 'superspine' || criticalNodes.has(d.id)) return "3,1";
+               // Only apply dashed border to nodes with RED status (port errors)
+               if(criticalNodes.has(d.id)) return "3,1";
                return "none";
             }})
             .style("cursor", "pointer")
