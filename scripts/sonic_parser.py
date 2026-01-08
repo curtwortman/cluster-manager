@@ -973,6 +973,12 @@ def main():
             sys.exit(1)
         parse_xcvr(sys.argv[2], sys.argv[3])
 
+    elif command == "bgp":
+        if len(sys.argv) != 4:
+            print("Usage: sonic_parser.py bgp <input> <output>")
+            sys.exit(1)
+        parse_bgp(sys.argv[2], sys.argv[3])
+
     elif command == "pfc_config":
         if len(sys.argv) != 4:
             print("Usage: sonic_parser.py pfc_config <input> <output>")
@@ -985,5 +991,86 @@ def main():
         sys.exit(1)
 
 
+
+def parse_bgp(input_file, output_file):
+    """Parse BGP summary output and extract neighbor statistics."""
+    import re
+    
+    try:
+        with open(input_file, 'r') as f:
+            content = f.read()
+    except:
+        # If file doesn't exist or can't be read, create empty output
+        with open(output_file, 'w') as f:
+            json.dump({'total_neighbors': 0, 'established': 0, 'idle': 0, 'neighbors': []}, f, indent=2)
+        return
+    
+    # Initialize result
+    result = {
+        'total_neighbors': 0,
+        'established': 0,
+        'idle': 0,
+        'active': 0,
+        'connect': 0,
+        'neighbors': []
+    }
+    
+    # Parse summary line if available
+    for line in content.split('\n'):
+        if 'BGP Neighbors: Total configured=' in line or 'Total configured=' in line:
+            match = re.search(r'Total configured=(\d+), Established=(\d+)', line)
+            if match:
+                result['total_neighbors'] = int(match.group(1))
+                result['established'] = int(match.group(2))
+    
+    # Parse individual neighbor lines from table
+    in_table = False
+    for line in content.split('\n'):
+        # Look for table header
+        if 'Neighbor' in line or 'Neighbhor' in line:  # Note: SONiC has typo sometimes
+            in_table = True
+            continue
+        
+        if in_table and 'Ethernet' in line:
+            parts = line.split()
+            if len(parts) >= 10:
+                neighbor = {
+                    'interface': parts[0],
+                    'version': parts[1],
+                    'as': parts[2],
+                    'msg_rcvd': parts[3],
+                    'msg_sent': parts[4],
+                    'state': parts[-2],
+                    'pfx_rcd': parts[-1]
+                }
+                
+                # Count by state
+                state = parts[-2].lower()
+                if state == 'idle':
+                    result['idle'] += 1
+                elif state == 'active':
+                    result['active'] += 1
+                elif state == 'connect':
+                    result['connect'] += 1
+                # Established neighbors have a number in state position, not a word
+                elif state.isdigit():
+                    neighbor['state'] = 'Established'
+                    neighbor['pfx_rcd'] = state
+                
+                result['neighbors'].append(neighbor)
+    
+    # Recalculate stats from parsed neighbors (more accurate than summary line)
+    result['established'] = len([n for n in result['neighbors'] if n.get('state') == 'Established'])
+    result['idle'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'idle'])
+    result['active'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'active'])
+    result['connect'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'connect'])
+    result['total_neighbors'] = len([n for n in result['neighbors'] if n.get('as') != '0'])
+    
+    # Write result
+    with open(output_file, 'w') as f:
+        json.dump(result, f, indent=2)
+
+
 if __name__ == "__main__":
     main()
+

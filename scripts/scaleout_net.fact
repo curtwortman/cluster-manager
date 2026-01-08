@@ -16,6 +16,32 @@ fw_json=$(nicctl show version firmware --json --detail 2>/dev/null || echo '{}')
 host_sw_json=$(nicctl show version host-software --json 2>/dev/null || echo '{}')
 stats_json=$(nicctl show port statistics --json 2>/dev/null || echo '{}')
 
+# Capture ethtool pause parameters for all interfaces
+# Output format: JSON map { "iface": "output_string" }
+ethtool_pause_json=$(python3 -c "
+import json
+import subprocess
+import glob
+import os
+
+data = {}
+for iface in os.listdir('/sys/class/net'):
+    if iface == 'lo': continue
+    try:
+        # Try finding ethtool or use absolute path
+        cmd = ['ethtool', '-a', iface]
+        # Ensure path includes /usr/sbin
+        env = os.environ.copy()
+        env['PATH'] = env.get('PATH', '') + ':/usr/sbin:/sbin'
+
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if res.returncode == 0:
+            data[iface] = res.stdout
+    except:
+        pass
+print(json.dumps(data))
+")
+
 # Capture generic interface mapping info
 # We use a small python script to gather this because shell parsing ip/sysfs is brittle
 map_json=$(python3 -c "
@@ -38,6 +64,9 @@ def get_ip_address(ifname):
     except:
         return 'N/A'
 
+
+
+
 def get_mac_address(ifname):
     try:
         with open(f'/sys/class/net/{ifname}/address', 'r') as f:
@@ -45,38 +74,76 @@ def get_mac_address(ifname):
     except:
         return 'N/A'
 
+def get_numa_node(iface):
+    try:
+        with open(f'/sys/class/net/{iface}/device/numa_node', 'r') as f:
+            node = f.read().strip()
+            return int(node) if int(node) >= 0 else 0 # Handle -1 as 0
+    except:
+        return 'N/A'
+
+def get_pcie_info(pci_path):
+    try:
+        # Simplistic: read max_link_speed and max_link_width if available
+        # /sys/bus/pci/devices/.../max_link_speed
+        speed_path = os.path.join(pci_path, 'max_link_speed')
+        width_path = os.path.join(pci_path, 'max_link_width')
+
+        speed = "Unknown"
+        width = "Unknown"
+
+        if os.path.exists(speed_path):
+            with open(speed_path, 'r') as f: speed = f.read().strip()
+        if os.path.exists(width_path):
+            with open(width_path, 'r') as f: width = f.read().strip()
+
+        return f'{speed} x{width}'
+    except:
+        return 'N/A'
+
 interfaces = []
-for pci_path in glob.glob('/sys/bus/pci/devices/*'):
+for iface in os.listdir('/sys/class/net'):
+    # skip loopback
+    if iface == 'lo': continue
+
+    # Check if physical (has device link)
+    dev_link = f'/sys/class/net/{iface}/device'
+    if not os.path.exists(dev_link):
+        continue
+
+    pci_path = os.path.realpath(dev_link)
     pci_bus = os.path.basename(pci_path)
-    # Check if network device
-    net_path = os.path.join(pci_path, 'net')
-    if os.path.exists(net_path):
-        for iface in os.listdir(net_path):
-            driver = 'unknown'
-            driver_link = os.path.join(pci_path, 'driver')
-            if os.path.exists(driver_link):
-                driver = os.path.basename(os.readlink(driver_link))
 
-            # Find RDMA device
-            rdma_dev = 'N/A'
-            infiniband_path = os.path.join(pci_path, 'infiniband')
-            # Sometimes it's in net/iface/device/infiniband... just check pci root for robustness
-            if os.path.exists(infiniband_path):
-                ib_devs = os.listdir(infiniband_path)
-                if ib_devs:
-                    rdma_dev = ib_devs[0]
+    driver = 'unknown'
+    driver_link = os.path.join(pci_path, 'driver')
+    if os.path.exists(driver_link):
+        driver = os.path.basename(os.readlink(driver_link))
 
-            ip = get_ip_address(iface)
-            mac = get_mac_address(iface)
+    # Find RDMA device
+    rdma_dev = 'N/A'
+    infiniband_path = os.path.join(pci_path, 'infiniband')
+    # Sometimes it's in net/iface/device/infiniband...
+    # But often checking pci root for 'infiniband' folder works for Mellanox
+    if os.path.exists(infiniband_path):
+        ib_devs = os.listdir(infiniband_path)
+        if ib_devs:
+            rdma_dev = ib_devs[0]
 
-            interfaces.append({
-                'iface': iface,
-                'pci': pci_bus,
-                'driver': driver,
-                'rdma_dev': rdma_dev,
-                'ip': ip,
-                'mac': mac
-            })
+    ip = get_ip_address(iface)
+    mac = get_mac_address(iface)
+    numa = get_numa_node(iface)
+    pcie = get_pcie_info(pci_path)
+
+    interfaces.append({
+        'iface': iface,
+        'pci': pci_bus,
+        'driver': driver,
+        'rdma_dev': rdma_dev,
+        'ip': ip,
+        'mac': mac,
+        'numa_node': numa,
+        'pcie_link': pcie
+    })
 
 def get_bonding_info():
     bonds = {}
@@ -150,6 +217,11 @@ except:
     lshw = []
 
 try:
+    pause_params = json.loads('''$ethtool_pause_json''')
+except:
+    pause_params = {}
+
+try:
     map_data = json.loads('''$map_json''')
     if isinstance(map_data, list):
         interfaces = map_data
@@ -169,6 +241,7 @@ fact = {
     },
     'port_stats': stats,
     'lshw_businfo': lshw,
+    'pause_params': pause_params,
     'interfaces': interfaces,
     'bonding': bonding
 }

@@ -759,6 +759,110 @@ class FabricValidator:
                 'status': status
             })
 
+    def validate_bgp_sessions(self):
+        """Validate BGP session health across spine switches."""
+        self.bgp_checks = []
+        self.bgp_link_mismatches = []  # Track interfaces with links but no BGP
+
+        # Iterate through switch devices and check BGP data from metadata
+        for dev, d_data in self.model.devices.items():
+            if d_data.get('role') not in ['spine', 'superspine']:
+                continue
+
+            try:
+                # Extract BGP data from device metadata
+                bgp_data = d_data.get('metadata', {}).get('bgp', {})
+
+                if not bgp_data or not isinstance(bgp_data, dict):
+                    # No BGP data available for this device
+                    continue
+
+                total_neighbors = bgp_data.get('total_neighbors', 0)
+                established = bgp_data.get('established', 0)
+                idle_count = bgp_data.get('idle', 0)
+
+                # Get list of idle interfaces for reporting
+                neighbors = bgp_data.get('neighbors', [])
+                idle_neighbors = [n.get('interface', '') for n in neighbors if n.get('state', '').lower() == 'idle']
+
+                # NEW: Cross-reference with physical links
+                # Get all interfaces that have physical connectivity
+                physical_interfaces = set()
+                for link in self.model.links:
+                    if link['source'] == dev:
+                        physical_interfaces.add(link['source_port'])
+                    if link['target'] == dev:
+                        physical_interfaces.add(link['target_port'])
+
+                # Get all interfaces that have BGP neighbors (AS != 0)
+                bgp_interfaces = set(n.get('interface', '') for n in neighbors if n.get('as') != '0')
+
+                # Find interfaces with physical links but NO BGP session
+                missing_bgp = physical_interfaces - bgp_interfaces
+
+                if missing_bgp:
+                    self.bgp_link_mismatches.append({
+                        'device': dev,
+                        'interfaces': sorted(list(missing_bgp), key=lambda x: int(''.join(filter(str.isdigit, x)) or '0')),
+                        'count': len(missing_bgp)
+                    })
+
+                # Calculate status
+                status = '✅ PASS'
+                details = f'{established}/{total_neighbors} sessions established'
+
+                if idle_count > 0:
+                    status = '⚠️ WARN'
+                    details = f'{established}/{total_neighbors} established, {idle_count} unconfigured (AS 0)'
+
+                # Factor in link-BGP mismatches
+                if missing_bgp:
+                    status = '❌ FAIL'
+                    details = f'{established}/{total_neighbors} established, {len(missing_bgp)} links missing BGP'
+
+                if total_neighbors > 0:
+                    pct = (established / total_neighbors * 100) if total_neighbors else 0
+                    if pct < 80:
+                        status = '❌ FAIL'
+                        if missing_bgp:
+                            details = f'{established}/{total_neighbors} established ({pct:.0f}%), {len(missing_bgp)} links missing BGP'
+                        else:
+                            details = f'{established}/{total_neighbors} established ({pct:.0f}%), {idle_count} unconfigured'
+
+                self.bgp_checks.append({
+                    'device': dev,
+                    'status': status,
+                    'details': details,
+                    'total': total_neighbors,
+                    'established': established,
+                    'idle': idle_count,
+                    'missing_bgp_count': len(missing_bgp),
+                    'idle_interfaces': idle_neighbors[:10]  # Limit to first 10
+                })
+
+            except Exception as e:
+                self.bgp_checks.append({
+                    'device': dev,
+                    'status': '⚠️ ERROR',
+                    'details': f'Failed to parse BGP data: {str(e)}',
+                    'total': 0,
+                    'established': 0,
+                    'idle': 0,
+                    'missing_bgp_count': 0
+                })
+
+        # If no BGP data was found for any device, add a skip entry
+        if not self.bgp_checks:
+            self.bgp_checks.append({
+                'device': 'N/A',
+                'status': '⚠️ SKIP',
+                'details': 'No BGP data available - BGP may not be configured',
+                'total': 0,
+                'established': 0,
+                'idle': 0,
+                'missing_bgp_count': 0
+            })
+
     def audit_congestion_management(self):
         """Audit DCQCN, PFC, and Headroom configurations."""
         self.congestion_checks = []
@@ -804,6 +908,7 @@ class FabricValidator:
         self.validate_physical_layer()
         self.validate_topology_consistency()
         self.validate_capacity()
+        self.validate_bgp_sessions()  # NEW
         self.audit_congestion_management() # NEW
         self.analyze_minimum_graph_difference() # NEW
 
@@ -890,6 +995,13 @@ class FabricValidator:
         congestion_skip = sum(1 for c in getattr(self, 'congestion_checks', []) if "SKIP" in c['status'])
         congestion_status = "⚠️ SKIP" if congestion_skip > 0 else "✅ PASS"
 
+        # V2: BGP Session Status
+        bgp_checks = getattr(self, 'bgp_checks', [])
+        bgp_total = len(bgp_checks)
+        bgp_fail = sum(1 for c in bgp_checks if "❌" in c['status'])
+        bgp_warn = sum(1 for c in bgp_checks if "⚠️" in c['status'])
+        bgp_status = "✅ PASS" if bgp_fail == 0 and bgp_warn == 0 else ("⚠️ WARN" if bgp_fail == 0 else "❌ FAIL")
+
         # Get config issues from model
         all_raw_issues = self.model.summary.get('issues', [])
         config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
@@ -903,6 +1015,7 @@ class FabricValidator:
         content += f"| Architecture & Rail Topology | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} | See [Rail Topology](#rail-topology) |\n"
         content += f"| Cable Swap Detection | {swap_status} | - | - | {len(swap_issues)} | See [Cable Swap Analysis](#cable-swap-analysis) |\n"
         content += f"| Topology Validation | {connectivity_status} | {connectivity_pass} | {connectivity_warn} | {connectivity_fail} | See [Topology Validation](#topology-validation) |\n"
+        content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
         content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
         content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
         content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
@@ -935,6 +1048,71 @@ class FabricValidator:
                  content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
         else:
              content += "✅ **No Issues Detected**\n"
+
+        # ==============================================================================
+        # Section: BGP Configuration (NEW)
+        # ==============================================================================
+        content += "\n---\n\n"
+        content += "## BGP Configuration\n\n"
+        content += "Validation of BGP routing session health across spine and superspine switches.\n\n"
+
+        if getattr(self, 'bgp_checks', []):
+            content += "> [!WARNING]\n"
+            content += "> Unconfigured or idle BGP sessions will severely impact load distribution across ECMP paths, "
+            content += "leading to congestion, packet drops, and degraded application performance. "
+            content += "All fabric uplinks should have active BGP sessions established.\n\n"
+
+            content += "| Device | Status | Total Sessions | Established | Idle/Unconfigured | Details |\n"
+            content += "|---|---|---|---|---|---|\n"
+            for c in self.bgp_checks:
+                idle_str = f"{c.get('idle', 0)}" if c.get('idle', 0) > 0 else '-'
+                content += f"| {c['device']} | {c['status']} | {c.get('total', 0)} | {c.get('established', 0)} | {idle_str} | {c['details']} |\n"
+
+            # Add link-BGP mismatch section if any found
+            if getattr(self, 'bgp_link_mismatches', []):
+                content += "\n### ❌ Physical Links Missing BGP Sessions\n\n"
+                content += "The following interfaces have physical connectivity (LLDP neighbors detected) but NO BGP session configured:\n\n"
+                content += "| Device | Missing BGP Interfaces | Count |\n"
+                content += "|---|---|---|\n"
+                for mismatch in self.bgp_link_mismatches:
+                    interfaces_str = ', '.join(mismatch['interfaces'][:10])
+                    if len(mismatch['interfaces']) > 10:
+                        interfaces_str += f", ... (+{len(mismatch['interfaces'])-10} more)"
+                    content += f"| **{mismatch['device']}** | {interfaces_str} | {mismatch['count']} |\n"
+                content += "\n"
+                content += "> [!CAUTION]\n"
+                content += "> **Critical Issue**: These interfaces have physical layer connectivity but are NOT participating in BGP routing. \n"
+                content += "> This will cause asymmetric routing, suboptimal ECMP load distribution, and potential packet drops.\n\n"
+
+
+            # Add recommendations if there are issues
+            issues_found = [c for c in self.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
+            if issues_found:
+                content += "\n**💡 Recommendations:**\n\n"
+                content += "1. **Configure Missing BGP Neighbors**: Interfaces showing `AS 0` indicate unconfigured BGP sessions\n"
+                content += "   - Review BGP configuration: `vtysh -c 'show run bgp'`\n"
+                content += "   - Verify peer IP addresses and AS numbers\n"
+                content += "   - Check interface IP configuration: `show ip interface`\n\n"
+
+                content += "2. **Troubleshoot Idle Sessions**: Active BGP peers stuck in Idle state\n"
+                content += "   - Verify IP connectivity to peer: `ping <peer-ip>`\n"
+                content += "   - Check BGP daemon status: `docker ps | grep bgp`\n"
+                content += "   - Review BGP logs: `show logging | grep -i bgp`\n"
+                content += "   - Confirm no firewall blocking TCP port 179\n\n"
+
+                content += "3. **Impact Assessment**:\n"
+                content += "   - **Load Distribution**: Missing BGP sessions reduce available ECMP paths\n"
+                content += "   - **Packet Drops**: Traffic concentrated on fewer links causes congestion\n"
+                content += "   - **Performance**: Application latency increases due to buffer fills\n"
+                content += "   - **Resilience**: Network has reduced redundancy in case of link failures\n\n"
+
+                content += "4. **Verification After Fix**:\n"
+                content += "   - Confirm sessions are established: `vtysh -c 'show ip bgp summary'`\n"
+                content += "   - Verify route exchange: `vtysh -c 'show ip bgp neighbors <peer> routes'`\n"
+                content += "   - Check ECMP path count: `ip route show | grep nexthop`\n"
+                content += "   - Monitor link utilization: `show interfaces counters rates`\n\n"
+        else:
+            content += "✅ **No BGP data available** - Run `switch_debug.yaml` to collect BGP session information\n\n"
 
         # ==============================================================================
         # Section: Congestion Audit (V2)

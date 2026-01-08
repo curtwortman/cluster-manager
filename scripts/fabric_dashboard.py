@@ -868,7 +868,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     color = '#9ca3af'; // Grey
                 }}
 
-                html += '<th style="background: var(--th-bg); padding: 12px 6px; text-align: center; border: 1px solid var(--border-color); writing-mode: vertical-rl; transform: rotate(180deg); height: 160px; white-space: nowrap; color: ' + color + '; font-weight: bold;">' + leaf + '</th>';
+                html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; height: 120px; border: 1px solid var(--border-color);"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ' + color + '; width: 20px; white-space: nowrap; margin: 0 auto; font-weight: bold;">' + leaf + '</div></th>';
             }});
             html += '</tr></thead><tbody>';
 

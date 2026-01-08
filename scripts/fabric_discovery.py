@@ -431,13 +431,15 @@ def analyze_fabric(hostvars):
             wred_data = vars.get('switch_wred_data', {})
             xcvr_data = vars.get('switch_xcvr_data', {})
             pfc_config = vars.get('switch_pfc_config', [])
+            bgp_data = vars.get('switch_bgp_data', {})
 
             metadata = {
                 'ports': port_matrix,
                 'buffers': buffer_data,
                 'wred': wred_data,
                 'xcvr': xcvr_data,
-                'pfc': pfc_config
+                'pfc': pfc_config,
+                'bgp': bgp_data
             }
             model.add_device(hostname, role, mgmt_ip, metadata)
 
@@ -470,6 +472,9 @@ def analyze_fabric(hostvars):
                             port_stats['TX BPS'] = p.get('TX_BPS', '0')
                             port_stats['RX Util'] = p.get('RX_UTIL', '0')
                             port_stats['TX Util'] = p.get('TX_UTIL', '0')
+
+                            # Capture Alias
+                            details['Alias'] = p.get('alias', '')
                             break
 
                     details = {}
@@ -485,11 +490,12 @@ def analyze_fabric(hostvars):
 
                     # Port Details
                     port_details = {
-                        'Interface': local_if,
                         'Remote Port': remote_port,
                         'Remote Description': neighbor.get('remote_desc', 'N/A'),
                         'Speed': speed,
-                        'Status': status
+                        'Status': status,
+                        'Device': hostname,
+                        'Alias': details.get('Alias', '')
                     }
                     details['Switch Port'] = port_details
 
@@ -1766,21 +1772,26 @@ def generate_fabric_topology(model, output_dir):
     with open(path, 'w') as f:
         f.write(content)
 
-def generate_dot_topology(model, output_dir):
+def generate_dot_topology(model, output_dir, ignored_hosts=None):
     """
     Generate Graphviz DOT file for topology visualization.
 
     Args:
+    Args:
         model: FabricModel instance containing devices and links
         output_dir: Directory where the DOT file will be saved
+        ignored_hosts: List of hostnames to exclude from the topology
     """
     dot_path = os.path.join(output_dir, "fabric_topology.dot")
+
+    if ignored_hosts is None: ignored_hosts = []
 
     with open(dot_path, 'w') as f:
         f.write("digraph fabric {\n")
         f.write("  rankdir=TB;\n")
-        f.write("  ranksep=2.0;\n")
-        f.write("  nodesep=0.8;\n")
+        f.write("  dpi=300;\n")
+        f.write("  ranksep=3.0;\n")
+        f.write("  nodesep=1.0;\n")
         f.write("  label=\"Topology Diagram\";\n")
         f.write("  labelloc=\"t\";\n")
         f.write("  labeljust=\"c\";\n")
@@ -1810,6 +1821,9 @@ def generate_dot_topology(model, output_dir):
         # First pass: identify rails and non-host devices
         for node, data in model.devices.items():
             role = data['role']
+            if node in ignored_hosts: continue # Skip ignored nodes
+
+            # Identify Rail grouping
             rail_match = re.search(r'Rail(\d+)', node, re.I)
 
             if rail_match:
@@ -1887,7 +1901,9 @@ def generate_dot_topology(model, output_dir):
 
             # Define SSP node styling - Red for Superspines
             for node in ssp_nodes:
-                f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{node}"];\n')
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{node}\\n{ip}" if ip else node
+                f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{label_text}"];\n')
 
             # Add invisible edges for ordering: spacer -> SSPs -> spacer
             f.write(f'  invisible_left -> "{ssp_nodes[0]}" [style=invis];\n')
@@ -1932,7 +1948,10 @@ def generate_dot_topology(model, output_dir):
                 else:
                     fill_color = "#ffffff"
                     border_color = "#999999"
-                f.write(f'    "{node}" [fillcolor="{fill_color}", color="{border_color}", penwidth=1.5, label="{node}"];\n')
+
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{node}\\n{ip}" if ip else node
+                f.write(f'    "{node}" [fillcolor="{fill_color}", color="{border_color}", penwidth=1.5, label="{label_text}"];\n')
 
             # Force spine rank
             if spines:
@@ -1976,7 +1995,9 @@ def generate_dot_topology(model, output_dir):
 
             # Define host nodes - Blue for Hosts
             for node in nodes:
-                f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{shorten(node)}"];\n')
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{label_text}"];\n')
 
             # Force all hosts on same rank
             f.write("    { rank=same; ")
@@ -2000,7 +2021,9 @@ def generate_dot_topology(model, output_dir):
 
             # Define node styling - yellow/gold for management nodes
             for node in sorted(standalone_nodes):
-                f.write(f'  "{node}" [fillcolor="#fff3cd", color="#ffc107", penwidth=1.5, fontsize=9, label="{shorten(node)}"];\n')
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                f.write(f'  "{node}" [fillcolor="#fff3cd", color="#ffc107", penwidth=1.5, fontsize=9, label="{label_text}"];\n')
 
             # Add invisible edges for centering
             first_node = sorted(standalone_nodes)[0]
@@ -2012,32 +2035,68 @@ def generate_dot_topology(model, output_dir):
                     f.write(f'  "{cnodes[i]}" -> "{cnodes[i+1]}" [style=invis];\n')
             f.write(f'  "{last_node}" -> invisible_center_right [style=invis];\n')
 
-        # Aggregate Edges
-        edge_map = defaultdict(lambda: {'count': 0, 'health': 'healthy'})
+        # Group links by (src, dst) pair to merge edges
+        edge_groups = defaultdict(list)
         for l in model.links:
             src, dst = l['source'], l['target']
 
-            # Safely get roles to avoid KeyError
+            # Skip edges involving ignored nodes
+            if src in ignored_hosts or dst in ignored_hosts: continue
+
             role1 = model.devices.get(src, {}).get('role', 'unknown')
             role2 = model.devices.get(dst, {}).get('role', 'unknown')
 
+            # Canonicalize direction based on rank
             r1, r2 = role_rank.get(role1, 99), role_rank.get(role2, 99)
             if r1 > r2: src, dst = dst, src
-            key = (src, dst)
-            edge_map[key]['count'] += 1
-            if l.get('health') == 'critical': edge_map[key]['health'] = 'critical'
 
-        for (src, dst), info in edge_map.items():
-            # Health-based coloring: red for critical, grey otherwise
-            color = "#dd0000" if info['health'] == 'critical' else "#666666"
-            label = f"x{info['count']}" if info['count'] > 1 else ""
-            # Generic edge styling: dashed for edges to/from external or unknown nodes
+            edge_groups[(src, dst)].append(l)
+
+        for (src, dst), links in edge_groups.items():
+            combined_labels = []
+            has_critical = False
             src_role = model.devices.get(src, {}).get('role', 'unknown')
             dst_role = model.devices.get(dst, {}).get('role', 'unknown')
+
+            for l in links:
+                # Extract Stats
+                details = l.get('details', {})
+                stats = details.get('Switch Statistics', {})
+                port_info = details.get('Switch Port', {})
+
+                # Determine Interface, Device, Alias
+                iface = port_info.get('Interface', 'Unknown')
+                dev = port_info.get('Device', 'Unknown')
+
+                if iface == 'Unknown':
+                     iface = l['source_port']
+                     dev = l['source']
+
+                rx_drp = stats.get('RX Drop', '0')
+                rx_ok = stats.get('RX OK', '0')
+                tx_drp = stats.get('TX Drop', '0')
+                tx_ok = stats.get('TX OK', '0')
+
+                # Single line format as requested: "1 line per link"
+                # Compact format: Dev:Intf D:R0/T0 OK:R100/T100 ?
+                # Or keep full keys: RxD:..
+                # Let's try: Dev:Intf RxD:.. RxO:.. TxD:.. TxO:..
+                line = f"{dev}:{iface} RxD:{rx_drp} RxO:{rx_ok} TxD:{tx_drp} TxO:{tx_ok}"
+                combined_labels.append(line)
+
+                # Check Health
+                if l.get('status', '').lower() != 'up': has_critical = True
+                if int(rx_drp) > 0 or int(tx_drp) > 0: has_critical = True
+
+            # Construct Aggregate Label
+            # Use \l for left alignment
+            label = "\\l".join(combined_labels) + "\\l" # Trailing \l for last line alignment
+
+            color = "#dd0000" if has_critical else "#666666"
             style = "dashed" if src_role in ['unknown', 'external'] or dst_role in ['unknown', 'external'] else "solid"
-            # Label positioning: labeldistance=0 positions label directly on the edge at midpoint
-            #f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", arrowhead=normal, arrowsize=0.6, penwidth=0.9, fontcolor="#444444", labelfloat=true, labeldistance=0];\n')
-            f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", arrowhead=normal, arrowsize=0.6, penwidth=0.9, fontcolor="#444444", labelfloat=false, labeldistance=0];\n')
+
+            # Draw SINGLE edge per group
+            f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", dir="both", arrowhead="normal", arrowtail="normal", arrowsize=0.5, penwidth=0.8, fontcolor="#444444", labelfloat=false, labeldistance=0, fontsize=6];\n')
 
         f.write("}\n")
 
@@ -2087,8 +2146,12 @@ def main():
 
 
 
+    # Load exceptions for filtering
+    _, _, _, host_exceptions = _load_validation_rules(model)
+    ignored_hosts = [h for h, action in host_exceptions.items() if action.lower() == 'ignore']
+
     # Generate Graphviz DOT topology
-    generate_dot_topology(model, args.output_dir)
+    generate_dot_topology(model, args.output_dir, ignored_hosts=ignored_hosts)
 
     print(f"Fabric analysis complete!")
     print(f"Statistics:")

@@ -99,6 +99,9 @@
 
         # [v2.0] PFC Config (UEC/ROCE Validation)
         show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
+        
+        # [v2.1] BGP Session Summary (Routing Health)
+        vtysh -c 'show ip bgp summary' > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || show ip bgp summary > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || echo "BGP not available" > {{ remote_results_dir }}/bgp_summary.txt
       register: capture_out
       ignore_errors: yes
 
@@ -118,6 +121,7 @@
 
         # [v2.0] Parse New Data
         $CMD buffer $Dir/buffer_profile.txt $Dir/buffer_profile.json
+        $CMD bgp $Dir/bgp_summary.txt $Dir/bgp_summary.json
         $CMD wred $Dir/wred_policy.txt $Dir/wred_policy.json
         $CMD xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json
         $CMD pfc_config $Dir/pfc_config.txt $Dir/pfc_config.json
@@ -137,6 +141,7 @@
         - wred_policy.json
         - xcvr_detail.json
         - pfc_config.json
+        - bgp_summary.json
 
     - name: Register Switch Data
       # Read the files we just fetched into Ansible facts for the local aggregator to use
@@ -151,6 +156,7 @@
         - wred_policy.json
         - xcvr_detail.json
         - pfc_config.json
+        - bgp_summary.json
       ignore_errors: yes
 
     - name: Decode Switch Facts
@@ -161,6 +167,7 @@
         switch_wred_data: "{{ (switch_files.results[3].content | b64decode | from_json) if switch_files.results[3].content is defined else {} }}"
         switch_xcvr_data: "{{ (switch_files.results[4].content | b64decode | from_json) if switch_files.results[4].content is defined else {} }}"
         switch_pfc_config: "{{ (switch_files.results[5].content | b64decode | from_json) if switch_files.results[5].content is defined else {} }}"
+        switch_bgp_data: "{{ (switch_files.results[6].content | b64decode | from_json) if switch_files.results[6].content is defined else {} }}"
 
 - name: Aggregate, Analyze and Visualize
   hosts: localhost
