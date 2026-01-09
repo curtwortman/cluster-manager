@@ -24,6 +24,9 @@
 #   - health_check: End-to-end service health verification
 #   - summary: Display final stack summary with instructions
 
+# ----------------------------------
+# Node Metrics Installation
+# ----------------------------------
 - name: AMD GPU + NIC + Node Exporter Monitoring and Metrics Stack Installation
   hosts: ubuntu_servers
   become: yes
@@ -611,26 +614,159 @@
     # ----------------------------------
     # Install Summary
     # ----------------------------------
-    - name: Monitoring Stack Summary
+    # Summary moved to Global Section at the end of playbook
+
+# ----------------------------------
+# Switch Metrics Installation
+# ----------------------------------
+- name: SONiC Exporter Installation for Switch Servers
+  hosts: switch_servers
+  become: yes
+  vars:
+    sonic_exporter_image: stordis/sonic-exporter:main
+    sonic_exporter_port: 9101
+
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      ignore_errors: yes
+      tags: check
+
+    - name: Fail if Docker is missing
+      fail:
+        msg: "Docker is required but not installed on this switch."
+      when: docker_check.rc != 0
+      tags: check
+
+    - name: Prepare Local Docker Image (Controller)
+      block:
+        - name: Pull SONiC Exporter image locally
+          command: docker pull {{ sonic_exporter_image }}
+
+        - name: Save SONiC Exporter image to tarball
+          shell: docker save {{ sonic_exporter_image }} | gzip > /tmp/sonic-exporter.tar.gz
+          args:
+            creates: /tmp/sonic-exporter.tar.gz
+      delegate_to: localhost
+      run_once: true
+      tags: install
+
+    - name: Copy Docker image to switch
+      copy:
+        src: /tmp/sonic-exporter.tar.gz
+        dest: /tmp/sonic-exporter.tar.gz
+        mode: '0644'
+      tags: install
+
+    - name: Load Docker image on switch
+      shell: docker load < /tmp/sonic-exporter.tar.gz
+      tags: install
+
+    - name: Remove existing sonic-exporter container
+      shell: docker rm -f sonic-exporter
+      ignore_errors: yes
+      tags: install
+
+    - name: Run sonic-exporter container
+      shell: |
+        docker run -e SONIC_EXPORTER_ADDRESS="0.0.0.0" \
+          --name sonic-exporter \
+          --network=host \
+          --pid=host \
+          --privileged \
+          --restart=always \
+          -d \
+          -v /var/run/redis:/var/run/redis \
+          -v /usr/bin/vtysh:/usr/bin/vtysh \
+          -v /usr/bin/docker:/usr/bin/docker \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v /usr/bin/ntpq:/usr/bin/ntpq \
+          -v /usr/lib/x86_64-linux-gnu/:/usr/lib/x86_64-linux-gnu/ \
+          -v /usr/bin/cgexec:/usr/bin/cgexec \
+          --log-opt mode=non-blocking \
+          --log-opt max-buffer-size=4m \
+          --log-driver json-file \
+          --log-opt max-size=10m \
+          --log-opt max-file=3 \
+          --log-opt compress=true \
+          {{ sonic_exporter_image }}
+      tags: install
+
+    - name: Verify sonic-exporter is running
+      shell: docker ps | grep -q "sonic-exporter"
+      register: container_status
+      retries: 5
+      delay: 2
+      until: container_status.rc == 0
+      tags: verify
+
+    - name: Health Check SONiC Exporter Endpoint
+      shell: curl -s -o /dev/null -w "%{http_code}" http://localhost:{{ sonic_exporter_port }}/metrics
+      register: sonic_health
+      failed_when: false
+      tags: health_check
+
+    - name: Display SONiC Exporter Status
+      vars:
+        msg_text: |
+          SONiC Exporter Status: {{ 'Healthy' if sonic_health.stdout == "200" else 'Unhealthy' }}
+          Endpoint: http://{{ inventory_hostname }}:{{ sonic_exporter_port }}/metrics
       debug:
-        msg: |
-          --- Full Monitoring Installation Complete ---
-          Host: {{ inventory_hostname }}
-          IP: {{ ansible_default_ipv4.address }}
-          Endpoints:
-            - AMD GPU Exporter: http://{{ ansible_default_ipv4.address }}:{{ gpu_exporter_config.port }}/metrics
-            - AMD NIC Exporter: http://{{ ansible_default_ipv4.address }}:{{ nic_exporter_config.port }}/metrics
-            - Node Exporter: http://{{ ansible_default_ipv4.address }}:{{ node_exporter_config.port }}/metrics
-            - Prometheus: http://{{ ansible_default_ipv4.address }}:{{ prometheus_config.port }}
-            - Grafana: http://{{ ansible_default_ipv4.address }}:{{ grafana_config.port }}
-          Grafana Login:
-            - User: {{ grafana_config.admin_user }}
-            - Password: {{ grafana_config.admin_password }}
-          Dashboards:
-            - Node Exporter System Dashboard (ID: 1860)
-            - AMD GPU Dashboards (IDs: 19719, 23434)
-          Next Steps:
-            1. Access Grafana and change the default admin password
-            2. Verify Prometheus datasource under Configuration -> Data Sources
-            3. Browse dashboards under "System" and "GPU" folders
+        msg: "{{ msg_text.splitlines() }}"
+      tags: summary
+
+# ----------------------------------
+# Global Summary
+# ----------------------------------
+- name: Overall Monitoring Stack Summary
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    node_port: 9100
+    gpu_port: 5000
+    nic_port: 5001
+    switch_port: 9101
+    prom_port: 9090
+    graf_port: 3000
+
+  tasks:
+    - name: Display Consolidated Monitoring Endpoints
+      vars:
+        summary_text: |
+          ==================================================
+          FINAL MONITORING STACK SUMMARY
+          ==================================================
+
+          --- Node Metrics (Ubuntu Servers) ---
+          {% for host in groups['ubuntu_servers'] | default([]) %}
+          Host: {{ host }}
+            - Node Exporter: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ node_port }}/metrics
+            - GPU Exporter:  http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ gpu_port }}/metrics
+            - NIC Exporter:  http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ nic_port }}/metrics
+          {% endfor %}
+
+          --- Switch Metrics (SONiC Switches) ---
+          {% for host in groups['switch_servers'] | default([]) %}
+          Switch: {{ host }}
+            - SONiC Exporter: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ switch_port }}/metrics
+          {% endfor %}
+
+          --- Central Monitoring Services (Controller) ---
+          {% for host in groups['ubuntu_servers'] | default([]) %}
+            - Prometheus: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ prom_port }}
+            - Grafana:    http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ graf_port }}
+          {% endfor %}
+
+            - Grafana Login: admin / admin (Default)
+
+          --- Next Steps ---
+          1. Access Grafana at http://<controller_ip>:3000
+          2. Change default admin password required on first login
+          3. Verify 'Prometheus' datasource is working
+          4. Browse 'System' and 'GPU' dashboard folders
+          ==================================================
+      debug:
+        msg: "{{ summary_text.splitlines() }}"
       tags: summary

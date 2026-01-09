@@ -40,20 +40,62 @@ def get_safe_value(data, key):
         return val.get('value')
     return val
 
-def parse_scaleout_ip(ip):
-    """Parse ScaleOut IP address (172.x.y.z) into components."""
+def parse_scaleout_ip(ip, pattern=None):
+    """
+    Parse ScaleOut IP address into components using path pattern or standard heuristics.
+    pattern: e.g. "172.<RailSubnet>.<LeafGroup>.<HostID>"
+    """
     if not ip or ip == 'N/A': return None
     try:
         clean_ip = ip.split('/')[0]
-        octets = clean_ip.split('.')
-        if len(octets) != 4 or octets[0] != '172': return None
+        parts = clean_ip.split('.')
+        if len(parts) != 4: return None
+
+        tier = None
+        group = None
+        host = None
+
+        # Strategy 1: Use Pattern if provided
+        if pattern:
+            pat_parts = pattern.split('.')
+            if len(pat_parts) == 4:
+                # Extract Rail/Tier
+                if '<RailSubnet>' in pat_parts:
+                    idx = pat_parts.index('<RailSubnet>')
+                    tier = int(parts[idx])
+                elif pat_parts[1].isdigit(): # Fallback to Octet 2 constant
+                    tier = int(parts[1])
+
+                # Extract LeafGroup
+                if '<LeafGroup>' in pat_parts:
+                    idx = pat_parts.index('<LeafGroup>')
+                    group = int(parts[idx])
+                elif pat_parts[2].isdigit(): # Fallback to Octet 3 constant
+                    group = int(parts[2])
+
+                # Extract Host
+                if '<HostID>' in pat_parts:
+                    idx = pat_parts.index('<HostID>')
+                    host = int(parts[idx])
+                elif pat_parts[3].isdigit():
+                    host = int(parts[3])
+
+        # Strategy 2: Heuristic Fallback (Standard 172.Rail.Leaf.Host)
+        if tier is None and parts[0] == '172': tier = int(parts[1])
+        if group is None and parts[0] == '172': group = int(parts[2])
+        if host is None and parts[3].isdigit(): host = int(parts[3])
+
+        # Strategy 3: Heuristic for non-172 (assume A.Rail.Leaf.Host)
+        if tier is None and len(parts) == 4: tier = int(parts[1])
+        if group is None and len(parts) == 4: group = int(parts[2])
+
         return {
-            'tier': int(octets[1]),
-            'group': int(octets[2]),
-            'host': int(octets[3]),
+            'tier': tier,
+            'group': group,
+            'host': host,
             'raw': clean_ip
         }
-    except ValueError:
+    except Exception:
         return None
 
 def format_port_for_csv(node, raw_port, role):
@@ -601,49 +643,146 @@ def generate_dynamic_rules(model, output_dir):
             if host_link_count > 0:
                 host_nic_counts.append(host_link_count)
 
-    # Determine rail alignment based on IP subnet patterns (more semantic than alphabetical ordering)
-    # Strategy: Group RDMA devices by their primary IP subnet (second octet)
-    rdma_subnet_count = defaultdict(lambda: defaultdict(int))
+    # ---------------------------------------------------------
+    # 2. Dynamic Rail & IP Pattern Detection
+    # ---------------------------------------------------------
 
+    rdma_ips = defaultdict(list)
+    ip_samples = []
+
+    # Collect IPs for variance analysis
     for link in model.links:
         details = link.get('details', {})
         host_iface = details.get('Host Interface', {})
-
         if host_iface:
             rdma_dev = host_iface.get('RDMA Dev', 'N/A')
             ip_addr = host_iface.get('IP Address', 'N/A')
 
-            if rdma_dev != 'N/A' and ip_addr != 'N/A' and rdma_dev.startswith('ionic'):
-                # Extract subnet (second octet)
-                ip = ip_addr.split('/')[0] if '/' in ip_addr else ip_addr
-                parts = ip.split('.')
-                if len(parts) == 4:
-                    try:
-                        subnet = int(parts[1])
-                        rdma_subnet_count[rdma_dev][subnet] += 1
-                    except ValueError:
-                        pass
+            if ip_addr != 'N/A' and '.' in ip_addr:
+                 clean_ip = ip_addr.split('/')[0]
+                 if rdma_dev != 'N/A' and rdma_dev.startswith('ionic'):
+                     rdma_ips[rdma_dev].append(clean_ip)
+                 ip_samples.append(clean_ip)
+
+    # Find the octet index (1 or 2, corresponding to Octet 2 or 3) that acts as the Rail Discriminator
+    # The discriminator should have LOW variance for a single ionic_X (same rail), but HIGH variance across different ionic_X
+    best_octet_idx = 1 # Default to Octet 2
+    lowest_inconsistency = float('inf')
+
+    for idx in [1, 2]: # Check Octet 2 and 3
+        inconsistency = 0
+        valid_devs = 0
+        for r_dev, ips in rdma_ips.items():
+            if not ips: continue
+            try:
+                # Get unique values for this octet for this device
+                values = set([ip.split('.')[idx] for ip in ips if len(ip.split('.')) > idx])
+                if values:
+                    # Inconsistency = deviation from having exactly 1 subnet per device type
+                    inconsistency += (len(values) - 1)
+                    valid_devs += 1
+            except: pass
+
+        if valid_devs > 0:
+            if inconsistency < lowest_inconsistency:
+                lowest_inconsistency = inconsistency
+                best_octet_idx = idx
+            elif inconsistency == lowest_inconsistency:
+                 # Tie-breaker: If both are equally consistent (e.g. 0), prefer Octet 2 (Index 1)
+                 if best_octet_idx != 1: best_octet_idx = idx
+
+    rail_octet_idx = best_octet_idx
+
+    # ---------------------------------------------------------
+    # 3. Build Rail Alignment Mapping (from LLDP Neighbors)
+    # ---------------------------------------------------------
+    # Strategy: Identify which Rail (e.g. Rail1, Rail2) each RDMA device typically connects to.
+    # Use Majority Vote from connected switch names.
+
+    rdma_rail_votes = defaultdict(lambda: defaultdict(int))
+
+    for link in model.links:
+        # Check both directions for host links
+        host = None
+        switch = None
+
+        if model.devices.get(link['source'], {}).get('role') == 'host':
+            host = link['source']
+            switch = link['target']
+            details = link.get('details', {}).get('Host Interface', {})
+        elif model.devices.get(link['target'], {}).get('role') == 'host':
+            host = link['target']
+            switch = link['source']
+            details = link.get('details', {}).get('Host Interface', {})
+
+        if host and switch and details:
+            rdma = details.get('RDMA Dev', 'N/A')
+            if rdma != 'N/A' and rdma.startswith('ionic'):
+                # Extract Rail Prefix from switch name (e.g. Rail1-L1 -> Rail1)
+                # Assume standard naming: [RailPrefix]-[Tier][ID]...
+                if '-' in switch:
+                    prefix = switch.split('-')[0]
+                    # Check if prefix looks like a Rail (starts with Rail or groups)
+                    if prefix.startswith('Rail'):
+                        rdma_rail_votes[rdma][prefix] += 1
+
+    # Determine dominant Rail for each RDMA device
+    discovered_rail_alignment_map = defaultdict(list)
+    for rdma, votes in rdma_rail_votes.items():
+        if votes:
+            # Get rail with most votes
+            dominant_rail = max(votes.items(), key=lambda x: x[1])[0]
+            discovered_rail_alignment_map[dominant_rail].append(rdma)
+
+    # Sort and structure for rules
+    discovered_rail_alignment = {}
+    for rail in sorted(discovered_rail_alignment_map.keys()):
+        discovered_rail_alignment[rail] = sorted(discovered_rail_alignment_map[rail])
+
+    # Also populate discovered_rdma_subnets for validation (mapping RDMA -> Subnet)
+    # This is still useful for consistency checks, separate from Rail Alignment
+    rdma_subnet_count = defaultdict(lambda: defaultdict(int))
+    for r_dev, ips in rdma_ips.items():
+         for ip in ips:
+             try:
+                 parts = ip.split('.')
+                 if len(parts) > rail_octet_idx:
+                     subnet = int(parts[rail_octet_idx])
+                     rdma_subnet_count[r_dev][subnet] += 1
+             except: pass
 
     # Determine primary subnet for each RDMA device
-    rdma_primary_subnet = {}
+    discovered_rdma_subnets = {}
     for rdma, subnet_counts in rdma_subnet_count.items():
         if subnet_counts:
-            # Get the most common subnet for this RDMA device
             primary_subnet = max(subnet_counts.items(), key=lambda x: x[1])[0]
-            rdma_primary_subnet[rdma] = primary_subnet
+            discovered_rdma_subnets[rdma] = primary_subnet
 
-    # Group RDMA devices by their primary subnet
-    subnet_to_rdmas = defaultdict(list)
-    for rdma, subnet in sorted(rdma_primary_subnet.items()):
-        subnet_to_rdmas[subnet].append(rdma)
 
-    # Build rail alignment grouping
-    # Sort subnets and assign simple Rail names (Rail0, Rail1, etc.)
-    # Still grouped by IP subnet, just with simpler names
-    for rail_idx, subnet in enumerate(sorted(subnet_to_rdmas.keys())):
-        rdmas = sorted(subnet_to_rdmas[subnet])
-        rail_name = f"Rail{rail_idx}"
-        discovered_rail_alignment[rail_name] = rdmas
+    # Generate IP Pattern String
+    detected_ip_pattern = "172.<RailSubnet>.<LeafGroup>.<HostID>" # Default fallback
+    if ip_samples:
+         first_octets = [int(ip.split('.')[0]) for ip in ip_samples]
+         base_network = max(set(first_octets), key=first_octets.count)
+
+         parts = [str(base_network)]
+
+         # Octet 2 (Index 1)
+         if rail_octet_idx == 1:
+             parts.append("<RailSubnet>")
+         else:
+             parts.append("<LeafGroup>")
+
+         # Octet 3 (Index 2)
+         if rail_octet_idx == 2:
+             parts.append("<RailSubnet>")
+         else:
+             if "<LeafGroup>" not in parts: parts.append("<LeafGroup>")
+             else: parts.append("Y") # Constant?
+
+         parts.append("<HostID>")
+         detected_ip_pattern = ".".join(parts)
+
 
     # Count devices
     host_count = len([d for d in model.devices.values() if d.get('role') == 'host'])
@@ -698,66 +837,11 @@ def generate_dynamic_rules(model, output_dir):
     exp_leaf_spine_l2 = int(median(l2_spine_link_counts)) if l2_spine_link_counts else 10
     exp_spine_superspine = int(median(spine_superspine_link_counts)) if spine_superspine_link_counts else 18
 
-    # Dynamically detect IP addressing pattern from discovered topology
-    ip_samples = []
-    octet_variations = {1: set(), 2: set(), 3: set(), 4: set()}
-
-    for link in model.links:
-        details = link.get('details', {})
-        host_iface = details.get('Host Interface', {})
-
-        if host_iface:
-            ip_addr = host_iface.get('IP Address', 'N/A')
-
-            if ip_addr != 'N/A' and '.' in ip_addr:
-                ip = ip_addr.split('/')[0] if '/' in ip_addr else ip_addr
-                parts = ip.split('.')
-
-                if len(parts) == 4 and parts[0] in ['172', '10', '192']:  # Valid RDMA/private networks
-                    ip_samples.append(ip)
-                    for i, part in enumerate(parts, 1):
-                        try:
-                            octet_variations[i].add(int(part))
-                        except ValueError:
-                            pass
-
-    # Infer pattern based on which octets vary
-    if ip_samples:
-        # Determine base network (most common first octet)
-        first_octets = [int(ip.split('.')[0]) for ip in ip_samples]
-        base_network = max(set(first_octets), key=first_octets.count)
-
-        # Build pattern based on octet variation
-        pattern_parts = [str(base_network)]  # Octet 1 is usually fixed
-
-        # Octet 2: Check if it varies and correlates with rail
-        octet2_vals = sorted(octet_variations[2])
-        if len(octet2_vals) > 1:
-            # Multiple values = it varies (likely RailSubnet or PodID)
-            pattern_parts.append("<RailSubnet>")
-        else:
-            pattern_parts.append(str(octet2_vals[0]) if octet2_vals else "X")
-
-        # Octet 3: Check if it varies
-        octet3_vals = sorted(octet_variations[3])
-        if len(octet3_vals) > 1:
-            # Common pattern: LeafGroup or similar tier identifier
-            pattern_parts.append("<LeafGroup>")
-        else:
-            pattern_parts.append(str(octet3_vals[0]) if octet3_vals else "Y")
-
-        # Octet 4: Almost always varies per host
-        pattern_parts.append("<HostID>")
-
-        detected_ip_pattern = ".".join(pattern_parts)
-    else:
-        # Fallback if no IPs discovered
-        detected_ip_pattern = "172.<RailSubnet>.<LeafGroup>.<HostID>"
-
     # Build dynamic rules structure
     dynamic_rules = {
         'validation_rules': {
             'global': {
+                'transport_mode': 'uec',
                 'mtu': discovered_mtu,
                 'speed': primary_speed,
                 'fec': discovered_fec,
@@ -1251,7 +1335,7 @@ def validate_fabric(model, output_dir=None):
             details = l.get('details', {}).get('Host Interface', {})
             ip = details.get('IP Address', 'N/A')
 
-            parsed = parse_scaleout_ip(ip)
+            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
             if not parsed: continue
 
             leaf_grp = parsed['group']
@@ -1310,7 +1394,7 @@ def validate_fabric(model, output_dir=None):
                  # Check RDMA -> IP Subnet Mapping
                  expected_subnet = rdma_subnet_map.get(rdma)
                  if expected_subnet:
-                     parsed = parse_scaleout_ip(ip)
+                     parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
                      if parsed:
                          actual_subnet = parsed['tier']
                          if actual_subnet != expected_subnet:
@@ -1396,7 +1480,7 @@ def validate_fabric(model, output_dir=None):
                 return (int(nums[-1]) // 4) + 1
 
             # Check 1: Leaf Group (IP Based)
-            parsed = parse_scaleout_ip(ip)
+            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
             if parsed:
                  leaf_grp = parsed['group'] # 1 or 2
                  expected_suffix = f"-L{leaf_grp}"
@@ -1445,7 +1529,7 @@ def validate_fabric(model, output_dir=None):
             ip = details.get('IP Address', 'N/A')
             iface = details.get('Interface', 'Unknown')
 
-            parsed = parse_scaleout_ip(ip)
+            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
             if parsed:
                  leaf_grp = parsed['group'] # 1 or 2
 
