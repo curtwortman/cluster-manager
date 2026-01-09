@@ -99,7 +99,7 @@
 
         # [v2.0] PFC Config (UEC/ROCE Validation)
         show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
-        
+
         # [v2.1] BGP Session Summary (Routing Health)
         vtysh -c 'show ip bgp summary' > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || show ip bgp summary > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || echo "BGP not available" > {{ remote_results_dir }}/bgp_summary.txt
       register: capture_out
@@ -217,6 +217,17 @@
     - name: Display Validation Summary
       debug:
         msg: "{{ analyzer_out.stdout_lines }}"
+
+    - name: Regenerate Dashboard with Validation Report
+      command: >
+        python3 scripts/fabric_dashboard.py
+        --input {{ local_results_dir }}/fabric_topology.json
+        --output-dir {{ local_results_dir }}
+      register: dashboard_out
+
+    - name: Display Dashboard Generation Status
+      debug:
+        msg: "{{ dashboard_out.stdout_lines }}"
 
     - name: Generate Connection Details
       command: >

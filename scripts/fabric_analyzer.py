@@ -99,20 +99,21 @@ class FabricDesignSpec:
 
         self.spine_ssp_ports = _parse_range(spine_ssp)
 
-        # Expected link counts
-        expected = topology.get('expected_links', {})
-        self.exp_leaf_spine_links_l1 = expected.get('leaf_spine_l1', 8)
-        self.exp_leaf_spine_links_l2 = expected.get('leaf_spine_l2', 10)
-        self.exp_spine_ssp_links = expected.get('spine_superspine', 18)
-        self.exp_hosts_per_leaf = expected.get('hosts_per_leaf', 4)
+        # Expected link counts - now at top level under 'links'
+        val_rules = rules.get('validation_rules', {}) if rules else {}
+        links = val_rules.get('links', {})
+        self.exp_leaf_spine_links_l1 = links.get('leaf_spine_l1', 8)
+        self.exp_leaf_spine_links_l2 = links.get('leaf_spine_l2', 10)
+        self.exp_spine_ssp_links = links.get('spine_superspine', 18)
+        self.exp_hosts_per_leaf = links.get('hosts_per_leaf', 4)
 
         # Port Policies (from global rules, with defaults)
         self.policy_speed_spine = '400G'
         self.policy_speed_leaf_uplink = '400G'
         self.policy_fec_standard = 'rs'
 
-        # Error Thresholds
-        thresholds = topology.get('error_thresholds', {})
+        # Error Thresholds - now at top level
+        thresholds = val_rules.get('error_thresholds', {})
         self.threshold_symbol_errors = thresholds.get('symbol_errors', 0)
         self.threshold_crc_errors = thresholds.get('crc_errors', 0)
         self.threshold_flaps = thresholds.get('flaps', 5)
@@ -506,11 +507,12 @@ class FabricValidator:
         for r_name in sorted(self.rails.keys()):
             for leaf in self.rails[r_name]['L1'] + self.rails[r_name]['L2']:
                 count = len(leaf_hosts[leaf])
-                status = "✅ BALANCED" if count == 4 else "⚠️ IMBALANCED"
-                if count != 4: self.rail_stats[r_name]['lh_status'] = False
+                exp_count = self.spec.exp_hosts_per_leaf
+                status = "✅ BALANCED" if count == exp_count else "⚠️ IMBALANCED"
+                if count != exp_count: self.rail_stats[r_name]['lh_status'] = False
                 self.balance_checks.append({
                     'leaf': leaf,
-                    'exp': 4,
+                    'exp': exp_count,
                     'act': count,
                     'status': status,
                     'rail': r_name
@@ -1393,13 +1395,13 @@ class FabricValidator:
                 content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
 
             content += "\n**💡 Recommendations**:\n"
-            content += "1. **Redistribute Hosts**: Move host connections to achieve target of 4 hosts per leaf\n"
+            content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {self.spec.exp_hosts_per_leaf} hosts per leaf\n"
             content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
             content += "3. **Check LLDP**: Confirm LLDP neighbors report correct switch connections\n"
             content += "4. **Impact Assessment**: Imbalanced distribution may affect failover capacity and bandwidth\n\n"
         else:
             content += "## Rail Balance Analysis\n\n"
-            content += "✅ **No Action Required**: All leaf switches have the expected distribution of 4 hosts each.\n\n"
+            content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {self.spec.exp_hosts_per_leaf} hosts each.\n\n"
 
         # ==============================================================================
         # Section: Prioritized Action Checklist

@@ -55,9 +55,9 @@ The **Fabric Analyzer** is an intelligent validation engine that performs deep a
         │    (Loads from fabric_rules.yaml)      │
         │                                        │
         │  • Port Ranges (L1, L2, Spine-SSP)     │
-        │  • Expected Link Counts                │
+        │  • Expected Link Counts (Dynamic)      │
         │  • Error Thresholds                    │
-        │  • Port Policies (Speed, FEC)          │
+        │  • Port Policies (Speed/FEC discovered)│
         └───────────────┬────────────────────────┘
                         │
                         ▼
@@ -429,9 +429,10 @@ class FabricDesignSpec:
 ```
 
 **Benefits**:
-- ✅ No hardcoded values in validation logic
-- ✅ Easy adaptation to different fabric designs
-- ✅ Version-controlled specifications
+- ✅ **Dynamic Defaults**: Uses discovered values for MTU, FEC, Speed, and Link Counts
+- ✅ **No hardcoded values**: All policies loaded from `fabric_rules.yaml`
+- ✅ **Adaptable**: Automatically fits the current topology size and shape
+- ✅ **Version-controlled**: Specifications can be saved and versioned
 
 ### 2. FabricValidator Class
 
@@ -683,50 +684,62 @@ def extract_port_status(self, device, port):
 **Structure**:
 ```yaml
 validation_rules:
-  # Topology Specifications
-  topology:
-    leaf_spine_ports:
-      l1_s1: {start: 256, end: 288, step: 4}
-      l1_s2: {start: 312, end: 344, step: 4}
-      l2_s1: {start: 256, end: 296, step: 4}
-      l2_s2: {start: 312, end: 352, step: 4}
-
-    spine_superspine_ports:
-      start: 256
-      end: 328
-      step: 4
-
-    expected_links:
-      leaf_spine_l1: 8
-      leaf_spine_l2: 10
-      spine_superspine: 18
-      hosts_per_leaf: 4
-
-    error_thresholds:
-      symbol_errors: 0
-      crc_errors: 0
-      flaps: 5
-
-  # Global Settings
+  # GLOBAL - Network-wide settings
   global:
-    mtu: 9100
-    speed: '400G'
-    fec: 'rs'
+    mtu: 9100        # Dynamically discovered from switch ports
+    speed: '400G'    # Dynamically discovered from links
+    fec: 'rs'        # Dynamically discovered from switch ports
+    host_nics: 8
+    total_host_links: 208
+    total_switch_links: 116
 
-  # Rail Balance
+  # NODES - Discovered device counts
+  nodes:
+    hosts: 26
+    leaves: 4
+    spines: 4
+    superspines: 2
+
+  # LINKS - Expected link counts per connection type
+  links:
+    leaf_spine_l1: 14
+    leaf_spine_l2: 14
+    spine_superspine: 18
+    hosts_per_leaf: 7
+
+  # ERROR THRESHOLDS - Validation criteria for physical layer
+  error_thresholds:
+    symbol_errors: 0
+    crc_errors: 0
+    flaps: 5
+
+  # IP PATTERN - Expected IP addressing scheme
+  ip_pattern: "172.<RailSubnet>.<LeafGroup>.<HostID>"
+
+  # RAIL ALIGNMENT - Grouping of RDMA devices by network rail (based on IP subnets)
+  rail_alignment:
+    Rail1: ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8']
+    Rail2: ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
+
+  # RAIL BALANCE - Host distribution rules across leaf switches
   rail_balance:
-    allowed_rails_per_leaf: [4, 5]
+    allowed_rails_per_leaf: [6, 7, 8]
     enforce_balance: true
 
-  # RDMA Subnet Mappings
+  # RDMA SUBNETS - Mapping of RDMA devices to IP subnets (second octet)
   rdma_subnets:
-    ionic_0: 1
-    ionic_1: 225
+    ionic_0: 65
+    ionic_1: 129
     # ...
 
-  # Host Exceptions
-  host_exceptions:
-    problematic-host: 'ignore'
+  # TOPOLOGY - Port range definitions for switch interconnections
+  topology:
+    leaf_spine_ports:
+      l1_s1: {start: 1, end: 32, step: 1}
+      # ...
+
+  # HOST EXCEPTIONS - Hosts to exclude from validation (add manually if needed)
+  host_exceptions: {}
 ```
 
 **Customization**:

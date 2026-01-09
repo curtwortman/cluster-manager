@@ -43,8 +43,9 @@ The **Fabric Discovery** toolset provides comprehensive network topology discove
 | Feature | Description | Data Source |
 |---------|-------------|-------------|
 | **Host Discovery** | IPs, interfaces, LLDP neighbors, Deep NIC Stats (FEC, Bad Packets) | `ip -j addr`, `lldpcli`, `nicctl` |
-| **Switch Discovery** | Interface status, counters, LLDP neighbors | SONiC CLI commands |
+| **Switch Discovery** | Interface status (MTU, FEC, Speed), counters, LLDP neighbors | SONiC CLI commands |
 | **Automatic Role Detection** | Identifies Leaf/Spine/Superspine based on naming | Inventory groups + patterns |
+| **Dynamic Pattern Detection** | Auto-detects IP patterns, MTU, FEC, and primary link speeds | Discovery Analytics |
 | **Rail Mapping** | Assigns rail IDs to host NICs | Interface enumeration |
 | **Link Deduplication** | Consolidates bidirectional links and merges LLDP details | fabric_analyzer.py |
 
@@ -477,68 +478,62 @@ dot -Tpdf results/fabric_discovery/topology_debug.dot -o topology.pdf
 **Structure**:
 ```yaml
 validation_rules:
-  # Topology Specifications (NEW in v2.0)
-  topology:
-    leaf_spine_ports:          # Port ranges per leaf type and spine
-      l1_s1: {start: 256, end: 288, step: 4}   # L1 to S1: 8 ports
-      l1_s2: {start: 312, end: 344, step: 4}   # L1 to S2: 8 ports
-      l2_s1: {start: 256, end: 296, step: 4}   # L2 to S1: 10 ports
-      l2_s2: {start: 312, end: 352, step: 4}   # L2 to S2: 10 ports
-
-    spine_superspine_ports:    # Spine to SuperSpine range
-      start: 256
-      end: 328
-      step: 4                  # 18 ports total
-
-    expected_links:            # Expected connection counts
-      leaf_spine_l1: 8         # L1 leaf to each spine
-      leaf_spine_l2: 10        # L2 leaf to each spine
-      spine_superspine: 18     # Spine to superspine
-      hosts_per_leaf: 4        # Hosts per leaf switch
-
-    error_thresholds:          # Acceptable error levels
-      symbol_errors: 0
-      crc_errors: 0
-      flaps: 5
-
-  # Global Fabric Settings
+  # GLOBAL - Network-wide settings
   global:
-    mtu: 9100
-    speed: '400G'
-    fec: 'rs'
-    switch_links: 32
+    mtu: 9100        # Dynamically discovered from switch ports
+    speed: '400G'    # Dynamically discovered from links
+    fec: 'rs'        # Dynamically discovered from switch ports
     host_nics: 8
-    total_host_links: 72
-    total_switch_links: 144
+    total_host_links: 208
+    total_switch_links: 116
 
-  # Rail Balance Configuration
-  rail_balance:
-    allowed_rails_per_leaf: [4, 5]  # Valid host counts per leaf
-    enforce_balance: true
+  # NODES - Discovered device counts
+  nodes:
+    hosts: 26
+    leaves: 4
+    spines: 4
+    superspines: 2
 
-  # RDMA Subnet Mappings
-  rdma_subnets:
-    ionic_0: 1
-    ionic_1: 225
-    ionic_2: 161
-    ionic_3: 193
-    ionic_4: 129
-    ionic_5: 97
-    ionic_7: 33
-    ionic_8: 65
+  # LINKS - Expected link counts per connection type
+  links:
+    leaf_spine_l1: 14
+    leaf_spine_l2: 14
+    spine_superspine: 18
+    hosts_per_leaf: 7
 
-  # Rail Alignment (Interface to Rail mapping)
+  # ERROR THRESHOLDS - Validation criteria for physical layer
+  error_thresholds:
+    symbol_errors: 0
+    crc_errors: 0
+    flaps: 5
+
+  # IP PATTERN - Expected IP addressing scheme
+  ip_pattern: "172.<RailSubnet>.<LeafGroup>.<HostID>"
+
+  # RAIL ALIGNMENT - Grouping of RDMA devices by network rail (based on IP subnets)
   rail_alignment:
     Rail1: ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8']
     Rail2: ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
 
-  # IP Address Pattern
-  ip_pattern: "172.<RailID><PodID>.<LeafGroup>.<HostID>"
+  # RAIL BALANCE - Host distribution rules across leaf switches
+  rail_balance:
+    allowed_rails_per_leaf: [6, 7, 8]
+    enforce_balance: true
 
-  # Host-Specific Exceptions
-  host_exceptions:
-    problematic-host-01: 'ignore'  # Skip validation for specific hosts (Excluded from Critical Count)
-    slow-link-host-02: 'warning'   # Downgrade critical errors to warning
+  # RDMA SUBNETS - Mapping of RDMA devices to IP subnets (second octet)
+  rdma_subnets:
+    ionic_0: 65
+    ionic_1: 129
+    # ...
+
+  # TOPOLOGY - Port range definitions for switch interconnections
+  topology:
+    leaf_spine_ports:
+      l1_s1: {start: 1, end: 32, step: 1}
+      # ...
+
+  # HOST EXCEPTIONS - Hosts to exclude from validation (add manually if needed)
+  host_exceptions: {}
 ```
 
 **Customization Example**:

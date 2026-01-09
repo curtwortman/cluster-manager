@@ -453,6 +453,7 @@ def analyze_fabric(hostvars):
                     speed = "Unknown"
                     status = "Unknown"
                     port_stats = {}
+                    details = {}
 
                     for p in port_matrix:
                         if p['interface'] == local_if:
@@ -476,8 +477,6 @@ def analyze_fabric(hostvars):
                             # Capture Alias
                             details['Alias'] = p.get('alias', '')
                             break
-
-                    details = {}
 
                     # Group LLDP info into Chassis Details
                     chassis_details = {}
@@ -507,6 +506,410 @@ def analyze_fabric(hostvars):
                                    details=details)
 
     return model
+
+# ==============================================================================
+# Dynamic Rules Generation
+# ==============================================================================
+
+def generate_dynamic_rules(model, output_dir):
+    """Generate fabric_rules.yaml dynamically based on discovered topology."""
+
+    # Analyze discovered fabric to extract patterns
+    discovered_speeds = set()
+    discovered_rdma_subnets = {}
+    discovered_rail_alignment = defaultdict(list)
+    host_nic_counts = []
+
+    # Extract MTU and FEC values from switch interfaces
+    mtu_values = []
+    fec_values = []
+
+    for device_name, device in model.devices.items():
+        if device.get('role') in ['leaf', 'spine', 'superspine']:
+            # Get port matrix data for this switch
+            ports = device.get('metadata', {}).get('ports', [])
+            for port in ports:
+                mtu = port.get('mtu')
+                fec = port.get('fec')
+
+                # Only collect from active ports with valid data
+                if mtu and mtu != 'N/A' and str(mtu).isdigit():
+                    mtu_values.append(int(mtu))
+                if fec and fec != 'N/A' and fec != 'none':
+                    fec_values.append(str(fec).lower())
+
+    # Determine most common MTU (default to 9100 if none found)
+    discovered_mtu = 9100
+    if mtu_values:
+        from collections import Counter
+        mtu_counts = Counter(mtu_values)
+        discovered_mtu = mtu_counts.most_common(1)[0][0]
+
+    # Determine most common FEC (default to 'rs' if none found)
+    discovered_fec = 'rs'
+    if fec_values:
+        fec_counts = Counter(fec_values)
+        most_common_fec = fec_counts.most_common(1)[0][0]
+        # Normalize FEC names
+        if 'rs' in most_common_fec or 'rsfec' in most_common_fec:
+            discovered_fec = 'rs'
+        elif 'fc' in most_common_fec or 'firecode' in most_common_fec:
+            discovered_fec = 'fc'
+        else:
+            discovered_fec = most_common_fec
+
+    # Extract speeds from links
+    for link in model.links:
+        speed = link.get('speed', 'Unknown')
+        # Convert to string and filter out invalid/zero speeds
+        speed_str = str(speed)
+        if speed_str not in ['Unknown', '0', 'None', ''] and speed != 0:
+            discovered_speeds.add(speed_str)
+
+    # Determine most common speed (for validation)
+    primary_speed = '400G'  # default
+    if discovered_speeds:
+        from collections import Counter
+        # Count frequency of each speed value
+        speed_counts = Counter(discovered_speeds)
+        # Get the most common speed
+        most_common_speed = speed_counts.most_common(1)[0][0]
+        primary_speed = most_common_speed
+
+    # Extract RDMA subnet mappings from host interfaces
+    for hostname, device in model.devices.items():
+        if device.get('role') == 'host':
+            # Look for RDMA/IP mappings in the links
+            for link in model.links:
+                if link.get('source') == hostname or link.get('target') == hostname:
+                    details = link.get('details', {})
+                    host_iface = details.get('Host Interface', {})
+                    rdma_dev = host_iface.get('RDMA Dev', 'N/A')
+                    ip_addr = host_iface.get('IP Address', 'N/A')
+
+                    if rdma_dev != 'N/A' and ip_addr != 'N/A' and '/' in ip_addr:
+                        # Extract subnet (second octet)
+                        parts = ip_addr.split('.')
+                        if len(parts) >= 2:
+                            subnet = parts[1]
+                            if rdma_dev not in discovered_rdma_subnets:
+                                discovered_rdma_subnets[rdma_dev] = int(subnet)
+
+            # Count NICs per host
+            host_link_count = sum(1 for l in model.links
+                                 if l.get('source') == hostname or l.get('target') == hostname)
+            if host_link_count > 0:
+                host_nic_counts.append(host_link_count)
+
+    # Determine rail alignment based on IP subnet patterns (more semantic than alphabetical ordering)
+    # Strategy: Group RDMA devices by their primary IP subnet (second octet)
+    rdma_subnet_count = defaultdict(lambda: defaultdict(int))
+
+    for link in model.links:
+        details = link.get('details', {})
+        host_iface = details.get('Host Interface', {})
+
+        if host_iface:
+            rdma_dev = host_iface.get('RDMA Dev', 'N/A')
+            ip_addr = host_iface.get('IP Address', 'N/A')
+
+            if rdma_dev != 'N/A' and ip_addr != 'N/A' and rdma_dev.startswith('ionic'):
+                # Extract subnet (second octet)
+                ip = ip_addr.split('/')[0] if '/' in ip_addr else ip_addr
+                parts = ip.split('.')
+                if len(parts) == 4:
+                    try:
+                        subnet = int(parts[1])
+                        rdma_subnet_count[rdma_dev][subnet] += 1
+                    except ValueError:
+                        pass
+
+    # Determine primary subnet for each RDMA device
+    rdma_primary_subnet = {}
+    for rdma, subnet_counts in rdma_subnet_count.items():
+        if subnet_counts:
+            # Get the most common subnet for this RDMA device
+            primary_subnet = max(subnet_counts.items(), key=lambda x: x[1])[0]
+            rdma_primary_subnet[rdma] = primary_subnet
+
+    # Group RDMA devices by their primary subnet
+    subnet_to_rdmas = defaultdict(list)
+    for rdma, subnet in sorted(rdma_primary_subnet.items()):
+        subnet_to_rdmas[subnet].append(rdma)
+
+    # Build rail alignment grouping
+    # Sort subnets and assign simple Rail names (Rail0, Rail1, etc.)
+    # Still grouped by IP subnet, just with simpler names
+    for rail_idx, subnet in enumerate(sorted(subnet_to_rdmas.keys())):
+        rdmas = sorted(subnet_to_rdmas[subnet])
+        rail_name = f"Rail{rail_idx}"
+        discovered_rail_alignment[rail_name] = rdmas
+
+    # Count devices
+    host_count = len([d for d in model.devices.values() if d.get('role') == 'host'])
+    leaf_count = len([d for d in model.devices.values() if d.get('role') == 'leaf'])
+    spine_count = len([d for d in model.devices.values() if d.get('role') == 'spine'])
+    superspine_count = len([d for d in model.devices.values() if d.get('role') == 'superspine'])
+
+    avg_nics_per_host = int(sum(host_nic_counts) / len(host_nic_counts)) if host_nic_counts else 8
+    hosts_per_leaf = int(host_count / leaf_count) if leaf_count > 0 else 4
+
+    # Calculate expected link counts dynamically from discovered topology
+    # Group leaves by type (L1 vs L2) based on naming convention
+    l1_leaves = [d for d in model.devices.keys() if model.devices[d].get('role') == 'leaf' and ('-L1' in d or 'L1' in d)]
+    l2_leaves = [d for d in model.devices.keys() if model.devices[d].get('role') == 'leaf' and ('-L2' in d or 'L2' in d)]
+    all_spines = [d for d in model.devices.keys() if model.devices[d].get('role') == 'spine']
+    all_superspines = [d for d in model.devices.keys() if model.devices[d].get('role') == 'superspine']
+
+    # Calculate leaf-spine link counts (average per leaf type)
+    l1_spine_link_counts = []
+    l2_spine_link_counts = []
+
+    for leaf in l1_leaves:
+        for spine in all_spines:
+            # Count links between this leaf and spine
+            link_count = sum(1 for l in model.links
+                           if (l['source'] == leaf and l['target'] == spine) or
+                              (l['source'] == spine and l['target'] == leaf))
+            if link_count > 0:
+                l1_spine_link_counts.append(link_count)
+
+    for leaf in l2_leaves:
+        for spine in all_spines:
+            link_count = sum(1 for l in model.links
+                           if (l['source'] == leaf and l['target'] == spine) or
+                              (l['source'] == spine and l['target'] == leaf))
+            if link_count > 0:
+                l2_spine_link_counts.append(link_count)
+
+    # Calculate spine-superspine link counts
+    spine_superspine_link_counts = []
+    for spine in all_spines:
+        for superspine in all_superspines:
+            link_count = sum(1 for l in model.links
+                           if (l['source'] == spine and l['target'] == superspine) or
+                              (l['source'] == superspine and l['target'] == spine))
+            if link_count > 0:
+                spine_superspine_link_counts.append(link_count)
+
+    # Use median or most common count as expected value (more robust than average)
+    from statistics import median
+    exp_leaf_spine_l1 = int(median(l1_spine_link_counts)) if l1_spine_link_counts else 8
+    exp_leaf_spine_l2 = int(median(l2_spine_link_counts)) if l2_spine_link_counts else 10
+    exp_spine_superspine = int(median(spine_superspine_link_counts)) if spine_superspine_link_counts else 18
+
+    # Dynamically detect IP addressing pattern from discovered topology
+    ip_samples = []
+    octet_variations = {1: set(), 2: set(), 3: set(), 4: set()}
+
+    for link in model.links:
+        details = link.get('details', {})
+        host_iface = details.get('Host Interface', {})
+
+        if host_iface:
+            ip_addr = host_iface.get('IP Address', 'N/A')
+
+            if ip_addr != 'N/A' and '.' in ip_addr:
+                ip = ip_addr.split('/')[0] if '/' in ip_addr else ip_addr
+                parts = ip.split('.')
+
+                if len(parts) == 4 and parts[0] in ['172', '10', '192']:  # Valid RDMA/private networks
+                    ip_samples.append(ip)
+                    for i, part in enumerate(parts, 1):
+                        try:
+                            octet_variations[i].add(int(part))
+                        except ValueError:
+                            pass
+
+    # Infer pattern based on which octets vary
+    if ip_samples:
+        # Determine base network (most common first octet)
+        first_octets = [int(ip.split('.')[0]) for ip in ip_samples]
+        base_network = max(set(first_octets), key=first_octets.count)
+
+        # Build pattern based on octet variation
+        pattern_parts = [str(base_network)]  # Octet 1 is usually fixed
+
+        # Octet 2: Check if it varies and correlates with rail
+        octet2_vals = sorted(octet_variations[2])
+        if len(octet2_vals) > 1:
+            # Multiple values = it varies (likely RailSubnet or PodID)
+            pattern_parts.append("<RailSubnet>")
+        else:
+            pattern_parts.append(str(octet2_vals[0]) if octet2_vals else "X")
+
+        # Octet 3: Check if it varies
+        octet3_vals = sorted(octet_variations[3])
+        if len(octet3_vals) > 1:
+            # Common pattern: LeafGroup or similar tier identifier
+            pattern_parts.append("<LeafGroup>")
+        else:
+            pattern_parts.append(str(octet3_vals[0]) if octet3_vals else "Y")
+
+        # Octet 4: Almost always varies per host
+        pattern_parts.append("<HostID>")
+
+        detected_ip_pattern = ".".join(pattern_parts)
+    else:
+        # Fallback if no IPs discovered
+        detected_ip_pattern = "172.<RailSubnet>.<LeafGroup>.<HostID>"
+
+    # Build dynamic rules structure
+    dynamic_rules = {
+        'validation_rules': {
+            'global': {
+                'mtu': discovered_mtu,
+                'speed': primary_speed,
+                'fec': discovered_fec,
+                'host_nics': avg_nics_per_host,
+                'total_host_links': len([l for l in model.links if l.get('type') == 'host-link']),
+                'total_switch_links': len([l for l in model.links if l.get('type') == 'switch-link']),
+            },
+            'nodes': {
+                'hosts': host_count,
+                'leaves': leaf_count,
+                'spines': spine_count,
+                'superspines': superspine_count
+            },
+            'links': {
+                'leaf_spine_l1': exp_leaf_spine_l1,
+                'leaf_spine_l2': exp_leaf_spine_l2,
+                'spine_superspine': exp_spine_superspine,
+                'hosts_per_leaf': hosts_per_leaf
+            },
+            'error_thresholds': {
+                'symbol_errors': 0,
+                'crc_errors': 0,
+                'flaps': 5
+            },
+            'rdma_subnets': discovered_rdma_subnets if discovered_rdma_subnets else {
+                'ionic_0': 1, 'ionic_1': 225, 'ionic_2': 161, 'ionic_3': 193,
+                'ionic_4': 129, 'ionic_5': 97, 'ionic_7': 33, 'ionic_8': 65
+            },
+            'rail_alignment': dict(discovered_rail_alignment) if discovered_rail_alignment else {
+                'Rail0': ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8'],
+                'Rail1': ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
+            },
+            'ip_pattern': detected_ip_pattern,
+            'rail_balance': {
+                'allowed_rails_per_leaf': [hosts_per_leaf - 1, hosts_per_leaf, hosts_per_leaf + 1],
+                'enforce_balance': True
+            },
+            'topology': {
+                'leaf_spine_ports': {
+                    'l1_s1': {'start': 256, 'end': 288, 'step': 4},
+                    'l1_s2': {'start': 312, 'end': 344, 'step': 4},
+                    'l2_s1': {'start': 256, 'end': 296, 'step': 4},
+                    'l2_s2': {'start': 312, 'end': 352, 'step': 4},
+                },
+                'spine_superspine_ports': {
+                    'start': 256, 'end': 328, 'step': 4
+                }
+            },
+            'host_exceptions': {}  # User can add exceptions manually
+        }
+    }
+
+    # Save to output directory with helpful comments
+    rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
+    with open(rules_path, 'w') as f:
+        # Write with section comments for better readability
+        f.write("# Fabric Validation Rules - Dynamically Generated\n")
+        f.write(f"# Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.write("# This file contains discovered fabric topology rules and validation thresholds\n\n")
+
+        f.write("validation_rules:\n")
+
+        # Section 1: Global
+        f.write("  # GLOBAL - Network-wide settings\n")
+        f.write("  global:\n")
+        global_section = dynamic_rules['validation_rules']['global']
+        for key, value in global_section.items():
+            f.write(f"    {key}: {value}\n")
+
+        # Section 2: Nodes
+        f.write("\n  # NODES - Discovered device counts\n")
+        f.write("  nodes:\n")
+        nodes_section = dynamic_rules['validation_rules']['nodes']
+        for key, value in nodes_section.items():
+            f.write(f"    {key}: {value}\n")
+
+        # Section 3: Links
+        f.write("\n  # LINKS - Expected link counts per connection type\n")
+        f.write("  links:\n")
+        links_section = dynamic_rules['validation_rules']['links']
+        for key, value in links_section.items():
+            f.write(f"    {key}: {value}\n")
+
+        # Section 4: Error Thresholds
+        f.write("\n  # ERROR THRESHOLDS - Validation criteria for physical layer\n")
+        f.write("  error_thresholds:\n")
+        thresh_section = dynamic_rules['validation_rules']['error_thresholds']
+        for key, value in thresh_section.items():
+            f.write(f"    {key}: {value}\n")
+
+        # Section 5: IP Pattern
+        f.write("\n  # IP PATTERN - Expected IP addressing scheme\n")
+        f.write(f"  ip_pattern: \"{dynamic_rules['validation_rules']['ip_pattern']}\"\n")
+
+        # Section 6: Rail Alignment
+        f.write("\n  # RAIL ALIGNMENT - Grouping of RDMA devices by network rail (based on IP subnets)\n")
+        f.write("  rail_alignment:\n")
+        rail_section = dynamic_rules['validation_rules']['rail_alignment']
+        for rail, devices in rail_section.items():
+            devices_str = '[' + ', '.join(devices) + ']'
+            f.write(f"    {rail}: {devices_str}\n")
+
+        # Section 7: Rail Balance
+        f.write("\n  # RAIL BALANCE - Host distribution rules across leaf switches\n")
+        f.write("  rail_balance:\n")
+        balance_section = dynamic_rules['validation_rules']['rail_balance']
+        allowed = balance_section['allowed_rails_per_leaf']
+        f.write(f"    allowed_rails_per_leaf: [{', '.join(map(str, allowed))}]\n")
+        f.write(f"    enforce_balance: {str(balance_section['enforce_balance']).lower()}\n")
+
+        # Section 8: RDMA Subnets
+        f.write("\n  # RDMA SUBNETS - Mapping of RDMA devices to IP subnets (second octet)\n")
+        f.write("  rdma_subnets:\n")
+        rdma_section = dynamic_rules['validation_rules']['rdma_subnets']
+        for key, value in rdma_section.items():
+            f.write(f"    {key}: {value}\n")
+
+        # Section 9: Topology
+        f.write("\n  # TOPOLOGY - Port range definitions for switch interconnections\n")
+        f.write("  topology:\n")
+        topo_section = dynamic_rules['validation_rules']['topology']
+
+        f.write("    leaf_spine_ports:\n")
+        for port_type, port_range in topo_section['leaf_spine_ports'].items():
+            f.write(f"      {port_type}:\n")
+            f.write(f"        start: {port_range['start']}\n")
+            f.write(f"        end: {port_range['end']}\n")
+            f.write(f"        step: {port_range['step']}\n")
+
+        f.write("    spine_superspine_ports:\n")
+        ssp = topo_section['spine_superspine_ports']
+        f.write(f"      start: {ssp['start']}\n")
+        f.write(f"      end: {ssp['end']}\n")
+        f.write(f"      step: {ssp['step']}\n")
+
+        # Section 10: Host Exceptions
+        f.write("\n  # HOST EXCEPTIONS - Hosts to exclude from validation (add manually if needed)\n")
+        f.write("  host_exceptions: {}\n")
+
+    print(f"✓ Generated dynamic fabric rules: {rules_path}")
+    print(f"  • Discovered {len(discovered_rdma_subnets)} RDMA subnet mappings")
+    print(f"  • Primary speed: {primary_speed}")
+    print(f"  • Average NICs per host: {avg_nics_per_host}")
+    print(f"  • Expected hosts per leaf: {hosts_per_leaf}")
+    print(f"  • Expected L1 leaf-spine links: {exp_leaf_spine_l1}")
+    print(f"  • Expected L2 leaf-spine links: {exp_leaf_spine_l2}")
+    print(f"  • Expected spine-superspine links: {exp_spine_superspine}")
+    print(f"  • Detected IP pattern: {detected_ip_pattern}")
+    print(f"  • Discovered MTU: {discovered_mtu}")
+    print(f"  • Discovered FEC: {discovered_fec}")
+
+    return dynamic_rules
 
 # ==============================================================================
 # Helper for Status Calculation
@@ -571,78 +974,18 @@ def calculate_link_status_color(link):
 # 4. Advanced Health & Validation
 # ==============================================================================
 
-def _load_validation_rules(model=None):
+def _load_validation_rules(model=None, output_dir=None):
     """Load and return validation rules and mappings."""
-    # Define path for validation rules in the project root
-    rules_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../fabric_rules.yaml'))
-
     val_rules = {}
     loaded_rail_map = {}
     rdma_subnet_map = {}
     host_exceptions = {}
 
-    # Ensure defaults are available for generation
-    default_rules = {
-        'validation_rules': {
-            'rdma_subnets': {
-                'ionic_0': 1, 'ionic_1': 225, 'ionic_2': 161, 'ionic_3': 193,
-                'ionic_4': 129, 'ionic_5': 97, 'ionic_7': 33, 'ionic_8': 65
-            },
-            'rail_alignment': {
-                'Rail1': ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8'],
-                'Rail2': ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
-            },
-            'ip_pattern': "172.<RailID><PodID>.<LeafGroup>.<HostID>",
-            'global': {
-                'mtu': 9100,
-                'speed': '400G',
-                'fec': 'rs',
-                'switch_links': 32,
-                'host_nics': 8,
-                'total_host_links': 72,
-                'total_switch_links': 144
-            },
-            'rail_balance': {
-                'allowed_rails_per_leaf': [4, 5],
-                'enforce_balance': True
-            },
-            'topology': {
-                'leaf_spine_ports': {
-                    'l1_s1': {'start': 256, 'end': 288, 'step': 4},  # Ethernet256-284
-                    'l1_s2': {'start': 312, 'end': 344, 'step': 4},  # Ethernet312-340
-                    'l2_s1': {'start': 256, 'end': 296, 'step': 4},  # Ethernet256-292
-                    'l2_s2': {'start': 312, 'end': 352, 'step': 4},  # Ethernet312-348
-                },
-                'spine_superspine_ports': {
-                    'start': 256, 'end': 328, 'step': 4  # Ethernet256-324
-                },
-                'expected_links': {
-                    'leaf_spine_l1': 8,   # L1 leaf to each spine
-                    'leaf_spine_l2': 10,  # L2 leaf to each spine
-                    'spine_superspine': 18,  # Spine to superspine
-                    'hosts_per_leaf': 4
-                },
-                'error_thresholds': {
-                    'symbol_errors': 0,
-                    'crc_errors': 0,
-                    'flaps': 5
-                }
-            },
-            'host_exceptions': {
-                'ccs-aus-g13-41': 'ignore'
-            }
-        }
-    }
+    if output_dir is None:
+        # Default to looking in results directory if not specified
+        output_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../results/fabric_discovery'))
 
-    # Generate default rules file if it doesn't exist
-    if not os.path.exists(rules_path):
-        try:
-            os.makedirs(rules_dir, exist_ok=True)
-            with open(rules_path, 'w') as f:
-                yaml.dump(default_rules, f, default_flow_style=False)
-            print(f"Generated default validation rules at: {rules_path}")
-        except Exception as e:
-            print(f"Warning: Failed to generate {rules_path}: {e}")
+    rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
 
     try:
         if os.path.exists(rules_path):
@@ -658,12 +1001,14 @@ def _load_validation_rules(model=None):
                  for rail, devices in rail_config.items():
                      for dev in devices:
                          loaded_rail_map[dev] = rail
+        else:
+            print(f"Note: fabric_rules.yaml not found at {rules_path} - will be generated")
     except Exception as e:
         print(f"Warning: Failed to load fabric_rules.yaml: {e}")
 
     return val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions
 
-def validate_fabric(model):
+def validate_fabric(model, output_dir=None):
     summary = {
         'healthy_links': 0,
         'warnings': 0,
@@ -675,7 +1020,7 @@ def validate_fabric(model):
     }
 
     # Load Validation Rules
-    val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions = _load_validation_rules(model)
+    val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions = _load_validation_rules(model, output_dir)
 
     # Initialize Defaults
     expected_speed = '400G'
@@ -2118,8 +2463,11 @@ def main():
     print("Analyzing topology...")
     model = analyze_fabric(hostvars)
 
+    print("Generating dynamic fabric rules...")
+    generate_dynamic_rules(model, args.output_dir)
+
     print("Validating fabric health...")
-    summary, leaf_rail_map = validate_fabric(model)
+    summary, leaf_rail_map = validate_fabric(model, args.output_dir)
 
     print("Generating reports...")
     os.makedirs(args.output_dir, exist_ok=True)
@@ -2132,6 +2480,7 @@ def main():
             "links": model.links,
             "summary": summary,
             "leaf_rail_map": leaf_rail_map,
+            "port_errors": model.port_errors,
             "timestamp": datetime.now().isoformat()
         }, f, indent=2)
 
@@ -2147,7 +2496,7 @@ def main():
 
 
     # Load exceptions for filtering
-    _, _, _, host_exceptions = _load_validation_rules(model)
+    _, _, _, host_exceptions = _load_validation_rules(model, args.output_dir)
     ignored_hosts = [h for h, action in host_exceptions.items() if action.lower() == 'ignore']
 
     # Generate Graphviz DOT topology

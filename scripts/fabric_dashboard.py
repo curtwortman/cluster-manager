@@ -1598,3 +1598,33 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 """
     with open(path, 'w') as f:
         f.write(html)
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Generate Fabric Dashboard HTML')
+    parser.add_argument('--input', required=True, help='Path to fabric_topology.json')
+    parser.add_argument('--output-dir', required=True, help='Output directory for dashboard')
+    args = parser.parse_args()
+
+    # Load topology data
+    with open(args.input, 'r') as f:
+        topology_data = json.load(f)
+
+    # Extract required data from topology JSON
+    devices = topology_data.get('devices', {})
+    links = topology_data.get('links', [])
+    summary = topology_data.get('summary', {
+        'critical': 0,
+        'warnings': 0,
+        'healthy_links': 0,
+        'healthy_percentage': 100.0
+    })
+    leaf_rail_map = topology_data.get('leaf_rail_map', {})
+    port_errors = topology_data.get('port_errors', [])
+    port_errors_count = len(port_errors)
+
+    # Generate dashboard
+    print(f"Regenerating dashboard with validation report...")
+    generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf_rail_map, args.output_dir)
+    print(f"✓ Dashboard regenerated: {args.output_dir}/fabric_dashboard.html")
