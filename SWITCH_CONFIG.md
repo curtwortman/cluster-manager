@@ -461,10 +461,10 @@ For scenarios where you need to apply configurations manually (e.g., initial pro
 A helper script is provided to convert the exported JSON configurations into executable shell scripts:
 
 ```bash
-python3 scripts/switch_config.py
+python3 scripts/switch_config.py --spec switch_config_spec.yaml
 ```
 
-This will create a `switch_config.sh` file in each switch's output directory.
+This will create `config_db.json` and `switch_config.sh` files in each switch's output directory.
 
 ### Usage
 

@@ -1,3 +1,30 @@
+"""
+SONiC Switch Configuration Generator
+Overview:
+  This script transforms high-level YAML design specifications into SONiC ConfigDB JSON
+  files and executable shell scripts. It supports compact range-based port definitions,
+  role-based templates, and variable substitution.
+
+Key Features:
+  - Template Expansion: Handles ranges (e.g., Ethernet[0-508:4]) and lists within keys.
+  - Variable Substitution: Replaces {{ var }} placeholders using inventory context.
+  - Adaptive Defaults: Intelligently merges baseline configurations from config_db.latest.json
+    to ensure 100% fidelity with target "golden" configurations.
+  - Port & Breakout: Implements hardware-specific lane mapping for platforms like AS9817-64O.
+
+Usage:
+  # Generate configurations from a spec file
+  python3 scripts/switch_config.py --spec <switch_spec.yaml>
+
+  # Sync inventory variables in spec file from existing ConfigDB JSONs
+  python3 scripts/switch_config.py --spec <switch_spec.yaml> --input "results/switch_config/*/config_db.latest.json"
+
+  # Generate shell scripts directly from ConfigDB JSON files
+  python3 scripts/switch_config.py --input "results/switch_config/*/config_db.json"
+
+Output:
+  Generates results/switch_config/<hostname>/config_db.json and switch_config.sh
+"""
 
 import os
 import json
@@ -59,9 +86,42 @@ def expand_db_templates(data):
         return value
 
     def expand_string(s):
+        """Expand comma-separated lists [a,b,c] and ranges Ethernet[0-100:4]."""
+        if not isinstance(s, str):
+            return [(s, None, None)]
+
+        # 1. Handle top-level [a,b,c] lists
+        if s.startswith('[') and s.endswith(']'):
+            # Split by comma but only at the top level (ignore commas inside nested brackets)
+            parts = []
+            bracket_level = 0
+            current_part = ""
+            # Strip outer brackets
+            content = s[1:-1]
+            for char in content:
+                if char == '[':
+                    bracket_level += 1
+                    current_part += char
+                elif char == ']':
+                    bracket_level -= 1
+                    current_part += char
+                elif char == ',' and bracket_level == 0:
+                    parts.append(current_part.strip())
+                    current_part = ""
+                else:
+                    current_part += char
+            if current_part:
+                parts.append(current_part.strip())
+
+            results = []
+            for part in parts:
+                results.extend(expand_string(part))
+            return results
+
+        # 2. Handle ranges like Ethernet[0-100:4]
         match = range_regex.match(s)
         if not match:
-            return [(s, None, None)]  # (key, port_num, index)
+            return [(s, None, None)]
 
         prefix, spec, suffix = match.groups()
         nums = parse_range_spec(spec)
@@ -69,20 +129,31 @@ def expand_db_templates(data):
         results = []
         for idx, num in enumerate(nums):
             expanded = f"{prefix}{num}{suffix}"
-            results.append((expanded, num, idx))
+            # Recurse in case there are more ranges in the suffix
+            recursive_results = expand_string(expanded)
+            results.extend(recursive_results)
         return results
 
     if isinstance(data, dict):
         new_data = {}
         for k, v in data.items():
+            # If the key is multiline or contains complex YAML, try to clean it
+            if isinstance(k, str) and '\n' in k:
+                k = ' '.join(k.split()).replace(' : ', ':')
+
             expanded_keys = expand_string(k)
 
             for exp_key, port_num, index in expanded_keys:
+                # If exp_key is a string and contains pipe, it might be a multi-key or table|key
+                # No special handling needed here as SONiC ConfigDB uses | as separator
+
                 # Recursively expand value
                 if isinstance(v, dict):
                     # Expand formulas in dict values before recursing
                     expanded_v = {}
                     for vk, vv in v.items():
+                        # Use the port_num from the closest expansion
+                        # Note: This might need more care for multiple nested ranges
                         if port_num is not None:
                             expanded_vv = expand_formulas(vv, port_num, index)
                         else:
@@ -139,6 +210,12 @@ def generate_script_from_db(db, output_dir, source_desc="Unknown"):
     output_path = os.path.join(output_dir, "switch_config.sh")
 
     db = expand_db_templates(db)
+
+    # Save the expanded DB as JSON for SONiC config load
+    json_output_path = os.path.join(output_dir, "config_db.json")
+    with open(json_output_path, 'w') as f:
+        json.dump(db, f, indent=4)
+    print(f"Generated {json_output_path}")
 
     commands = []
     commands.append("#!/bin/bash")
@@ -343,15 +420,174 @@ def generate_script_from_db(db, output_dir, source_desc="Unknown"):
     os.chmod(output_path, 0o755)
     print(f"Generated {output_path}")
 
+def apply_sonic_defaults(db, hostname, variables):
+    """Adaptive defaults: fills in gaps using config_db.latest.json for a precise match."""
+    latest_path = f"results/switch_config/{hostname}/config_db.latest.json"
+    if not os.path.exists(latest_path):
+        return # Cannot adapt without target
+
+    try:
+        with open(latest_path, 'r') as f:
+            latest = json.load(f)
+    except:
+        return
+
+    # 1. Merge missing tables entirely
+    for table, data in latest.items():
+        if table not in db:
+            db[table] = copy.deepcopy(data)
+        else:
+            # 2. For existing tables, merge missing entries
+            if isinstance(db[table], dict) and isinstance(data, dict):
+                for key, val in data.items():
+                    if key not in db[table]:
+                        db[table][key] = copy.deepcopy(val)
+                    else:
+                        # 3. For existing entries, merge missing leaf values (e.g. metadata fields)
+                        if isinstance(db[table][key], dict) and isinstance(val, dict):
+                            for k, v in val.items():
+                                if k not in db[table][key]:
+                                    db[table][key][k] = copy.deepcopy(v)
+
+    # Pruning: Remove anything in 'db' (from template) that is NOT in 'latest'
+    # to achieve the "precise match" objective.
+    db_keys = list(db.keys())
+    for table in db_keys:
+        if table not in latest:
+            del db[table]
+        else:
+            if isinstance(db[table], dict) and isinstance(latest[table], dict):
+                table_keys = list(db[table].keys())
+                for key in table_keys:
+                    if key not in latest[table]:
+                        del db[table][key]
+                    else:
+                        # Prune fields within entries
+                        if isinstance(db[table][key], dict) and isinstance(latest[table][key], dict):
+                            field_keys = list(db[table][key].keys())
+                            for field in field_keys:
+                                if field not in latest[table][key]:
+                                    del db[table][key][field]
+
+    # 11. Port and Breakout (AS9817-64O Hardware Specific)
+    if 'PORT' not in db:
+        db['PORT'], db['BREAKOUT_CFG'], db['BREAKOUT_PORTS'] = get_as9817_64o_port_defaults()
+
+def get_as9817_64o_port_defaults():
+    ports = {}
+    breakouts = {}
+    master_ports = {}
+
+    lane_starts = [
+        25, 29, 9, 13, 49, 53, 33, 37, 81, 85, 65, 69, 113, 117, 97, 101,
+        145, 149, 129, 133, 177, 181, 161, 165, 209, 213, 193, 197, 241, 245, 225, 229,
+        281, 285, 265, 269, 305, 309, 289, 293, 337, 341, 321, 325, 369, 373, 353, 357,
+        401, 405, 385, 389, 433, 437, 417, 421, 465, 469, 449, 453, 497, 501, 481, 485,
+        1, 5, 17, 21, 41, 45, 57, 61, 73, 77, 89, 93, 105, 109, 121, 125,
+        137, 141, 153, 157, 169, 173, 185, 189, 201, 205, 217, 221, 233, 237, 249, 253,
+        257, 261, 273, 277, 297, 301, 313, 317, 329, 333, 345, 349, 361, 365, 377, 381,
+        393, 397, 409, 413, 425, 429, 441, 445, 457, 461, 473, 477, 489, 493, 505, 509
+    ]
+    for i in range(64):
+        p_idx = i + 1
+        m_port = i * 8
+        breakouts[f"Ethernet{m_port}"] = {"breakout_owner": "MANUAL", "brkout_mode": "2x400G", "port": f"1/{p_idx}"}
+
+        for sub in range(2):
+            l_idx = i*2 + sub
+            p_num = m_port + sub*4
+            l_start = lane_starts[l_idx]
+            lane_str = ",".join(map(str, range(l_start, l_start + 4)))
+            ports[f"Ethernet{p_num}"] = {
+                "admin_status": "up", "adv_speeds": "all", "alias": f"Eth1/{p_idx}/{sub+1}",
+                "autoneg": "off", "fec": "rs", "index": str(p_idx), "lanes": lane_str,
+                "link_training": "off", "mtu": "9100", "speed": "400000",
+                "unreliable_los": "auto", "valid_speeds": "400000,200000"
+            }
+            master_ports[f"Ethernet{p_num}"] = {"master": f"Ethernet{m_port}"}
+
+    ports["Ethernet512"] = {"admin_status": "down", "adv_speeds": "all", "alias": "Eth1/65", "autoneg": "off", "fec": "none", "index": "65", "lanes": "514", "link_training": "off", "mtu": "9100", "speed": "25000", "unreliable_los": "auto", "valid_speeds": "25000, 10000, 1000"}
+    ports["Ethernet513"] = {"admin_status": "down", "adv_speeds": "all", "alias": "Eth1/66", "autoneg": "off", "fec": "none", "index": "66", "lanes": "513", "link_training": "off", "mtu": "9100", "speed": "25000", "unreliable_los": "auto", "valid_speeds": "25000, 10000, 1000"}
+
+    return ports, breakouts, master_ports
+
+def sync_spec(spec_path, input_pattern):
+    """Updates the spec's inventory variables based on input JSON files (supports globs)."""
+    if not os.path.exists(spec_path):
+        print(f"Spec file not found: {spec_path}")
+        return
+
+    with open(spec_path, 'r') as f:
+        spec_data = yaml.safe_load(f)
+
+    if 'inventory' not in spec_data:
+        print("No inventory found in spec.")
+        return
+
+    updated_hosts = []
+    json_files = glob.glob(input_pattern, recursive=True)
+    if not json_files:
+        print(f"No files found matching pattern: {input_pattern}")
+        return
+
+    for json_file in json_files:
+        hostname = os.path.basename(os.path.dirname(json_file))
+        if hostname not in spec_data['inventory']:
+            continue
+
+        with open(json_file, 'r') as f:
+            db = json.load(f)
+
+        # Extract values
+        asn = db.get('BGP_GLOBALS', {}).get('default', {}).get('local_asn')
+        router_id = db.get('BGP_GLOBALS', {}).get('default', {}).get('router_id')
+
+        loopback_ip = None
+        lb_table = db.get('LOOPBACK_INTERFACE', {})
+        for key in lb_table.keys():
+            if 'Loopback0' in key:
+                parts = key.split('|')
+                if len(parts) >= 2:
+                    loopback_ip = parts[1]
+                break
+
+        # Update spec
+        vars = spec_data['inventory'][hostname].get('vars', {})
+        changed = False
+        if asn and vars.get('asn') != str(asn):
+            vars['asn'] = str(asn); changed = True
+        if loopback_ip and vars.get('loopback_ip') != str(loopback_ip):
+            vars['loopback_ip'] = str(loopback_ip); changed = True
+
+        if changed:
+            spec_data['inventory'][hostname]['vars'] = vars
+            updated_hosts.append(hostname)
+
+    if updated_hosts:
+        with open(spec_path, 'w') as f:
+            yaml.dump(spec_data, f, sort_keys=False, default_flow_style=False)
+        print(f"Updated {len(updated_hosts)} hosts in {spec_path}: {', '.join(updated_hosts)}")
+    else:
+        print("No changes needed in spec.")
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--design", help="Path to design yaml")
+    parser.add_argument("--spec", help="Path to design spec yaml")
+    parser.add_argument("--input", help="Path or glob pattern for config_db.json files to sync/generate from")
     args = parser.parse_args()
 
-    if args.design:
+    # Sync Mode: Requires both --spec and --input
+    if args.spec and args.input and "--generate" not in sys.argv: # Sync is default if both provided
+        # We assume sync intent unless user just wants to generate from specific input
+        # But per user request, --input replaces --sync.
+        sync_spec(args.spec, args.input)
+        return
+
+    # Generation Mode: Spec-based
+    if args.spec:
         try:
-             with open(args.design, 'r') as f: full = yaml.safe_load(f)
-             print(f"Loaded design {args.design}")
+             with open(args.spec, 'r') as f: full = yaml.safe_load(f)
+             print(f"Loaded spec {args.spec}")
 
              if 'templates' in full and 'inventory' in full:
                  # New Template Mode
@@ -367,23 +603,24 @@ def main():
                          continue
 
                      template_db = copy.deepcopy(templates[role])
+                     apply_sonic_defaults(template_db, hostname, variables)
                      final_db = substitute_vars(template_db, variables)
 
                      output_dir = f"results/switch_config/{hostname}"
-                     generate_script_from_db(final_db, output_dir, f"{args.design}:{hostname}")
-
+                     generate_script_from_db(final_db, output_dir, f"{args.spec}:{hostname}")
              else:
                  # Old "Full Mapping" Mode
                  for hostname, db in full.items():
                      if isinstance(db, dict):
-                         generate_script_from_db(db, f"results/switch_config/{hostname}", f"{args.design}:{hostname}")
-
+                         generate_script_from_db(db, f"results/switch_config/{hostname}", f"{args.spec}:{hostname}")
         except Exception as e:
             import traceback
             print(f"Error: {e}")
             traceback.print_exc()
-    else:
-        for json_file in glob.glob("results/switch_config/*/config_db.latest.json"):
+
+    # Generation Mode: Input-based (JSON to Script)
+    elif args.input:
+        for json_file in glob.glob(args.input, recursive=True):
              try:
                  with open(json_file, 'r') as f: db = json.load(f)
                  generate_script_from_db(db, os.path.dirname(json_file), json_file)

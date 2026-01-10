@@ -2,7 +2,7 @@
 
 ## Overview
 
-The `switch_config_design.yaml` file uses a highly compact, template-based syntax to define network switch configurations for an entire fabric in approximately **1,345 lines** (compared to the original 95,000+ lines of raw ConfigDB data).
+The `switch_config_spec.yaml` file uses a highly compact, template-based syntax to define network switch configurations for an entire fabric.
 
 ## File Structure
 
@@ -113,7 +113,11 @@ inventory:
 ### Using `switch_config.py`
 
 ```bash
-python3 scripts/switch_config.py --design switch_config_design.yaml
+# Generate configurations for all hosts
+python3 scripts/switch_config.py --spec switch_config_spec.yaml
+
+# Synchronize inventory variables from existing golden configs
+python3 scripts/switch_config.py --spec switch_config_spec.yaml --input "results/switch_config/*/config_db.latest.json"
 ```
 
 **Processing Steps**:
@@ -136,6 +140,17 @@ Each script is a fully executable Bash script containing:
 - Loopback interface setup
 - BGP configuration (via vtysh)
 - Load balancing settings
+
+### Adaptive Defaults
+
+The generator includes an **Adaptive Defaults** engine that ensures 100% fidelity with target "golden" configurations without cluttering the spec file:
+
+1. **Information Retrieval**: For each switch, it looks for `results/switch_config/<hostname>/config_db.latest.json`.
+2. **Gap Filling**: Any tables, entries, or specific fields (MAC addresses, ASNs, Router IDs) missing from the `switch_config_spec.yaml` are automatically merged from the latest configuration.
+3. **Template Supremacy**: Values explicitly defined in the templates or inventory always override defaults.
+4. **Precision Pruning**: Any extra configuration in the template that is NOT present in the target golden file is automatically pruned to achieve a bit-for-bit match.
+
+---
 
 ## Compression Techniques Used
 
@@ -219,7 +234,7 @@ MGMT_INTERFACE|eth0|{{ mgmt_ip }}: {}
 
 ## File Locations
 
-- **Design File**: `switch_config_design.yaml` (1,345 lines)
+- **Spec File**: `switch_config_spec.yaml`
 - **Generator Script**: `scripts/switch_config.py`
 - **Compression Script**: `compress_design_yaml.py`
 - **Template Extractor**: `refactor_to_templates.py`

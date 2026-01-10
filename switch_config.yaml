@@ -16,7 +16,11 @@
 #   ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 -e config_action=replace
 #   ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 -e config_file=config_db.20251226_120000.json
 #
+#   # GENERATE (generate config_db.new.json from spec):
+#   ansible-playbook switch_config.yaml --tags generate
+#
 # Tags:
+#   generate          Generate config_db.new.json for all switches from switch_config_spec.yaml
 #   export (default)  Export/backup SONiC ConfigDB to timestamped JSON files
 #   load              Load/restore configuration from backup files
 #
@@ -112,14 +116,24 @@
     remote_restore_dir: "/home/admin/config_restore"
     # These defaults can be overridden with -e at runtime
     config_action_default: "merge"
-    config_file_default: "config_db.latest.json"
-    config_file_default: "config_db.latest.json"
+    config_file_export: "config_db.latest.json"
+    config_file_default: "config_db.json"
     remote_restore_path: "{{ remote_restore_dir }}/{{ config_file | default(config_file_default) }}"
     # Optimization variables
     workload: "roce" # Options: 'roce' or 'uec'
     ports: ["Ethernet0"] # Override with inventory vars or -e "ports=['Ethernet0','Ethernet4']"
 
   tasks:
+    # ==========================================
+    # GENERATE: Configuration Generation from Spec
+    # ==========================================
+    - name: Generate configurations from switch_config_spec.yaml
+      delegate_to: localhost
+      become: no
+      command: "python3 scripts/switch_config.py --design switch_config_spec.yaml"
+      run_once: true
+      tags: [generate, never]
+
     # ==========================================
     # EXPORT: Configuration Backup (DEFAULT)
     # ==========================================
@@ -185,7 +199,7 @@
       become: no
       file:
         src: "{{ config_filename }}"
-        dest: "{{ local_config_dir }}/{{ ansible_hostname }}/config_db.latest.json"
+        dest: "{{ local_config_dir }}/{{ ansible_hostname }}/{{ config_file_export }}"
         state: link
         force: yes
 
@@ -522,7 +536,7 @@
           - "Timestamp: {{ datetime }}"
           - "Remote backup: {{ remote_config_path }}"
           - "Local backup: {{ local_config_path }}"
-          - "Latest symlink: {{ local_config_dir }}/{{ ansible_hostname }}/config_db.latest.json"
+          - "Latest symlink: {{ local_config_dir }}/{{ ansible_hostname }}/{{ config_file_export }}"
           - "========================================="
           - "To restore this configuration:"
           - "  Merge:   ansible-playbook switch_config.yaml --tags load --limit {{ ansible_hostname }}"
