@@ -260,7 +260,9 @@ ansible-playbook switch_config.yaml --limit Rail1-L1
 ansible-playbook switch_config.yaml --limit 'Rail1-*'
 ```
 
-**Output:** `./results/switch_config/<hostname>/config_db.<timestamp>.json`
+**Output:**
+- JSON Backup: `./results/switch_config/<hostname>/config_db.<timestamp>.json`
+- **Reproduction Script:** `./results/switch_config/<hostname>/switch_config.sh` (Shell script to apply config via CLI)
 
 ### Load (Restore) Configurations - Requires `--tags load`
 
@@ -447,6 +449,88 @@ git push
 git checkout <commit-hash> -- Rail1-L1/config_db.latest.json
 ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
 ```
+
+---
+
+## Script-Based Configuration Reproduction
+
+For scenarios where you need to apply configurations manually (e.g., initial provisioning without Ansible, or for auditing purposes), you can generate a standalone shell script that reproduces the configuration using standard SONiC CLI commands.
+
+### Generating the Scripts
+
+A helper script is provided to convert the exported JSON configurations into executable shell scripts:
+
+```bash
+python3 scripts/switch_config.py
+```
+
+This will create a `switch_config.sh` file in each switch's output directory.
+
+### Usage
+
+1.  **Transfer** the script to the switch:
+    ```bash
+    scp results/switch_config/Rail1-L1/switch_config.sh admin@<switch-ip>:~
+    ```
+2.  **Execute** on the switch:
+    ```bash
+    ssh admin@<switch-ip>
+    chmod +x switch_config.sh
+    ./switch_config.sh
+    ```
+
+### Script Contents
+
+The generated script uses **optimized Bash loops** to maximize compactness and readability. It covers:
+*   **Port Configuration**: Groups ports by speed/MTU/FEC profiles.
+*   **IP Addresses**: Uses arrays for efficient interface IP assignment.
+*   **BGP**: Generates `vtysh` commands via a temporary file for fast execution.
+*   **Load Balancing**: Automatically sets `hashing-mode packet` (Quality/Spraying) if Adaptive Routing is detected.
+
+#### Example Output (`switch_config.sh`)
+
+```bash
+# Hostname
+sudo config hostname Rail1-L1
+
+# Port Configuration (Optimized with Loops)
+PORT_GROUP_1=(Ethernet0 Ethernet4 Ethernet8 ...)
+for port in "${PORT_GROUP_1[@]}"; do
+    sudo config interface startup $port
+    sudo config interface speed $port 400000
+    # ...
+done
+
+# Interface IP Configuration (Loop optimized)
+IP_CONFIGS=(
+    "Ethernet0|172.33.1.1/31"
+    "Ethernet4|172.33.1.3/31"
+)
+for entry in "${IP_CONFIGS[@]}"; do
+    intf=${entry%|*}
+    ip=${entry#*|}
+    sudo config interface ip add $intf $ip
+done
+
+# BGP Configuration (vtysh via temp file)
+BGP_CFG=/tmp/bgp_config.cmd
+cat <<EOF > $BGP_CFG
+configure terminal
+router bgp 65001
+EOF
+# Loop neighbors by peer-group
+for nbr in "${BGP_NEIGHBORS_SPINE[@]}"; do
+   echo " neighbor interface $nbr" >> $BGP_CFG
+   echo "  peer-group spine" >> $BGP_CFG
+done
+sudo vtysh -f $BGP_CFG
+
+# Load Balance / ARS Configuration
+# Automatically enables Packet Spraying for optimal performance
+sudo config loadbalance hashing-mode packet
+```
+
+This ensures complete visibility into exactly *what* commands are defining the switch state, bridging the gap between obscured JSON databases and human-readable CLI operations.
 
 ---
 
