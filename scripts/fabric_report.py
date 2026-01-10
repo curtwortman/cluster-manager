@@ -1,0 +1,1647 @@
+#!/usr/bin/env python3
+"""
+Fabric Report Generator
+Generates comprehensive Markdown, CSV, and DOT reports from discovered fabric topology
+and validation analysis data. This script consumes JSON output from fabric_discovery.py
+and fabric_analyzer.py.
+"""
+
+import json
+import argparse
+import os
+import re
+import csv
+from datetime import datetime
+from collections import defaultdict, Counter
+from itertools import groupby
+from operator import itemgetter
+
+# ==============================================================================
+# Helper Functions
+# ==============================================================================
+
+def extract_port_num(port_name):
+    """Extract numeric port ID."""
+    match = re.search(r'(\d+)', str(port_name))
+    return int(match.group(1)) if match else 0
+
+def shorten(name):
+    """Shorten hostnames for visualization."""
+    if "smci355" in name.lower():
+        match = re.search(r'g\d+-\d+', name)
+        if match: return match.group(0)
+    return name
+
+def condense_ranges(items):
+    """Condense a list of integers into ranges (e.g. 1-4, 8)."""
+    if not items: return ""
+    items = sorted(list(set(items)))
+    ranges = []
+    for k, g in groupby(enumerate(items), lambda x: x[0]-x[1]):
+        group = list(map(itemgetter(1), g))
+        if len(group) > 1:
+            ranges.append(f"{group[0]}–{group[-1]}")
+        else:
+            ranges.append(str(group[0]))
+    return ", ".join(ranges)
+
+def condense_hostnames(hosts):
+    """Condense simple hostname lists like node01..node04."""
+    if not hosts: return ""
+    parsed = []
+    for h in hosts:
+        m = re.match(r'^(.*?)(\d+)(.*)$', h)
+        if m:
+            parsed.append((m.group(1), int(m.group(2)), m.group(3)))
+        else:
+            parsed.append((h, 0, ""))
+
+    parsed.sort(key=lambda x: (x[0], x[2], x[1]))
+    results = []
+    for (prefix, suffix), group in groupby(parsed, key=lambda x: (x[0], x[2])):
+        nums = [x[1] for x in group]
+        if prefix or suffix:
+            rng = condense_ranges(nums)
+            results.append(f"{prefix}{rng}{suffix}")
+        else:
+            results.append(prefix)
+    return ", ".join(results)
+
+def get_rail_groups(model):
+    """Group leaf switches by Rail based on hostname."""
+    groups = defaultdict(list)
+    leafs = model.tiers.get('leaf', [])
+    for l in leafs:
+        match = re.match(r'^(Rail\d+)', l, re.IGNORECASE)
+        if match:
+            groups[match.group(1)].append(l)
+        else:
+            groups['Other'].append(l)
+    return groups
+
+def format_port_for_csv(node, raw_port, role):
+    """Format port for CSV export: (PortID, PortName)."""
+    # Host logic: Port=Name, PortName=""
+    if 'Host' in role:
+        return raw_port, ""
+
+    # Switch logic: Port=ID, PortName=Name
+    # Infer ID from EthernetX -> (X // 8) + 1
+    match = re.search(r'Ethernet(\d+)', raw_port, re.IGNORECASE)
+    if match:
+        val = int(match.group(1))
+        pid = (val // 8) + 1
+        return str(pid), raw_port
+
+    return raw_port, raw_port
+
+
+# ==============================================================================
+# Models
+# ==============================================================================
+
+class FabricModel:
+    """Lightweight model for holding topology data from JSON."""
+    def __init__(self, data=None):
+        self.devices = data.get('devices', {}) if data else {}
+        self.links = data.get('links', []) if data else []
+        self.summary = data.get('summary', {}) if data else {}
+        self.rail_map = data.get('leaf_rail_map', {}) if data else {}
+        self.port_errors = data.get('port_errors', []) if data else []
+
+        # Derived Tiers
+        self.tiers = defaultdict(list)
+        for d, info in self.devices.items():
+            self.tiers[info.get('role', 'unknown')].append(d)
+
+class ValidationData:
+    """Holds validation results loaded from JSON."""
+    def __init__(self, data=None):
+        data = data or {}
+
+        # Handle nested 'checks' structure (User modified analyzer)
+        checks_raw = data.get('checks', [])
+        if isinstance(checks_raw, dict):
+            # Nested structure (New)
+            self.checks = checks_raw.get('connectivity', [])
+            self.phy_checks = checks_raw.get('physical', [])
+            self.topo_checks = checks_raw.get('topology', [])
+            self.capacity_checks = checks_raw.get('capacity', [])
+            self.balance_checks = data.get('balance_checks', []) # Might be missing in new export
+        else:
+            # Flat structure (Old)
+            self.checks = checks_raw
+            self.phy_checks = data.get('phy_checks', [])
+            self.topo_checks = data.get('topo_checks', [])
+            self.capacity_checks = data.get('capacity_checks', [])
+            self.balance_checks = data.get('balance_checks', [])
+
+        self.issues = data.get('issues', [])
+        self.rail_stats = data.get('rail_stats', {})
+        self.mgd_data = data.get('mgd_data', {'missing': [], 'unexpected': []})
+        self.fixation_plan = data.get('fixation_plan', []) # Not always present
+        self.swap_issues = data.get('swap_issues', [])
+        self.config_issues = data.get('config_issues', [])
+        self.spec = data.get('spec', {})
+
+        # V2 / Advanced fields
+        self.bgp_checks = data.get('bgp_checks', [])
+        self.bgp_link_mismatches = data.get('bgp_link_mismatches', [])
+        self.congestion_checks = data.get('congestion_checks', [])
+        self.rail_topo_checks = data.get('rail_topo_checks', [])
+
+# ==============================================================================
+# Report Generators
+# ==============================================================================
+
+def generate_csv_exports(model, validation, output_dir):
+    """Generate comprehensive CSV exports for analysis."""
+    summary = model.summary
+
+    # 1. Devices CSV
+    devices_path = os.path.join(output_dir, "exports/devices.csv")
+    os.makedirs(os.path.join(output_dir, "exports"), exist_ok=True)
+
+    with open(devices_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Role', 'Management_IP', 'Tier'])
+        for dev_id, dev in sorted(model.devices.items()):
+            writer.writerow([dev_id, dev['role'], dev['mgmt_ip'], dev['role']])
+
+    # 2. Links CSV
+    links_path = os.path.join(output_dir, "exports/links.csv")
+    with open(links_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Link_ID', 'Source', 'Source_Port', 'Target', 'Target_Port', 'Speed', 'Status', 'Health', 'Rail', 'Type'])
+        for l in model.links:
+            writer.writerow([
+                l['id'], l['source'], l['source_port'], l['target'], l['target_port'],
+                l.get('speed', 'N/A'), l.get('status', 'N/A'), l.get('health', 'unknown'),
+                l.get('rail', 'N/A'), l.get('type', 'unknown')
+            ])
+
+    # 3. Issues CSV
+    issues_path = os.path.join(output_dir, "exports/issues.csv")
+    with open(issues_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Issue_Type', 'Description', 'Severity'])
+        for issue in summary['issues']:
+            severity = "Critical" if "❌" in issue else "Warning"
+            issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Host Exception" if "ignored" in issue else "Rail Balance"
+            writer.writerow([issue_type, issue, severity])
+
+    # 4. Port Errors CSV
+    errors_path = os.path.join(output_dir, "exports/port_errors.csv")
+    with open(errors_path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['Device', 'Port', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'Total_Errors'])
+        for err in sorted(model.port_errors, key=lambda x: x['total'], reverse=True):
+            writer.writerow([err.get('device', ''), err.get('port', ''),
+                           err.get('rx_err', 0), err.get('tx_err', 0),
+                           err.get('rx_drp', 0), err.get('tx_drp', 0),
+                           err.get('total', 0)])
+
+def generate_health_score_csv(model, validation, output_dir):
+    """Generate detailed health score breakdown CSV"""
+    import csv
+    summary = model.summary
+
+    path = os.path.join(output_dir, "exports/health_score.csv")
+
+    with open(path, 'w', newline='') as f:
+        writer = csv.writer(f)
+
+        # Unified Header
+        writer.writerow(['Category', 'Metric', 'Value', 'Status', 'Description'])
+
+        # Overall Health
+        total_links = len(model.links) - summary.get('ignored_links', 0)
+        writer.writerow(['Overall Health', 'Total Links', total_links, '100.0%', 'Total discovered links in fabric'])
+        writer.writerow(['Overall Health', 'Healthy Links', summary['healthy_links'],
+                        f"{summary['healthy_percentage']:.1f}%",
+                        'Links with UP status and no errors'])
+        writer.writerow(['Overall Health', 'Links with Warnings', summary['warnings'],
+                        f"{summary['warning_percentage']:.1f}%",
+                        'Links with non-critical issues'])
+        writer.writerow(['Overall Health', 'Critical Issues', summary['critical'],
+                        f"{summary['critical_percentage']:.1f}%",
+                        'Links down or with critical errors'])
+
+        # Issue Breakdown
+        writer.writerow(['Issues', 'Speed Mismatches', len(summary.get('speed_mismatches', [])),
+                        'Check Details', 'Links with asymmetric or unexpected speeds'])
+        writer.writerow(['Issues', 'Duplicate Rail Landings', len(summary.get('duplicate_rail_landings', [])),
+                        'Check Details', 'Hosts with improper rail distribution'])
+        writer.writerow(['Issues', 'IP Mismatches', len(summary.get('ip_mismatches', [])),
+                        'Check Details', 'RDMA/IP subnet mapping inconsistencies'])
+        cable_swaps = len(validation.swap_issues) if validation.swap_issues else summary.get('cable_swaps', 0)
+        writer.writerow(['Issues', 'Cable Swaps', cable_swaps,
+                        'Check Details', 'Detected incorrect cable connections'])
+        writer.writerow(['Issues', 'BDF Mismatches', len(summary.get('bdf_mismatches', [])),
+                        'Check Details', 'Interfaces with inconsistent BDF addresses across hosts'])
+        writer.writerow(['Issues', 'Ignored Links', summary.get('ignored_links', 0),
+                        'Info', 'Links excluded due to host exceptions'])
+
+        # Port Errors
+        total_port_errors = sum(err['total'] for err in model.port_errors)
+        writer.writerow(['Port Health', 'Total Port Errors', total_port_errors,
+                        'Check Logs', 'Sum of all port-level errors across fabric'])
+        writer.writerow(['Port Health', 'Devices with Errors', len(model.port_errors),
+                        'Check Logs', 'Number of devices reporting port errors'])
+
+        # Device Health
+        device_roles = Counter([d['role'] for d in model.devices.values()])
+        for role, count in sorted(device_roles.items()):
+            writer.writerow(['Device Inventory', f'{role.title()} Devices', count,
+                            'Active', f'Total {role} devices discovered'])
+
+        # Topology
+        writer.writerow(['Topology', 'Topology Type', summary.get('topology_type', 'Unknown'),
+                        'Info', 'Detected network topology'])
+
+    print(f"✅ Generated health score CSV: {path}")
+    return path
+
+def generate_connections_csv(model, output_dir):
+    """Generate Point-to-Point connections CSV (connections.csv)."""
+    path = os.path.join(output_dir, "exports/connections.csv")
+
+    with open(path, 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['a_node', 'a_port', 'a_portname', 'a_type', 'z_node', 'z_port', 'z_portname', 'z_type'])
+
+        # Deduplication and sorting logic
+        links = sorted(model.links, key=lambda l: (l['source'], l['source_port']))
+        written = set()
+
+        for l in links:
+            n1, p1 = l['source'], l['source_port']
+            n2, p2 = l['target'], l['target_port']
+
+            # Canonical ordering
+            if n1 < n2:
+                a_node, a_port_raw, z_node, z_port_raw = n1, p1, n2, p2
+            else:
+                a_node, a_port_raw, z_node, z_port_raw = n2, p2, n1, p1
+
+            link_key = tuple(sorted([(a_node, a_port_raw), (z_node, z_port_raw)]))
+            if link_key in written: continue
+            written.add(link_key)
+
+            a_role = model.devices.get(a_node, {}).get('role', 'Unknown').capitalize()
+            z_role = model.devices.get(z_node, {}).get('role', 'Unknown').capitalize()
+
+            a_pid, a_pname = format_port_for_csv(a_node, a_port_raw, a_role)
+            z_pid, z_pname = format_port_for_csv(z_node, z_port_raw, z_role)
+
+            writer.writerow([a_node, a_pid, a_pname, a_role, z_node, z_pid, z_pname, z_role])
+
+    print(f"Generated connections CSV: {path}")
+
+def generate_fabric_topology_report(model, output_dir):
+    """Generate the comprehensive fabric_topology.md report."""
+    path = os.path.join(output_dir, "fabric_topology.md")
+
+    tiers = model.tiers
+
+    # Identify Rails
+    rails = set()
+    for d in model.devices:
+        match = re.search(r'(Rail\d+)', d)
+        if match: rails.add(match.group(1))
+    rails_sorted = sorted(list(rails))
+
+    content = "# Fabric Topology Details\n\n"
+    content += "**Generated**: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n\n"
+
+    # --- 0. Topology Overview (Moved to Top) ---
+    content += "## Topology Overview\n\n"
+    content += "- **Rail**\n"
+    content += "  - 2 rails; each rail has 2 leafs and 2 spines.\n"
+    content += "- **Leaf**\n"
+    content += "  - Each leaf connects to both spines in its rail.\n"
+    content += "  - Leaf L1 uses spine ports 1–4 (2 links per port).\n"
+    content += "  - Leaf L2 uses spine ports 8–12 (2 links per port).\n"
+    content += "- **Spine**\n"
+    content += "  - Each spine connects to its superspine on 9 superspine ports (per rail).\n"
+    content += "  - Uses spine ports 33–41 for uplinks.\n"
+    content += "- **SuperSpine**\n"
+    content += "  - SSP1 carries Rail1 on ports 1–9 and Rail2 on 15–23.\n"
+    content += "  - SSP2 mirrors this for the second spine of each rail.\n"
+    content += "- **Host**\n"
+    content += "  - Each host has 4 links per rail.\n"
+    content += "  - Consistent mapping of server index → leaf ports on both rails (ports 1–8 for servers 1–4, ports 9–10 additionally for server5 on L2).\n\n"
+
+    # --- 1. Devices and roles ---
+    content += "## Devices and roles\n\n"
+    content += "| Type | Name |\n"
+    content += "|---|---|\n"
+    content += f"| Rail | {', '.join(rails_sorted)} |\n"
+    content += f"| Leaf | {condense_hostnames(tiers['leaf'])} |\n"
+    content += f"| Spine | {condense_hostnames(tiers['spine'])} |\n"
+    content += f"| SuperSpine | {condense_hostnames(tiers['superspine'])} |\n"
+    content += f"| Host | {condense_hostnames(tiers['host'])} |\n"
+
+    # --- 2. Leaf-Spine Links ---
+    content += "\n## Leaf–spine links per rail\n\n"
+    content += "### Per-rail summary\n\n"
+    content += "| Rail | Leaf | Spine | Links | Leaf host-ports used | Spine ports used | Pattern description |\n"
+    content += "|---|---|---|---|---|---|---|\n"
+
+    ls_links = defaultdict(lambda: {'count':0, 'l_ports':[], 's_ports':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        # Resolve Roles
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'leaf' and d_role == 'spine':
+            ls_links[(src, dst)]['count'] += 1
+            ls_links[(src, dst)]['l_ports'].append(l['source_port'])
+            ls_links[(src, dst)]['s_ports'].append(l['target_port'])
+        elif s_role == 'spine' and d_role == 'leaf':
+            ls_links[(dst, src)]['count'] += 1
+            ls_links[(dst, src)]['l_ports'].append(l['target_port'])
+            ls_links[(dst, src)]['s_ports'].append(l['source_port'])
+
+    rail_ls_totals = defaultdict(int)
+
+    for (leaf, spine), data in sorted(ls_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', leaf)
+        if m: rail = m.group(1)
+        rail_ls_totals[rail] += data['count']
+
+        l_rng = condense_ranges([extract_port_num(p) for p in data['l_ports']])
+        s_rng = condense_ranges([extract_port_num(p) for p in data['s_ports']])
+
+        # Pattern heuristic
+        unique_sp = len(set(data['s_ports']))
+        links_per = data['count'] // unique_sp if unique_sp else 0
+        sp_nums = sorted([extract_port_num(p) for p in data['s_ports']])
+        mn, mx = (sp_nums[0], sp_nums[-1]) if sp_nums else (0,0)
+
+        pat = f"{links_per} links per spine port {mn}–{mx}"
+        content += f"| {rail} | {leaf} | {spine} | {data['count']} | {l_rng} (dup) | {s_rng} (dup) | {pat} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total leaf–spine links |\n"
+    content += "|---|---|\n"
+    gt = 0
+    for r, c in sorted(rail_ls_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt += c
+    content += f"| All | {gt} |\n"
+
+    # --- 3. Spine-SuperSpine Links ---
+    content += "\n## Spine–superspine links\n\n"
+    content += "### Per-spine summary\n\n"
+    content += "| Spine | SuperSpine | Links | Spine ports used (dup) | SuperSpine ports used (dup) | Rail |\n"
+    content += "|---|---|---|---|---|---|\n"
+
+    ss_links = defaultdict(lambda: {'count':0, 's_ports':[], 'ss_ports':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'spine' and d_role == 'superspine':
+            ss_links[(src, dst)]['count'] += 1
+            ss_links[(src, dst)]['s_ports'].append(l['source_port'])
+            ss_links[(src, dst)]['ss_ports'].append(l['target_port'])
+        elif s_role == 'superspine' and d_role == 'spine':
+            ss_links[(dst, src)]['count'] += 1
+            ss_links[(dst, src)]['s_ports'].append(l['target_port'])
+            ss_links[(dst, src)]['ss_ports'].append(l['source_port'])
+
+    rail_ss_totals = defaultdict(int)
+    # Map for next table: ssp -> rail -> ports
+    ssp_alloc = defaultdict(lambda: defaultdict(list)) # ssp: {rail: [ports]}
+    ssp_sources = defaultdict(lambda: defaultdict(list)) # ssp: {rail: [spines]}
+
+    for (spine, ssp), data in sorted(ss_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', spine)
+        if m: rail = m.group(1)
+        rail_ss_totals[rail] += data['count']
+
+        s_rng = condense_ranges([extract_port_num(p) for p in data['s_ports']])
+        ss_num_list = [extract_port_num(p) for p in data['ss_ports']]
+        ss_rng = condense_ranges(ss_num_list)
+
+        ssp_alloc[ssp][rail].extend(ss_num_list)
+        ssp_sources[ssp][rail].append(spine)
+
+        content += f"| {spine} | {ssp} | {data['count']} | {s_rng} | {ss_rng} | {rail} |\n"
+
+    # --- 4. Superspine Allocation ---
+    content += "\n### Superspine port allocation\n\n"
+    content += "| SuperSpine | Rail | Port range used | Source spines |\n"
+    content += "|---|---|---|---|\n"
+
+    for ssp in sorted(ssp_alloc.keys()):
+        for rail in sorted(ssp_alloc[ssp].keys()):
+            rng = condense_ranges(ssp_alloc[ssp][rail])
+            srcs = ", ".join(sorted(ssp_sources[ssp][rail]))
+            content += f"| {ssp} | {rail} | {rng} | {srcs} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total spine–superspine links |\n"
+    content += "|---|---|\n"
+    gt_ss = 0
+    for r, c in sorted(rail_ss_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt_ss += c
+    content += f"| All | {gt_ss} |\n"
+
+    # --- 5. Leaf-Host Links ---
+    content += "\n## Leaf–host links\n\n"
+    content += "### Per-leaf summary\n\n"
+    content += "| Leaf | Hosts covered | Leaf ports used | Links | Rail |\n"
+    content += "|---|---|---|---|---|\n"
+
+    lh_links = defaultdict(lambda: {'count':0, 'l_ports':[], 'hosts':[]})
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        s_data = model.devices.get(src, {})
+        d_data = model.devices.get(dst, {})
+        s_role, d_role = s_data.get('role'), d_data.get('role')
+
+        if s_role == 'leaf' and d_role == 'host':
+            lh_links[src]['count'] += 1
+            lh_links[src]['l_ports'].append(l['source_port'])
+            lh_links[src]['hosts'].append(dst)
+        elif s_role == 'host' and d_role == 'leaf':
+            lh_links[dst]['count'] += 1
+            lh_links[dst]['l_ports'].append(l['target_port'])
+            lh_links[dst]['hosts'].append(src)
+
+    rail_lh_totals = defaultdict(int)
+
+    # Structure for Per-Host Pattern: Host -> Rail -> {leafs, ports}
+    # host_pattern[host][rail] = list of tuples (leaf, port_list)
+    host_pattern = defaultdict(lambda: defaultdict(list)) # Host -> Rail -> [(leaf, [ports])]
+
+    for leaf, data in sorted(lh_links.items()):
+        rail = "Other"
+        m = re.search(r'(Rail\d+)', leaf)
+        if m: rail = m.group(1)
+        rail_lh_totals[rail] += data['count']
+
+        l_rng = condense_ranges([extract_port_num(p) for p in data['l_ports']])
+        hosts_condensed = condense_hostnames(data['hosts'])
+
+        content += f"| {leaf} | {hosts_condensed} | {l_rng} | {data['count']} | {rail} |\n"
+
+        # Build host pattern data
+        for i, h in enumerate(data['hosts']):
+            # Need strict rail extraction from Leaf name not just link
+            # Assumes leaf name has Rail
+             host_pattern[h][rail].append( (leaf, data['l_ports'][i]) )
+
+    # --- 6. Per-Host Pattern ---
+    content += "\n### Per-host pattern (logical)\n\n"
+    content += "| Host | Rail1 leafs/ports | Rail2 leafs/ports | Links per host |\n"
+    content += "|---|---|---|---|\n"
+
+    for host in sorted(host_pattern.keys()):
+        # Build Rail1 string
+        r1_str = ""
+        r2_str = ""
+        total_links = 0
+
+        def build_rail_str(r_key):
+            entries = host_pattern[host].get(r_key, [])
+            if not entries: return "None"
+            # group by leaf
+            by_leaf = defaultdict(list)
+            for (lf, p) in entries:
+                by_leaf[lf].append(extract_port_num(p))
+
+            parts = []
+            for lf, ports in by_leaf.items():
+                parts.append(f"{lf}: {condense_ranges(ports)}")
+            return "; ".join(parts)
+
+        r1_str = build_rail_str("Rail1")
+        r2_str = build_rail_str("Rail2")
+
+        # count total links for this host
+        count = sum(len(v) for v in host_pattern[host].values())
+
+        content += f"| {host} | {r1_str} | {r2_str} | {count} |\n"
+
+    content += "\n### Totals\n\n"
+    content += "| Rail | Total leaf–host links |\n"
+    content += "|---|---|\n"
+    gt_lh = 0
+    for r, c in sorted(rail_lh_totals.items()):
+        content += f"| {r} | {c} |\n"
+        gt_lh += c
+    content += f"| All | {gt_lh} |\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+def generate_dot_topology(model, output_dir, ignored_hosts=None):
+    """
+    Generate Graphviz DOT file for topology visualization.
+
+    Args:
+        model: FabricModel instance containing devices and links
+        output_dir: Directory where the DOT file will be saved
+        ignored_hosts: List of hostnames to exclude from the topology
+    """
+    dot_path = os.path.join(output_dir, "fabric_topology.dot")
+
+    if ignored_hosts is None: ignored_hosts = []
+
+    with open(dot_path, 'w') as f:
+        f.write("digraph fabric {\n")
+        f.write("  rankdir=TB;\n")
+        f.write("  dpi=300;\n")
+        f.write("  ranksep=3.0;\n")
+        f.write("  nodesep=1.0;\n")
+        f.write("  label=\"Topology Diagram\";\n")
+        f.write("  labelloc=\"t\";\n")
+        f.write("  labeljust=\"c\";\n")
+        f.write("  fontsize=28;\n")
+        f.write("  fontname=\"Arial\";\n")
+        f.write("  bgcolor=\"white\";\n")
+        f.write("  node [shape=box, style=\"filled,rounded\", fontname=\"Arial\", fontsize=9, fixedsize=true, width=1.2, height=0.5, margin=\"0.1,0.05\"];\n")
+        f.write("  edge [fontname=\"Arial\", fontsize=8, color=\"#444444\", penwidth=0.8];\n")
+        f.write("  compound=true;\n")
+        f.write("  splines=line;\n")
+
+        # Role hierarchy for direction normalization
+        role_rank = {'superspine': 0, 'spine': 1, 'leaf': 2, 'switch': 2, 'host': 3}
+
+        def shorten(name):
+            if "smci355" in name.lower():
+                match = re.search(r'g\d+-\d+', name)
+                if match: return match.group(0)
+            return name
+
+        # Group devices into clusters
+        rails = defaultdict(list)
+        host_groups = defaultdict(list)
+        others = defaultdict(list)
+        standalone_nodes = []  # For management/control nodes
+
+        # First pass: identify rails and non-host devices
+        for node, data in model.devices.items():
+            role = data.get('role', 'unknown')
+            if node in ignored_hosts: continue # Skip ignored nodes
+
+            # Identify Rail grouping
+            rail_match = re.search(r'Rail(\d+)', node, re.I)
+
+            if rail_match:
+                rails[f"RAIL-{rail_match.group(1)}"].append(node)
+            elif role == 'host':
+                continue  # Handle hosts in second pass
+            elif role == 'unknown':
+                # Management nodes typically connect to all switches
+                link_count = sum(1 for l in model.links if l['source'] == node or l['target'] == node)
+                switch_count = len([n for n, d in model.devices.items() if d['role'] in ['spine', 'leaf', 'superspine']])
+                if link_count >= switch_count * 0.8:  # Connected to most switches
+                    standalone_nodes.append(node)
+                    continue
+
+            others[role].append(node)
+
+        # Second pass: group hosts based on topology (leaf connections)
+        # This is generic and works for any fabric layout
+        for node, data in model.devices.items():
+            if data['role'] != 'host':
+                continue
+
+            # Find which leaf switches this host connects to
+            connected_leafs = set()
+            for link in model.links:
+                if link['source'] == node or link['target'] == node:
+                    other = link['target'] if link['source'] == node else link['source']
+                    other_role = model.devices.get(other, {}).get('role', '')
+                    if other_role == 'leaf':
+                        connected_leafs.add(other)
+
+            # Extract leaf identifier patterns (L1, L2, L3, etc.)
+            group_assignment = None
+            leaf_nums = set()
+            for leaf in connected_leafs:
+                # Look for patterns like -L1, -L2, _L1, _L2, etc.
+                leaf_match = re.search(r'[-_]L(\d+)', leaf, re.I)
+                if leaf_match:
+                    leaf_nums.add(leaf_match.group(1))
+
+            # Assign to group based on primary leaf connection
+            if leaf_nums:
+                # Use the first (numerically lowest) leaf number
+                primary_leaf = sorted(leaf_nums)[0]
+                group_assignment = f"SU-{primary_leaf}"
+            else:
+                # Fallback: try to extract group from hostname
+                su_match = re.search(r'su[-_]?(\d+)', node, re.I)
+                group_match = re.search(r'g(\d+)', node, re.I)
+
+                if su_match:
+                    group_assignment = f"SU-{su_match.group(1)}"
+                elif group_match:
+                    group_assignment = "Hosts"
+                else:
+                    group_assignment = "Hosts"
+
+            host_groups[group_assignment].append(node)
+
+        # Draw SSPs at the top, centered
+        if 'superspine' in others:
+            ssp_nodes = sorted(others['superspine'])
+
+            # Add invisible spacer nodes to center the SSPs
+            f.write('  invisible_left [style=invis, width=0, height=0, label=""];\n')
+            f.write('  invisible_right [style=invis, width=0, height=0, label=""];\n')
+
+            # Create rank with spacers for centering
+            f.write("  { rank=same; ")
+            f.write('invisible_left; ')
+            for node in ssp_nodes:
+                f.write(f'"{node}"; ')
+            f.write('invisible_right; ')
+            f.write("}\n")
+
+            # Define SSP node styling - Red for Superspines
+            for node in ssp_nodes:
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{node}\\n{ip}" if ip else node
+                f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{label_text}"];\n')
+
+            # Add invisible edges for ordering: spacer -> SSPs -> spacer
+            f.write(f'  invisible_left -> "{ssp_nodes[0]}" [style=invis];\n')
+            if len(ssp_nodes) > 1:
+                for i in range(len(ssp_nodes) - 1):
+                    f.write(f'  "{ssp_nodes[i]}" -> "{ssp_nodes[i+1]}" [style=invis];\n')
+            f.write(f'  "{ssp_nodes[-1]}" -> invisible_right [style=invis];\n')
+
+        # Draw Rails with improved internal structure
+        for rail_name in sorted(rails.keys()):
+            nodes = sorted(rails[rail_name])
+            # Grey tones for all Rails
+            bg_color = "#f5f5f5"
+            border_color = "#9e9e9e"
+            f.write(f'  subgraph "cluster_{rail_name}" {{\n')
+            f.write(f'    label="{rail_name}";\n')
+            f.write(f'    labelloc="t";\n')  # Position label at top
+            f.write(f'    labeljust="l";\n')
+            f.write(f'    fontsize=18;\n')
+            f.write(f'    fontname="Arial Bold";\n')
+            f.write(f'    style="filled,rounded";\n')
+            f.write(f'    color="{border_color}";\n')
+            f.write(f'    fillcolor="{bg_color}";\n')
+            f.write(f'    penwidth=2.0;\n')
+            f.write(f'    margin=25;\n')
+
+            # Separate spines and leafs for proper vertical ordering
+            spines = sorted([n for n in nodes if model.devices[n]['role'] == 'spine'])
+            leafs = sorted([n for n in nodes if model.devices[n]['role'] == 'leaf'])
+
+            # Define nodes with role-based colors
+            for node in nodes:
+                role = model.devices[node].get('role', 'unknown')
+                if role == 'spine':
+                    # Orange for Spines
+                    fill_color = "#ffe0b2"
+                    border_color = "#ff6f00"
+                elif role == 'leaf':
+                    # Green for Leafs
+                    fill_color = "#c8e6c9"
+                    border_color = "#43a047"
+                else:
+                    fill_color = "#ffffff"
+                    border_color = "#999999"
+
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{node}\\n{ip}" if ip else node
+                f.write(f'    "{node}" [fillcolor="{fill_color}", color="{border_color}", penwidth=1.5, label="{label_text}"];\n')
+
+            # Force spine rank
+            if spines:
+                f.write("    { rank=same; ")
+                for n in spines: f.write(f'"{n}"; ')
+                f.write("}\n")
+                # Invisible edges for left-to-right ordering
+                if len(spines) > 1:
+                    for i in range(len(spines) - 1):
+                        f.write(f'    "{spines[i]}" -> "{spines[i+1]}" [style=invis];\n')
+
+            # Force leaf rank
+            if leafs:
+                f.write("    { rank=same; ")
+                for n in leafs: f.write(f'"{n}"; ')
+                f.write("}\n")
+                # Invisible edges for left-to-right ordering
+                if len(leafs) > 1:
+                    for i in range(len(leafs) - 1):
+                        f.write(f'    "{leafs[i]}" -> "{leafs[i+1]}" [style=invis];\n')
+
+            f.write('  }\n')
+
+        # Draw host groups (SUs) with improved internal structure
+        for group_name in sorted(host_groups.keys()):
+            nodes = sorted(host_groups[group_name])
+            # Grey tones for all SUs
+            bg_color = "#fafafa"
+            border_color = "#bdbdbd"
+            f.write(f'  subgraph "cluster_{group_name}" {{\n')
+            f.write(f'    label="{group_name}";\n')
+            f.write(f'    labelloc="t";\n')  # Position label at top
+            f.write(f'    labeljust="l";\n')
+            f.write(f'    fontsize=18;\n')
+            f.write(f'    fontname="Arial Bold";\n')
+            f.write(f'    style="filled,rounded";\n')
+            f.write(f'    color="{border_color}";\n')
+            f.write(f'    fillcolor="{bg_color}";\n')
+            f.write(f'    penwidth=2.0;\n')
+            f.write(f'    margin=25;\n')
+
+            # Define host nodes - Blue for Hosts
+            for node in nodes:
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{label_text}"];\n')
+
+            # Force all hosts on same rank
+            f.write("    { rank=same; ")
+            for n in nodes: f.write(f'"{n}"; ')
+            f.write("}\n")
+            f.write('  }\n')
+
+
+        # Draw standalone nodes (e.g., management/control nodes)
+        if standalone_nodes:
+            # Add invisible spacers for centering
+            f.write('  invisible_center_left [style=invis, width=0, height=0, label=""];\n')
+            f.write('  invisible_center_right [style=invis, width=0, height=0, label=""];\n')
+
+            f.write("  { rank=same; ")
+            f.write('invisible_center_left; ')
+            for node in sorted(standalone_nodes):
+                f.write(f'"{node}"; ')
+            f.write('invisible_center_right; ')
+            f.write("}\n")
+
+            # Define node styling - yellow/gold for management nodes
+            for node in sorted(standalone_nodes):
+                ip = model.devices[node].get('mgmt_ip', '')
+                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                f.write(f'  "{node}" [fillcolor="#fff3cd", color="#ffc107", penwidth=1.5, fontsize=9, label="{label_text}"];\n')
+
+            # Add invisible edges for centering
+            first_node = sorted(standalone_nodes)[0]
+            last_node = sorted(standalone_nodes)[-1]
+            f.write(f'  invisible_center_left -> "{first_node}" [style=invis];\n')
+            if len(standalone_nodes) > 1:
+                cnodes = sorted(standalone_nodes)
+                for i in range(len(cnodes) - 1):
+                    f.write(f'  "{cnodes[i]}" -> "{cnodes[i+1]}" [style=invis];\n')
+            f.write(f'  "{last_node}" -> invisible_center_right [style=invis];\n')
+
+        # Group links by (src, dst) pair to merge edges
+        edge_groups = defaultdict(list)
+        for l in model.links:
+            src, dst = l['source'], l['target']
+
+            # Skip edges involving ignored nodes
+            if src in ignored_hosts or dst in ignored_hosts: continue
+
+            role1 = model.devices.get(src, {}).get('role', 'unknown')
+            role2 = model.devices.get(dst, {}).get('role', 'unknown')
+
+            # Canonicalize direction based on rank
+            r1, r2 = role_rank.get(role1, 99), role_rank.get(role2, 99)
+            if r1 > r2: src, dst = dst, src
+
+            edge_groups[(src, dst)].append(l)
+
+        for (src, dst), links in edge_groups.items():
+            combined_labels = []
+            has_critical = False
+            src_role = model.devices.get(src, {}).get('role', 'unknown')
+            dst_role = model.devices.get(dst, {}).get('role', 'unknown')
+
+            for l in links:
+                # Extract Stats
+                details = l.get('details', {})
+                stats = details.get('Switch Statistics', {})
+                port_info = details.get('Switch Port', {})
+
+                # Determine Interface, Device, Alias
+                iface = port_info.get('Interface', 'Unknown')
+                dev = port_info.get('Device', 'Unknown')
+
+                if iface == 'Unknown':
+                     iface = l['source_port']
+                     dev = l['source']
+
+                rx_drp = stats.get('RX Drop', '0')
+                rx_ok = stats.get('RX OK', '0')
+                tx_drp = stats.get('TX Drop', '0')
+                tx_ok = stats.get('TX OK', '0')
+
+                # Single line format as requested: "1 line per link"
+                # Compact format: Dev:Intf D:R0/T0 OK:R100/T100 ?
+                # Or keep full keys: RxD:..
+                # Let's try: Dev:Intf RxD:.. RxO:.. TxD:.. TxO:..
+                line = f"{dev}:{iface} RxD:{rx_drp} RxO:{rx_ok} TxD:{tx_drp} TxO:{tx_ok}"
+                combined_labels.append(line)
+
+                # Check Health
+                if l.get('status', '').lower() != 'up': has_critical = True
+                if int(rx_drp) > 0 or int(tx_drp) > 0: has_critical = True
+
+            # Construct Aggregate Label
+            # Use \l for left alignment
+            label = "\\l".join(combined_labels) + "\\l" # Trailing \l for last line alignment
+
+            color = "#dd0000" if has_critical else "#666666"
+            style = "dashed" if src_role in ['unknown', 'external'] or dst_role in ['unknown', 'external'] else "solid"
+
+            # Draw SINGLE edge per group
+            f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", dir="both", arrowhead="normal", arrowtail="normal", arrowsize=0.5, penwidth=0.8, fontcolor="#444444", labelfloat=false, labeldistance=0, fontsize=6];\n')
+
+        f.write("}\n")
+
+    return dot_path
+
+def generate_discovery_report(model, validation, output_dir):
+    """Generate fabric_summary.md (Executive Summary)."""
+    path = os.path.join(output_dir, "fabric_summary.md")
+    summary = model.summary
+    leaf_rail_map = model.rail_map
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    counts = Counter([d['role'] for d in model.devices.values()])
+
+    # Top port errors
+    switch_errors = []
+    host_errors = []
+
+    for err in model.port_errors:
+        dev_name = err['device']
+        role = model.devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+             role = model.devices.get(dev_name.split('.')[0], {}).get('role', 'unknown')
+
+        if role == 'host':
+            host_errors.append(err)
+        else:
+            switch_errors.append(err)
+
+    # Sort all errors (no top-10 limit)
+    all_switch_errors = sorted(switch_errors, key=lambda x: x['total'], reverse=True)
+    all_host_errors = sorted(host_errors, key=lambda x: x['total'], reverse=True)
+
+    # Calculate adjacency (logic from connection_breakdown.py)
+    adj = defaultdict(lambda: defaultdict(int))
+    total_conns = defaultdict(int)
+    for l in model.links:
+        src, dst = l['source'], l['target']
+        adj[src][dst] += 1
+        adj[dst][src] += 1
+        total_conns[src] += 1
+        total_conns[dst] += 1
+
+    # Sorting for Matrices
+    role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
+    def get_sort_key(dev_name):
+        role = model.devices.get(dev_name, {}).get('role', 'unknown')
+        if role == 'unknown':
+            short = dev_name.split('.')[0]
+            role = model.devices.get(short, {}).get('role', 'unknown')
+        return (role_priority.get(role, 99), dev_name)
+
+    sorted_devices = sorted(adj.keys(), key=get_sort_key)
+
+    # Segregate devices for Matrices
+    switches = []
+    hosts = []
+    for d in sorted_devices:
+        role = model.devices.get(d, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = d.split('.')[0]
+             role = model.devices.get(short, {}).get('role', 'unknown')
+
+        if role == 'host':
+            hosts.append(d)
+        elif role != 'unknown':
+            switches.append(d)
+
+    # Calculate total unique rail groups from device names (Rail1, Rail2, etc.)
+    rail_groups = set()
+    for device_name in model.devices.keys():
+        # Extract rail prefix from device names like "Rail1-L1", "Rail2-S1", etc.
+        if '-' in device_name:
+            prefix = device_name.split('-')[0]
+            if prefix.startswith('Rail'):
+                rail_groups.add(prefix)
+    total_rails = len(rail_groups) if rail_groups else 0
+
+
+    # ------------------------------------------
+    # Executive Summary
+    # ------------------------------------------
+    content = f"""# Fabric Discovery Report
+**Generated**: {timestamp}
+
+## Executive Summary
+### Overall Health
+- ✅ **{summary.get('healthy_links', 0)}** healthy links ({summary.get('healthy_percentage', 0):.1f}%)
+- ⚠️ **{summary.get('warnings', 0)}** warnings ({summary.get('warning_percentage', 0):.1f}%)
+- ❌ **{summary.get('critical', 0)}** critical issues ({summary.get('critical_percentage', 0):.1f}%)
+- **Architecture**: {summary.get('topology_type', 'Unknown')}
+
+### Key Statistics
+- **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
+- **Total Links**: {len(model.links)}
+- **Total Rails**: {total_rails}
+- **Port Errors**: {len(model.port_errors)}
+- **Speed Mismatches**: {len(summary.get('speed_mismatches', []))}
+"""
+
+    # ------------------------------------------
+    # Critical Issues
+    # ------------------------------------------
+    issues = summary.get('issues', [])
+    content += f"\n## Critical Issues ({len(issues)})\n"
+    content += "| # | Issue | Severity |\n"
+    content += "|---|-------|----------|\n"
+    for i, issue in enumerate(issues, 1):
+        severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+        content += f"| {i} | {issue} | {severity} |\n"
+
+    # ------------------------------------------
+    # Fabric Topology Matrices
+    # ------------------------------------------
+    content += "\n## Fabric Topology Overview\n"
+
+    # Switch to Switch
+    content += "\n### Switch to Switch Connection Matrix\n"
+    content += "| Device | " + " | ".join(switches) + " |\n"
+    content += "|" + "---|" * (len(switches) + 1) + "\n"
+
+    for row_dev in switches:
+        row = f"| **{row_dev}** |"
+        for col_dev in switches:
+            if row_dev == col_dev:
+                 row += " . |"
+            else:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+        content += row + "\n"
+
+    # Host to Leaf
+    leafs = []
+    for s in switches:
+        role = model.devices.get(s, {}).get('role', 'unknown')
+        if role == 'unknown':
+            role = model.devices.get(s.split('.')[0], {}).get('role', 'unknown')
+        if role == 'leaf':
+            leafs.append(s)
+
+    if hosts and leafs:
+        content += "\n### Host to Leaf Connection Matrix\n"
+        content += "| Device | " + " | ".join(leafs) + " |\n"
+        content += "|" + "---|" * (len(leafs) + 1) + "\n"
+
+        for row_dev in hosts:
+            row = f"| **{row_dev}** |"
+            for col_dev in leafs:
+                 val = adj[row_dev].get(col_dev, 0)
+                 row += f" {val if val > 0 else ''} |"
+            content += row + "\n"
+
+    # ------------------------------------------
+    # Configuration Audits
+    # ------------------------------------------
+    content += "\n## Configuration Audits\n"
+
+    # Rail Balance
+    content += "\n### Rail Balance (Hosts per Leaf per Rail)\n"
+    content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
+    content += "|------|--------|--------|--------|--------|--------|\n"
+
+    if leaf_rail_map:
+        for leaf in sorted(leaf_rail_map.keys()):
+            # Handle potential string vs int keys in JSON
+            # We normalize to string for lookup
+            raw_rails = leaf_rail_map[leaf]
+            rails = {str(k): v for k, v in raw_rails.items()}
+
+            r0, r1, r2, r3 = rails.get('0', 0), rails.get('1', 0), rails.get('2', 0), rails.get('3', 0)
+            # Try int lookup fallback if dict actually had ints?
+            if r0==0 and r1==0 and 0 in raw_rails:
+                 r0 = raw_rails[0]
+
+            vals = [v for v in [r0, r1, r2, r3] if v > 0]
+            status = "✅ Balanced"
+            if vals and (max(vals) - min(vals) > 1):
+                 status = "⚠️ Imbalanced"
+            content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
+    else:
+        content += "\n*No rail alignment data available.*\n"
+
+
+    # RDMA Consistency
+    content += "\n### RDMA Mapping Consistency\n"
+    content += "| Interface | RDMA Device | Status |\n"
+    content += "|-----------|-------------|--------|\n"
+    rdma_map = summary.get('rdma_mapping', {})
+    for iface in sorted(rdma_map.keys()):
+        rdmas = rdma_map[iface]
+        rdma_str = ", ".join(sorted(rdmas))
+        status = "✅ Consistent" if len(rdmas) == 1 else "⚠️ Inconsistent"
+        content += f"| {iface} | {rdma_str} | {status} |\n"
+
+    # ------------------------------------------
+    # Port Error Details
+    # ------------------------------------------
+    content += "\n## Port Error Details\n"
+
+    # Switch Errors
+    content += "\n### Switch Port Error Details\n"
+    content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
+    content += "|--------|------|--------|--------|--------|--------|-------|\n"
+    for err in all_switch_errors:
+        content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
+
+    # Host Errors
+    content += "\n### Host Port Error Details\n"
+    content += "| Device | Port | RSFEC Uncorr | Rx Bad | Tx Bad | Total |\n"
+    content += "|--------|------|--------------|--------|--------|-------|\n"
+    for err in all_host_errors:
+        content += f"| {err['device']} | {err['port']} | {err.get('fec_uncorr', 0)} | {err.get('rx_bad', 0)} | {err.get('tx_bad', 0)} | **{err['total']}** |\n"
+
+    # ------------------------------------------
+    # Connection Details (Full List)
+    # ------------------------------------------
+    content += "\n## Full Connection Breakdown\n"
+    content += "```text\n"
+
+    for dev in sorted_devices:
+        role = model.devices.get(dev, {}).get('role', 'unknown')
+        if role == 'unknown':
+             short = dev.split('.')[0]
+             role = model.devices.get(short, {}).get('role', 'unknown')
+
+        count = total_conns[dev]
+        content += f"\n🔹 {dev} [{role.upper()}] (Total: {count})\n"
+
+        for neighbor, num in sorted(adj[dev].items()):
+             n_role = model.devices.get(neighbor, {}).get('role', 'unknown')
+             if n_role == 'unknown':
+                 n_role = model.devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
+             content += f"    └── {neighbor:<20} ({n_role}): {num} links\n"
+
+    content += "```\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+
+def generate_validation_report(model, validation, output_dir):
+    path = os.path.join(output_dir, "fabric_validation.md")
+    content = f"# Fabric Validation & Recommendations \n\n"
+    content += f"**Generated**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+
+    # ------------------------------------------
+    # Executive Summary
+    # ------------------------------------------
+    content += "---\n\n"
+    content += "## Executive Summary\n\n"
+
+    total_exp = sum(st['exp'] for st in validation.rail_stats.values())
+    total_act = sum(st['act'] for st in validation.rail_stats.values())
+    efficiency = (total_act / total_exp * 100) if total_exp > 0 else 0
+
+    content += "### Fabric Efficiency\n\n"
+    content += f"{efficiency:.1f}% ({total_act}/{total_exp} leaf-spine links active)\n\n"
+
+    # Validation Checks Summary
+    content += "### Validation Checks Performed\n\n"
+
+    # Calculate check statistics
+    connectivity_total = len(validation.checks)
+    connectivity_pass = sum(1 for c in validation.checks if "✅" in c['status'])
+    connectivity_fail = sum(1 for c in validation.checks if "❌" in c['status'])
+    connectivity_warn = sum(1 for c in validation.checks if "⚠️" in c['status'])
+    connectivity_status = "✅ PASS" if connectivity_fail == 0 else ("⚠️ WARN" if connectivity_fail < connectivity_total * 0.1 else "❌ FAIL")
+
+    physical_total = len(getattr(validation, 'phy_checks', []))
+    physical_fail = physical_total  # All entries in phy_checks are failures
+    physical_status = "✅ PASS" if physical_fail == 0 else f"❌ FAIL ({physical_fail})"
+
+    topology_total = len(getattr(validation, 'topo_checks', []))
+    topology_fail = topology_total  # All entries in topo_checks are failures
+    topology_status = "✅ PASS" if topology_fail == 0 else f"❌ FAIL ({topology_fail})"
+
+
+    capacity_total = len(getattr(validation, 'capacity_checks', []))
+    capacity_pass = sum(1 for c in getattr(validation, 'capacity_checks', []) if "✅" in c['status'])
+    capacity_warn = sum(1 for c in getattr(validation, 'capacity_checks', []) if "⚠️" in c['status'] or "ℹ️" in c['status'])
+    capacity_fail = sum(1 for c in getattr(validation, 'capacity_checks', []) if "❌" in c['status'])
+    capacity_status = "✅ PASS" if capacity_fail == 0 and capacity_warn == 0 else ("⚠️ WARN" if capacity_fail == 0 else "❌ FAIL")
+
+    balance_total = len(getattr(validation, 'balance_checks', []))
+    balance_pass = sum(1 for c in getattr(validation, 'balance_checks', []) if "✅" in c['status'])
+    balance_warn = sum(1 for c in getattr(validation, 'balance_checks', []) if "⚠️" in c['status'])
+    balance_fail = sum(1 for c in getattr(validation, 'balance_checks', []) if "❌" in c['status'])
+    balance_status = "✅ PASS" if balance_fail == 0 and balance_warn == 0 else ("⚠️ WARN" if balance_fail == 0 else "❌ FAIL")
+
+    missing_links_total = len(validation.issues)
+    missing_links_status = "✅ PASS" if missing_links_total == 0 else f"❌ FAIL ({missing_links_total})"
+
+    # V2: Rail Topology Status
+    rail_topo_total = len(getattr(validation, 'rail_topo_checks', []))
+    rail_topo_fail = sum(1 for c in getattr(validation, 'rail_topo_checks', []) if "❌" in c['status'])
+    rail_topo_status = "✅ PASS" if rail_topo_fail == 0 else f"❌ FAIL ({rail_topo_fail})"
+
+    # V2: Congestion Status
+    congestion_total = len(getattr(validation, 'congestion_checks', []))
+    congestion_skip = sum(1 for c in getattr(validation, 'congestion_checks', []) if "SKIP" in c['status'])
+    congestion_status = "⚠️ SKIP" if congestion_skip > 0 else "✅ PASS"
+
+    # V2: BGP Session Status
+    bgp_checks = getattr(validation, 'bgp_checks', [])
+    bgp_total = len(bgp_checks)
+    bgp_fail = sum(1 for c in bgp_checks if "❌" in c['status'])
+    bgp_warn = sum(1 for c in bgp_checks if "⚠️" in c['status'])
+    bgp_status = "✅ PASS" if bgp_fail == 0 and bgp_warn == 0 else ("⚠️ WARN" if bgp_fail == 0 else "❌ FAIL")
+
+    # Get config issues from model
+    all_raw_issues = model.summary.get('issues', [])
+    config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
+    swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
+    config_status = "✅ PASS" if len(config_issues) == 0 else f"⚠️ WARN ({len(config_issues)})"
+    swap_status = "✅ PASS" if len(swap_issues) == 0 else f"❌ FAIL ({len(swap_issues)})"
+
+    content += "| Check Category | Status | Pass | Warn | Fail | Details |\n"
+    content += "|---|---|---|---|---|---|\n"
+    content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
+    content += f"| Missing Links | {missing_links_status} | - | - | {missing_links_total} | See [Missing Links](#missing-links) |\n"
+    content += f"| Cable Swap Detection | {swap_status} | - | - | {len(swap_issues)} | See [Cable Swap Analysis](#cable-swap-analysis) |\n"
+    content += f"| Architecture & Rail Topology | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} | See [Rail Topology](#rail-topology) |\n"
+    content += f"| Topology Consistency (Graph Rules) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} | See [Topology Consistency](#topology-consistency) |\n"
+    content += f"| Rail Balance Analysis | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} | See [Rail Balance Analysis](#rail-balance-analysis) |\n"
+    content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
+    content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
+    content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
+    content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
+    content += "\n"
+
+    content += "### Rail Status Summary\n\n"
+    content += "| Rail | Leaf-Spine Status | Spine-SS Status | Host Balance | Links (Act/Exp) |\n"
+    content += "|---|---|---|---|---|\n"
+
+    content += "## Topology Validation Summary\n\n"
+    content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
+    content += "|---|---|---|---|---|---|\n"
+    for c in validation.checks:
+        content += f"| {c['id']} | {c['conn']} | {c['exp']} | {c['act']} | {c['status']} | {c['details']} |\n"
+
+    for r in sorted(validation.rail_stats.keys()):
+        st = validation.rail_stats[r]
+        ls_icon = "✅" if st['ls_status'] else "❌"
+        ss_icon = "✅" if st['ss_status'] else "⚠️"
+        lh_icon = "✅" if st['lh_status'] else "⚠️"
+        content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st['act']} / {st['exp']} |\n"
+
+    content += "\n---\n\n"
+
+    # ------------------------------------------
+    # Section: Validation Checks
+    # ------------------------------------------
+    content += "## Validation Checks \n\n"
+
+    # ------------------------------------------
+    # Sub-Section: Physical Layer Validation
+    # ------------------------------------------
+    content += "### Physical Layer Validation\n\n"
+    if hasattr(validation, 'phy_checks') and validation.phy_checks:
+        content += "| Link | Status | Issues |\n"
+        content += "|---|---|---|\n"
+        for check in validation.phy_checks:
+            content += f"| {check['link']} | {check['status']} | {check['issues']} |\n"
+
+        content += "\n**💡 Recommendations**:\n"
+        content += "1. **Speed Mismatches**: Verify both ends of link are configured for same speed (400G expected)\n"
+        content += "2. **FEC Mismatches**: Ensure FEC mode is consistent (RS-FEC recommended for 400G)\n"
+        content += "3. **Symbol/CRC Errors**: Replace cables or transceivers showing errors\n"
+        content += "4. **Transceiver Type**: Ensure compatible transceiver types on both ends of link\n\n"
+    else:
+        content += "✅ **No Action Required**: All links have matching speed, FEC settings, and no errors detected.\n\n"
+
+    # ------------------------------------------
+    # Section: Missing Links
+    # ------------------------------------------
+    content += "### Missing Links\n\n"
+    if validation.issues:
+        content += f"**Total Missing Links**: {len(validation.issues)}\n\n"
+
+        # intelligent Fixation (MGD)
+        if hasattr(validation, 'fixation_plan') and validation.fixation_plan:
+             content += "### 🧠 Intelligent Fixation Plan (Minimum Graph Difference)\n\n"
+             content += "AI-Calculated discrete steps to restore the golden blueprint:\n\n"
+             content += "| Node | Action | Port | Current | Target | Description |\n"
+             content += "|---|---|---|---|---|---|\n"
+             for step in validation.fixation_plan:
+                 icon = "🔌" if step['action'] == 'REWIRE' else "➕"
+                 content += f"| **{step['node']}** | {icon} {step['action']} | {step['port']} | {step['current']} | **{step['target']}** | {step['desc']} |\n"
+             content += "\n---\n\n"
+
+        # Group by connection type for summary
+        type_counts = Counter(link['connection_type'] for link in validation.issues)
+        content += "**Breakdown by Connection Type:**\n"
+        for conn_type, count in sorted(type_counts.items()):
+            content += f"- {conn_type}: {count} missing link(s)\n"
+        content += "\n"
+
+        # Helper for formatting link details
+        def fmt_lnk(dev, port, iface):
+            # Use Interface as primary source if available (fixes "Physical Port invalid" issue)
+            d_str = iface if iface and iface != "Unknown" else (port if port else "Unknown")
+
+            # Switch Port Logic (EthernetX)
+            if d_str and "Ethernet" in d_str:
+                nums = re.findall(r'\d+', d_str)
+                lp = (int(nums[-1]) // 4) + 1 if nums else 0
+                return f"{dev}.{lp}:{d_str}"
+
+            # Host/Fallback Logic
+            return f"{dev}:{d_str}"
+
+        for idx, link in enumerate(validation.issues, 1):
+            content += f"### Missing Link #{idx}: **{link['device_a']} ↔ {link['device_b']}** ({link['connection_type']})\n\n"
+
+            # Diagnosis Banner
+            content += f"**🔍 Diagnosis**: {link['diagnosis']}\n\n"
+
+            # Port Status Table
+            content += f"**Port Status Summary:**\n\n"
+            content += "| Role | Link Details | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
+            content += "|------|--------------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
+
+            # Row A
+            d_a = fmt_lnk(link['device_a'], link['port_a_phys'], link['a_interface'])
+            content += f"| {link['role_a']} | {d_a} | {link['a_lanes']} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | {link['a_alias']} | {link['a_vlan']} | **{link['a_oper']}** | **{link['a_admin']}** | {link['a_type']} |\n"
+
+            # Row B
+            d_b = fmt_lnk(link['device_b'], link['port_b_phys'], link['b_interface'])
+            content += f"| {link['role_b']} | {d_b} | {link['b_lanes']} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | {link['b_alias']} | {link['b_vlan']} | **{link['b_oper']}** | **{link['b_admin']}** | {link['b_type']} |\n"
+            content += "\n"
+
+            # Impact analysis
+            content += f"**Impact:**\n\n"
+            content += f"- **Bandwidth**: {link['capacity_impact']:.1f}% capacity reduction on this link pair\n"
+            content += f"- **Rail/Tier**: {link['rail']} affected\n"
+            content += "\n"
+
+            # Generic diagnostic steps (retained from comprehensive version)
+            content += f"**Diagnostic Steps:**\n\n"
+            content += f"1. **Check Local Interface Status ({link['device_a']} - {link['role_a']})**:\n"
+            content += f"   ```bash\n"
+            content += f"   show interfaces status {link['a_interface']}\n"
+            content += f"   show lldp neighbors {link['a_interface']}\n"
+            content += f"   ```\n\n"
+
+            content += f"2. **Check Remote Interface Status ({link['device_b']} - {link['role_b']})**:\n"
+            content += f"   ```bash\n"
+            content += f"   show interfaces status {link['b_interface']}\n"
+            content += f"   show lldp neighbors | grep {link['device_a']}\n"
+            content += f"   ```\n\n"
+
+            # Diagnosis-specific troubleshooting
+            if "Physical Layer" in link['diagnosis']:
+                content += f"3. **Physical Layer Troubleshooting**:\n"
+                content += f"   - **Both Admin UP, both Oper DOWN** indicates physical connectivity issue\n"
+                content += f"   - Verify cable is properly seated on both sides\n"
+                content += f"   - Try cable replacement if reseating doesn't resolve\n\n"
+            elif "Configuration" in link['diagnosis']:
+                content += f"3. **Configuration Fix**:\n"
+                content += f"   - Enable the port: `config interface startup <port>`\n"
+                content += f"   - Verify interface configuration matches design spec\n\n"
+
+            content += "---\n\n"
+
+        # Add overall summary recommendation
+        content += "**💡 Overall Recommendations for Missing Links**:\n"
+        content += f"1. **Priority**: Address {len([i for i in validation.issues if 'Bad Cable' in i['diagnosis']])} bad cable connections first (physical layer)\n"
+        content += f"2. **Configuration**: Fix {len([i for i in validation.issues if 'Configuration' in i['diagnosis']])} configuration issues (admin down ports)\n"
+        content += "3. **Systematic Approach**: Work through missing links by rail to minimize disruption\n"
+        content += "4. **Verification**: After fixes, re-run fabric validation to confirm resolution\n"
+        content += "5. **Documentation**: Update topology diagrams if physical changes are made\n\n"
+    else:
+        content += "✅ **No Action Required**: All expected links are present and operational.\n\n"
+
+    # ------------------------------------------
+    # Section: Cable Swap Analysis
+    # ------------------------------------------
+    content += "### Cable Swap Analysis\n\n"
+    if swap_issues:
+        content += "The following table details specific cable misconfigurations where the physical connection does not match the expected design.\n\n"
+        content += "**Validation Rules:**\n"
+        content += "- **Rail 1 Alignment**: Expects `ionic_4`, `ionic_5`, `ionic_7`, `ionic_8`\n"
+        content += "- **Rail 2 Alignment**: Expects `ionic_0`, `ionic_1`, `ionic_2`, `ionic_3`\n"
+        content += "- **Leaf Group**: Host IP `172.<RailID><PodID>.<LeafGroup>.<HostID>` must match the switch suffix (e.g. `.1` -> `L1`).\n\n"
+        content += "**Physical Interface Layout (AMD MI355X Servers):**\n"
+        content += "- `enp9s0` is the **leftmost** interface when viewing the server from the rear\n"
+        content += "- `enp233s0` is the **rightmost** interface when viewing the server from the rear\n"
+        content += "- This helps identify which physical cable to swap during troubleshooting\n\n"
+
+        content += "| Host Link | RDMA Port | Current Link | Recommended Link |\n"
+        content += "|---|---|---|---|\n"
+
+        pattern = re.compile(r"Host\s+(?P<host>\S+)\s+intf\s+(?P<iface>\S+)\s+\((?P<rdma>[^)]+)\)\s+connected\s+to\s+(?P<current>\S+).*?Recommendation:\s+Swap cable from\s+\S+\s+to\s+(?P<rec>\S+)")
+
+        parsed_swaps = []
+        for issue in swap_issues:
+             match = pattern.search(issue)
+             if match:
+                 parsed_swaps.append(match.groupdict())
+             else:
+                 parsed_swaps.append({'host': 'Unknown', 'iface': '?', 'rdma': '?', 'current': '?', 'rec': issue})
+
+        parsed_swaps.sort(key=itemgetter('host', 'iface'))
+
+        for s in parsed_swaps:
+            content += f"| {s.get('host')}:{s.get('iface')} | {s.get('rdma')} | {s.get('current')} | {s.get('rec')} |\n"
+
+        content += "\n**💡 Recommendations**:\n"
+        content += "1. **Physical Cable Swaps**: For each entry above, physically swap the cable from the 'Current Link' to the 'Recommended Link'\n"
+        content += "2. **Verification**: After swapping, verify with `ip addr` and `ibstat` that IP and RDMA device align correctly\n"
+        content += "3. **Documentation**: Update physical cable documentation to reflect correct topology\n"
+        content += "4. **Root Cause**: If swaps are frequent, review initial cabling process and labeling standards\n\n"
+    else:
+        content += "✅ **No Action Required**: All cables are correctly connected according to the expected topology.\n\n"
+
+    # ------------------------------------------
+    # Section: Architecture & Rail Topology
+    # ------------------------------------------
+    content += "### Architecture & Rail Topology\n\n"
+    content += "Analysis of architecture Type (Rail-Only vs Standard) and Multi-Plane consistency.\n\n"
+    if getattr(validation, 'rail_topo_checks', []):
+         content += "| Check | Status | Details |\n"
+         content += "|---|---|---|\n"
+         for c in validation.rail_topo_checks:
+             content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+    else:
+         content += "✅ **No Issues Detected**\n"
+
+    # ------------------------------------------
+    # Section: Topology Consistency
+    # ------------------------------------------
+    content += "### Topology Consistency\n\n"
+    if hasattr(validation, 'topo_checks') and validation.topo_checks:
+         content += "| Issue | Status |\n"
+         content += "|---|---|\n"
+         for check in validation.topo_checks:
+             content += f"| {check} | ❌ FAIL |\n"
+         content += "\n**💡 Recommendations**: Check topology design against graph rules.\n\n"
+    else:
+         content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
+
+    # ------------------------------------------
+    # Section: Rail Balance Analysis
+    # ------------------------------------------
+    content += "### Rail Balance Analysis\n\n"
+    imbalanced_leaves = [b for b in getattr(validation, 'balance_checks', []) if "IMBALANCED" in b['status']]
+    if imbalanced_leaves:
+        content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"
+        content += "| Leaf | Expected Hosts | Actual Hosts | Status |\n"
+        content += "|---|---|---|---|\n"
+        for b in sorted(imbalanced_leaves, key=itemgetter('leaf')):
+            content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
+
+        content += "\n**💡 Recommendations**:\n"
+        exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
+        content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {exp_hosts} hosts per leaf\n"
+        content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
+        content += "3. **Check LLDP**: Confirm LLDP neighbors report correct switch connections\n"
+        content += "4. **Impact Assessment**: Imbalanced distribution may affect failover capacity and bandwidth\n\n"
+    else:
+        exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
+        content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {exp_hosts} hosts each.\n\n"
+
+    # ------------------------------------------
+    # Section: Capacity & Oversubscription
+    # ------------------------------------------
+    content += "### Capacity & Oversubscription\n\n"
+    if hasattr(validation, 'capacity_checks') and validation.capacity_checks:
+        content += "| Tier | Device | Uplink BW | Downlink BW | Ratio | Status |\n"
+        content += "|---|---|---|---|---|---|\n"
+        for check in validation.capacity_checks:
+             content += f"| {check['tier']} | {check['device']} | {check['uplink']} | {check['downlink']} | {check['ratio']} | {check['status']} |\n"
+
+        oversubscribed = [c for c in validation.capacity_checks if "Oversubscribed" in c['status']]
+        no_uplink = [c for c in validation.capacity_checks if "No Uplink" in c['status']]
+
+        if oversubscribed or no_uplink:
+            content += "\n**💡 Recommendations**:\n"
+            if no_uplink:
+                content += f"1. **Critical**: {len(no_uplink)} device(s) have no uplink connectivity - verify cabling\n"
+            if oversubscribed:
+                content += f"{'2' if no_uplink else '1'}. **Oversubscription**: Monitor utilization on oversubscribed devices\n"
+                content += f"   - Consider adding uplink capacity if consistently near saturation\n"
+                content += f"   - Review traffic patterns to ensure QoS and flow control are configured\n"
+            content += "\n"
+        else:
+            content += "\n**💡 Status**: All devices have adequate capacity with no oversubscription. No changes needed.\n\n"
+    else:
+        content += "✅ **No Action Required**: All devices have adequate uplink capacity with 1:1 or better ratios.\n\n"
+
+    # ------------------------------------------
+    # Section: IP Configuration
+    # ------------------------------------------
+    content += "### IP Configuration\n\n"
+    if config_issues:
+        content += "| Issue | Device | Description | Severity |\n"
+        content += "|---|---|---|---|\n"
+
+        config_pat = re.compile(r"[⚠️❌]?\s*(?P<type>[^:]+):\s*Host\s+(?P<device>\S+):\s*(?P<desc>.*)")
+
+        for issue in config_issues:
+             severity = "Critical" if "❌" in issue or "Critical" in issue else "Warning"
+             match = config_pat.search(issue)
+             if match:
+                 issue_type = match.group('type').strip()
+                 device = match.group('device').strip()
+                 desc = match.group('desc').strip()
+                 content += f"| {issue_type} | {device} | {desc} | {severity} |\n"
+             else:
+                 content += f"| General Issue | - | {issue} | {severity} |\n"
+
+        content += "\n**💡 Recommendations**:\n"
+        content += "1. Check the netplan configuration (`/etc/netplan/*.yaml`) to ensure:\n"
+        content += "   - Correct mapping between MAC addresses and interface names\n"
+        content += "   - Proper IP address assignment to each interface\n"
+        content += "   - Consistent NIC card ordering is maintained across all hosts\n"
+        content += "2. Verify RDMA device to subnet mappings align with `fabric_rules.yaml`\n"
+        content += "3. Consider using fixed MAC addresses in netplan to prevent interface name changes after reboots\n\n"
+    else:
+        content += "✅ **No Action Required**: All hosts have consistent configuration with no RDMA/IP mismatches detected.\n\n"
+
+    # ------------------------------------------
+    # Section: Congestion Audit
+    # ------------------------------------------
+    content += "### Congestion Audit (DCQCN/PFC)\n\n"
+    if getattr(validation, 'congestion_checks', []):
+        content += "Audit of Flow Control, ECN thresholds, and Headroom calculations.\n\n"
+        content += "| Check | Status | Details |\n"
+        content += "|---|---|---|\n"
+        for c in validation.congestion_checks:
+            content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+    else:
+        content += "✅ **No available data for audit**\n"
+
+    # ------------------------------------------
+    # Section: BGP Configuration
+    # ------------------------------------------
+    content += "### BGP Configuration\n\n"
+    if getattr(validation, 'bgp_checks', []):
+        content += "Validation of BGP routing session health across spine and superspine switches.\n\n"
+        content += "> [!WARNING]\n"
+        content += "> Unconfigured or idle BGP sessions will severely impact load distribution across ECMP paths, "
+        content += "leading to congestion, packet drops, and degraded application performance. "
+        content += "All fabric uplinks should have active BGP sessions established.\n\n"
+
+        content += "| Device | Status | Total Sessions | Established | Idle/Unconfigured | Details |\n"
+        content += "|---|---|---|---|---|---|\n"
+        for c in validation.bgp_checks:
+            idle_str = f"{c.get('idle', 0)}" if c.get('idle', 0) > 0 else '-'
+            content += f"| {c['device']} | {c['status']} | {c.get('total', 0)} | {c.get('established', 0)} | {idle_str} | {c['details']} |\n"
+
+        # Add link-BGP mismatch section if any found
+        if getattr(validation, 'bgp_link_mismatches', []):
+            content += "\n#### ❌ Physical Links Missing BGP Sessions\n\n"
+            content += "The following interfaces have physical connectivity (LLDP neighbors detected) but NO BGP session configured:\n\n"
+            content += "| Device | Missing BGP Interfaces | Count |\n"
+            content += "|---|---|---|\n"
+            for mismatch in validation.bgp_link_mismatches:
+                interfaces_str = ', '.join(mismatch['interfaces'][:10])
+                if len(mismatch['interfaces']) > 10:
+                    interfaces_str += f", ... (+{len(mismatch['interfaces'])-10} more)"
+                content += f"| **{mismatch['device']}** | {interfaces_str} | {mismatch['count']} |\n"
+            content += "\n"
+            content += "> [!CAUTION]\n"
+            content += "> **Critical Issue**: These interfaces have physical layer connectivity but are NOT participating in BGP routing. \n"
+            content += "> This will cause asymmetric routing, suboptimal ECMP load distribution, and potential packet drops.\n\n"
+
+        # Add recommendations if there are issues
+        issues_found = [c for c in validation.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
+        if issues_found:
+            content += "\n**💡 Recommendations:**\n\n"
+            content += "1. **Configure Missing BGP Neighbors**: Interfaces showing `AS 0` indicate unconfigured BGP sessions\n"
+            content += "   - Review BGP configuration: `vtysh -c 'show run bgp'`\n"
+            content += "   - Verify peer IP addresses and AS numbers\n"
+            content += "   - Check interface IP configuration: `show ip interface`\n\n"
+
+            content += "2. **Troubleshoot Idle Sessions**: Active BGP peers stuck in Idle state\n"
+            content += "   - Verify IP connectivity to peer: `ping <peer-ip>`\n"
+            content += "   - Check BGP daemon status: `docker ps | grep bgp`\n"
+            content += "   - Review BGP logs: `show logging | grep -i bgp`\n"
+            content += "   - Confirm no firewall blocking TCP port 179\n\n"
+
+            content += "3. **Impact Assessment**:\n"
+            content += "   - **Load Distribution**: Missing BGP sessions reduce available ECMP paths\n"
+            content += "   - **Packet Drops**: Traffic concentrated on fewer links causes congestion\n"
+            content += "   - **Performance**: Application latency increases due to buffer fills\n"
+            content += "   - **Resilience**: Network has reduced redundancy in case of link failures\n\n"
+
+            content += "4. **Verification After Fix**:\n"
+            content += "   - Confirm sessions are established: `vtysh -c 'show ip bgp summary'`\n"
+            content += "   - Verify route exchange: `vtysh -c 'show ip bgp neighbors <peer> routes'`\n"
+            content += "   - Check ECMP path count: `ip route show | grep nexthop`\n"
+            content += "   - Monitor link utilization: `show interfaces counters rates`\n\n"
+    else:
+        content += "✅ **No BGP data available** - Run `switch_debug.yaml` to collect BGP session information\n\n"
+
+    # ------------------------------------------
+    # Conclusion: Prioritized Action Checklist
+    # ------------------------------------------
+    content += "\n---\n\n"
+    content += "## Conclusion: Prioritized Action Checklist\n\n"
+
+    action_items = []
+
+    # Physical Issues
+    if hasattr(validation, 'phy_checks'):
+         for check in validation.phy_checks:
+             action_items.append({'priority': 'HIGH', 'category': 'Physical Layer', 'device': 'Link', 'action': f"Investigate {check['link']} ({check['issues']})"})
+
+    # Missing Links
+    for link in validation.issues:
+        action_items.append({
+            'priority': 'HIGH',
+            'category': 'Missing Connection',
+            'device': link['device_a'],
+            'action': f"Verify physical cable {link['device_a']}:{link['a_interface']} ↔ {link['device_b']}"
+        })
+
+    if action_items:
+        content += "| Priority | Category | Device | Action |\n"
+        content += "|---|---|---|---|\n"
+        for item in action_items:
+            content += f"| {item['priority']} | {item['category']} | {item['device']} | {item['action']} |\n"
+    else:
+        content += "✅ **No action items** - All validation checks passed!\n"
+
+    with open(path, 'w') as f:
+        f.write(content)
+
+    return len(validation.issues)
+
+# ==============================================================================
+# Main
+# ==============================================================================
+
+def main():
+    parser = argparse.ArgumentParser(description="Fabric Report Generator")
+    parser.add_argument("--topology", required=True, help="Path to fabric_topology.json")
+    parser.add_argument("--validation", required=True, help="Path to fabric_validation.json")
+    parser.add_argument("--output-dir", required=True, help="Output directory for reports")
+    args = parser.parse_args()
+
+    print(f"Loading topology from {args.topology}...")
+    with open(args.topology, 'r') as f:
+        topo_data = json.load(f)
+
+    print(f"Loading validation from {args.validation}...")
+    try:
+        with open(args.validation, 'r') as f:
+            val_data = json.load(f)
+    except FileNotFoundError:
+        print("Validation report not found, using empty.")
+        val_data = {}
+
+    model = FabricModel(topo_data)
+    validation = ValidationData(val_data)
+
+    print("Generating CSV Exports...")
+    generate_csv_exports(model, validation, args.output_dir)
+    generate_health_score_csv(model, validation, args.output_dir)
+    generate_connections_csv(model, args.output_dir)
+
+    print("Generating Topology Reports...")
+    generate_fabric_topology_report(model, args.output_dir)
+    generate_dot_topology(model, args.output_dir)
+
+    print("Generating Discovery Report...")
+    generate_discovery_report(model, validation, args.output_dir)
+
+    print("Generating Validation Report...")
+    generate_validation_report(model, validation, args.output_dir)
+
+    print(f"Reports generated in {args.output_dir}")
+
+if __name__ == "__main__":
+    main()

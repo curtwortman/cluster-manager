@@ -785,7 +785,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
         <div class="heatmap-row" style="margin-top: 10px; margin-bottom: 30px;">
             <div class="card" onclick="showModal('summary')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
-                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Summary Report</div>
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Discovery Report</div>
             </div>
             <div class="card" onclick="showModal('details')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
                 <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Topology Details</div>
@@ -837,7 +837,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'issues': 'Critical Issues',
                 'port_errors': 'Port Error Details',
                 'health_score': 'Health Score Breakdown',
-                'summary': 'Summary Report',
+                'summary': 'Discovery Report',
                 'details': 'Topology Details',
                 'validation': 'Validation Recommendations',
                 'rules': 'Validation Rules'

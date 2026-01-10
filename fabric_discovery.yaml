@@ -218,6 +218,18 @@
       debug:
         msg: "{{ analyzer_out.stdout_lines }}"
 
+    - name: Run Fabric Report Generator
+      command: >
+        python3 scripts/fabric_report.py
+        --topology {{ local_results_dir }}/fabric_topology.json
+        --validation {{ local_results_dir }}/fabric_validation.json
+        --output-dir {{ local_results_dir }}
+      register: report_out
+
+    - name: Display Report Generation Status
+      debug:
+        msg: "{{ report_out.stdout_lines }}"
+
     - name: Regenerate Dashboard with Validation Report
       command: >
         python3 scripts/fabric_dashboard.py

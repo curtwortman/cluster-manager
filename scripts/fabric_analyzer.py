@@ -118,6 +118,10 @@ class FabricDesignSpec:
         self.threshold_crc_errors = thresholds.get('crc_errors', 0)
         self.threshold_flaps = thresholds.get('flaps', 5)
 
+        # Rail Balance Rules
+        balance = val_rules.get('rail_balance', {})
+        self.allowed_host_counts = balance.get('allowed_host_counts', [])
+
 # ==============================================================================
 # 2. Fabric Validator Engine
 # ==============================================================================
@@ -508,8 +512,16 @@ class FabricValidator:
             for leaf in self.rails[r_name]['L1'] + self.rails[r_name]['L2']:
                 count = len(leaf_hosts[leaf])
                 exp_count = self.spec.exp_hosts_per_leaf
-                status = "✅ BALANCED" if count == exp_count else "⚠️ IMBALANCED"
-                if count != exp_count: self.rail_stats[r_name]['lh_status'] = False
+
+                # Flexible check using allowed range if available
+                if self.spec.allowed_host_counts:
+                    is_balanced = count in self.spec.allowed_host_counts
+                else:
+                    is_balanced = (count == exp_count)
+
+                status = "✅ BALANCED" if is_balanced else "⚠️ IMBALANCED"
+                if not is_balanced: self.rail_stats[r_name]['lh_status'] = False
+
                 self.balance_checks.append({
                     'leaf': leaf,
                     'exp': exp_count,
@@ -924,6 +936,14 @@ class FabricValidator:
                 'checks_run': len(self.checks) + len(getattr(self, 'phy_checks', [])) + len(getattr(self, 'capacity_checks', []))
             },
             'issues': self.issues,
+            'rail_stats': self.rail_stats,
+            'balance_checks': getattr(self, 'balance_checks', []),
+            'bgp_checks': getattr(self, 'bgp_checks', []),
+            'bgp_link_mismatches': getattr(self, 'bgp_link_mismatches', []),
+            'congestion_checks': getattr(self, 'congestion_checks', []),
+            'rail_topo_checks': getattr(self, 'rail_topo_checks', []),
+            'fixation_plan': getattr(self, 'fixation_plan', []),
+            'mgd_data': getattr(self, 'mgd_data', {}),
             'checks': {
                 'connectivity': self.checks,
                 'physical': getattr(self, 'phy_checks', []),
@@ -934,512 +954,9 @@ class FabricValidator:
         with open(path, 'w') as f:
             json.dump(data, f, indent=2)
 
-    def generate_report(self):
-        """Generate Comprehensive Markdown report."""
-        path = os.path.join(self.output_dir, "fabric_validation.md")
-        content = f"# Fabric Validation & Recommendations \n\n"
-        content += f"**Generated**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
-
-        content += "---\n\n"
-
-        # ==============================================================================
-        # Section 1: Executive Summary
-        # ==============================================================================
-        content += "## Executive Summary\n\n"
-
-        total_exp = sum(st['exp'] for st in self.rail_stats.values())
-        total_act = sum(st['act'] for st in self.rail_stats.values())
-        efficiency = (total_act / total_exp * 100) if total_exp > 0 else 0
-
-        content += f"**Fabric Efficiency**: {efficiency:.1f}% ({total_act}/{total_exp} leaf-spine links active)\n\n"
-
-        # Validation Checks Summary
-        content += "### Validation Checks Performed\n\n"
-
-        # Calculate check statistics
-        connectivity_total = len(self.checks)
-        connectivity_pass = sum(1 for c in self.checks if "✅" in c['status'])
-        connectivity_fail = sum(1 for c in self.checks if "❌" in c['status'])
-        connectivity_warn = sum(1 for c in self.checks if "⚠️" in c['status'])
-        connectivity_status = "✅ PASS" if connectivity_fail == 0 else ("⚠️ WARN" if connectivity_fail < connectivity_total * 0.1 else "❌ FAIL")
-
-        physical_total = len(getattr(self, 'phy_checks', []))
-        physical_fail = physical_total  # All entries in phy_checks are failures
-        physical_status = "✅ PASS" if physical_fail == 0 else f"❌ FAIL ({physical_fail})"
-
-        topology_total = len(getattr(self, 'topo_checks', []))
-        topology_fail = topology_total  # All entries in topo_checks are failures
-        topology_status = "✅ PASS" if topology_fail == 0 else f"❌ FAIL ({topology_fail})"
-
-
-        capacity_total = len(getattr(self, 'capacity_checks', []))
-        capacity_pass = sum(1 for c in getattr(self, 'capacity_checks', []) if "✅" in c['status'])
-        capacity_warn = sum(1 for c in getattr(self, 'capacity_checks', []) if "⚠️" in c['status'] or "ℹ️" in c['status'])
-        capacity_fail = sum(1 for c in getattr(self, 'capacity_checks', []) if "❌" in c['status'])
-        capacity_status = "✅ PASS" if capacity_fail == 0 and capacity_warn == 0 else ("⚠️ WARN" if capacity_fail == 0 else "❌ FAIL")
-
-        balance_total = len(getattr(self, 'balance_checks', []))
-        balance_pass = sum(1 for c in getattr(self, 'balance_checks', []) if "✅" in c['status'])
-        balance_warn = sum(1 for c in getattr(self, 'balance_checks', []) if "⚠️" in c['status'])
-        balance_fail = sum(1 for c in getattr(self, 'balance_checks', []) if "❌" in c['status'])
-        balance_status = "✅ PASS" if balance_fail == 0 and balance_warn == 0 else ("⚠️ WARN" if balance_fail == 0 else "❌ FAIL")
-
-        missing_links_total = len(self.issues)
-        missing_links_status = "✅ PASS" if missing_links_total == 0 else f"❌ FAIL ({missing_links_total})"
-
-        # V2: Rail Topology Status
-        rail_topo_total = len(getattr(self, 'rail_topo_checks', []))
-        rail_topo_fail = sum(1 for c in getattr(self, 'rail_topo_checks', []) if "❌" in c['status'])
-        rail_topo_status = "✅ PASS" if rail_topo_fail == 0 else f"❌ FAIL ({rail_topo_fail})"
-
-        # V2: Congestion Status
-        congestion_total = len(getattr(self, 'congestion_checks', []))
-        congestion_skip = sum(1 for c in getattr(self, 'congestion_checks', []) if "SKIP" in c['status'])
-        congestion_status = "⚠️ SKIP" if congestion_skip > 0 else "✅ PASS"
-
-        # V2: BGP Session Status
-        bgp_checks = getattr(self, 'bgp_checks', [])
-        bgp_total = len(bgp_checks)
-        bgp_fail = sum(1 for c in bgp_checks if "❌" in c['status'])
-        bgp_warn = sum(1 for c in bgp_checks if "⚠️" in c['status'])
-        bgp_status = "✅ PASS" if bgp_fail == 0 and bgp_warn == 0 else ("⚠️ WARN" if bgp_fail == 0 else "❌ FAIL")
-
-        # Get config issues from model
-        all_raw_issues = self.model.summary.get('issues', [])
-        config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
-        swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
-        config_status = "✅ PASS" if len(config_issues) == 0 else f"⚠️ WARN ({len(config_issues)})"
-        swap_status = "✅ PASS" if len(swap_issues) == 0 else f"❌ FAIL ({len(swap_issues)})"
-
-        content += "| Check Category | Status | Pass | Warn | Fail | Details |\n"
-        content += "|---|---|---|---|---|---|\n"
-        content += f"| Missing Links | {missing_links_status} | - | - | {missing_links_total} | See [Missing Links](#missing-links) |\n"
-        content += f"| Architecture & Rail Topology | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} | See [Rail Topology](#rail-topology) |\n"
-        content += f"| Cable Swap Detection | {swap_status} | - | - | {len(swap_issues)} | See [Cable Swap Analysis](#cable-swap-analysis) |\n"
-        content += f"| Topology Validation | {connectivity_status} | {connectivity_pass} | {connectivity_warn} | {connectivity_fail} | See [Topology Validation](#topology-validation) |\n"
-        content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
-        content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
-        content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
-        content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
-        content += f"| Topology Consistency (Graph Rules) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} | See [Topology Consistency](#topology-consistency) |\n"
-        content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
-        content += f"| Rail Balance Analysis | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} | See [Rail Balance Analysis](#rail-balance-analysis) |\n"
-        content += "\n"
-
-        content += "### Rail Status Summary\n\n"
-        content += "| Rail | Leaf-Spine Status | Spine-SS Status | Host Balance | Links (Act/Exp) |\n"
-        content += "|---|---|---|---|---|\n"
-
-        for r in sorted(self.rails.keys()):
-            st = self.rail_stats[r]
-            ls_icon = "✅" if st['ls_status'] else "❌"
-            ss_icon = "✅" if st['ss_status'] else "⚠️"
-            lh_icon = "✅" if st['lh_status'] else "⚠️"
-            content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st['act']} / {st['exp']} |\n"
-
-        # ==============================================================================
-        # Section: Rail Topology (V2)
-        # ==============================================================================
-        content += "\n---\n\n"
-        content += "## Architecture & Rail Topology\n\n"
-        content += "Analysis of architecture Type (Rail-Only vs Standard) and Multi-Plane consistency.\n\n"
-        if getattr(self, 'rail_topo_checks', []):
-             content += "| Check | Status | Details |\n"
-             content += "|---|---|---|\n"
-             for c in self.rail_topo_checks:
-                 content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
-        else:
-             content += "✅ **No Issues Detected**\n"
-
-        # ==============================================================================
-        # Section: BGP Configuration (NEW)
-        # ==============================================================================
-        content += "\n---\n\n"
-        content += "## BGP Configuration\n\n"
-        content += "Validation of BGP routing session health across spine and superspine switches.\n\n"
-
-        if getattr(self, 'bgp_checks', []):
-            content += "> [!WARNING]\n"
-            content += "> Unconfigured or idle BGP sessions will severely impact load distribution across ECMP paths, "
-            content += "leading to congestion, packet drops, and degraded application performance. "
-            content += "All fabric uplinks should have active BGP sessions established.\n\n"
-
-            content += "| Device | Status | Total Sessions | Established | Idle/Unconfigured | Details |\n"
-            content += "|---|---|---|---|---|---|\n"
-            for c in self.bgp_checks:
-                idle_str = f"{c.get('idle', 0)}" if c.get('idle', 0) > 0 else '-'
-                content += f"| {c['device']} | {c['status']} | {c.get('total', 0)} | {c.get('established', 0)} | {idle_str} | {c['details']} |\n"
-
-            # Add link-BGP mismatch section if any found
-            if getattr(self, 'bgp_link_mismatches', []):
-                content += "\n### ❌ Physical Links Missing BGP Sessions\n\n"
-                content += "The following interfaces have physical connectivity (LLDP neighbors detected) but NO BGP session configured:\n\n"
-                content += "| Device | Missing BGP Interfaces | Count |\n"
-                content += "|---|---|---|\n"
-                for mismatch in self.bgp_link_mismatches:
-                    interfaces_str = ', '.join(mismatch['interfaces'][:10])
-                    if len(mismatch['interfaces']) > 10:
-                        interfaces_str += f", ... (+{len(mismatch['interfaces'])-10} more)"
-                    content += f"| **{mismatch['device']}** | {interfaces_str} | {mismatch['count']} |\n"
-                content += "\n"
-                content += "> [!CAUTION]\n"
-                content += "> **Critical Issue**: These interfaces have physical layer connectivity but are NOT participating in BGP routing. \n"
-                content += "> This will cause asymmetric routing, suboptimal ECMP load distribution, and potential packet drops.\n\n"
-
-
-            # Add recommendations if there are issues
-            issues_found = [c for c in self.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
-            if issues_found:
-                content += "\n**💡 Recommendations:**\n\n"
-                content += "1. **Configure Missing BGP Neighbors**: Interfaces showing `AS 0` indicate unconfigured BGP sessions\n"
-                content += "   - Review BGP configuration: `vtysh -c 'show run bgp'`\n"
-                content += "   - Verify peer IP addresses and AS numbers\n"
-                content += "   - Check interface IP configuration: `show ip interface`\n\n"
-
-                content += "2. **Troubleshoot Idle Sessions**: Active BGP peers stuck in Idle state\n"
-                content += "   - Verify IP connectivity to peer: `ping <peer-ip>`\n"
-                content += "   - Check BGP daemon status: `docker ps | grep bgp`\n"
-                content += "   - Review BGP logs: `show logging | grep -i bgp`\n"
-                content += "   - Confirm no firewall blocking TCP port 179\n\n"
-
-                content += "3. **Impact Assessment**:\n"
-                content += "   - **Load Distribution**: Missing BGP sessions reduce available ECMP paths\n"
-                content += "   - **Packet Drops**: Traffic concentrated on fewer links causes congestion\n"
-                content += "   - **Performance**: Application latency increases due to buffer fills\n"
-                content += "   - **Resilience**: Network has reduced redundancy in case of link failures\n\n"
-
-                content += "4. **Verification After Fix**:\n"
-                content += "   - Confirm sessions are established: `vtysh -c 'show ip bgp summary'`\n"
-                content += "   - Verify route exchange: `vtysh -c 'show ip bgp neighbors <peer> routes'`\n"
-                content += "   - Check ECMP path count: `ip route show | grep nexthop`\n"
-                content += "   - Monitor link utilization: `show interfaces counters rates`\n\n"
-        else:
-            content += "✅ **No BGP data available** - Run `switch_debug.yaml` to collect BGP session information\n\n"
-
-        # ==============================================================================
-        # Section: Congestion Audit (V2)
-        # ==============================================================================
-        content += "\n---\n\n"
-        content += "## Congestion Audit (DCQCN/PFC)\n\n"
-        content += "Audit of Flow Control, ECN thresholds, and Headroom calculations.\n\n"
-        if getattr(self, 'congestion_checks', []):
-             content += "| Check | Status | Details |\n"
-             content += "|---|---|---|\n"
-             for c in self.congestion_checks:
-                 content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
-        else:
-             content += "✅ **No available data for audit**\n"
-
-        # ==============================================================================
-        # Section: Missing Links
-        # ==============================================================================
-        if self.issues:
-            content += "\n---\n\n"
-            content += "## Missing Links\n\n"
-            content += f"**Total Missing Links**: {len(self.issues)}\n\n"
-
-            # intelligent Fixation (MGD)
-            if hasattr(self, 'fixation_plan') and self.fixation_plan:
-                 content += "### 🧠 Intelligent Fixation Plan (Minimum Graph Difference)\n\n"
-                 content += "AI-Calculated discrete steps to restore the golden blueprint:\n\n"
-                 content += "| Node | Action | Port | Current | Target | Description |\n"
-                 content += "|---|---|---|---|---|---|\n"
-                 for step in self.fixation_plan:
-                     icon = "🔌" if step['action'] == 'REWIRE' else "➕"
-                     content += f"| **{step['node']}** | {icon} {step['action']} | {step['port']} | {step['current']} | **{step['target']}** | {step['desc']} |\n"
-                 content += "\n---\n\n"
-
-            # Group by connection type for summary
-            type_counts = Counter(link['connection_type'] for link in self.issues)
-            content += "**Breakdown by Connection Type:**\n"
-            for conn_type, count in sorted(type_counts.items()):
-                content += f"- {conn_type}: {count} missing link(s)\n"
-            content += "\n"
-
-            # Helper for formatting link details
-            def fmt_lnk(dev, port, iface):
-                # Use Interface as primary source if available (fixes "Physical Port invalid" issue)
-                d_str = iface if iface and iface != "Unknown" else (port if port else "Unknown")
-
-                # Switch Port Logic (EthernetX)
-                if d_str and "Ethernet" in d_str:
-                    nums = re.findall(r'\d+', d_str)
-                    lp = (int(nums[-1]) // 4) + 1 if nums else 0
-                    return f"{dev}.{lp}:{d_str}"
-
-                # Host/Fallback Logic
-                return f"{dev}:{d_str}"
-
-            for idx, link in enumerate(self.issues, 1):
-                content += f"### Missing Link #{idx}: **{link['device_a']} ↔ {link['device_b']}** ({link['connection_type']})\n\n"
-
-                # Diagnosis Banner
-                content += f"**🔍 Diagnosis**: {link['diagnosis']}\n\n"
-
-                # Port Status Table
-                content += f"**Port Status Summary:**\n\n"
-                content += "| Role | Link Details | Lanes | Speed | MTU | FEC | Alias | Vlan | Oper | Admin | Type |\n"
-                content += "|------|--------------|-------|-------|-----|-----|-------|------|------|-------|------|\n"
-
-                # Row A
-                d_a = fmt_lnk(link['device_a'], link['port_a_phys'], link['a_interface'])
-                content += f"| {link['role_a']} | {d_a} | {link['a_lanes']} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | {link['a_alias']} | {link['a_vlan']} | **{link['a_oper']}** | **{link['a_admin']}** | {link['a_type']} |\n"
-
-                # Row B
-                d_b = fmt_lnk(link['device_b'], link['port_b_phys'], link['b_interface'])
-                content += f"| {link['role_b']} | {d_b} | {link['b_lanes']} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | {link['b_alias']} | {link['b_vlan']} | **{link['b_oper']}** | **{link['b_admin']}** | {link['b_type']} |\n"
-                content += "\n"
-
-                # Impact analysis
-                content += f"**Impact:**\n\n"
-                content += f"- **Bandwidth**: {link['capacity_impact']:.1f}% capacity reduction on this link pair\n"
-                content += f"- **Rail/Tier**: {link['rail']} affected\n"
-                content += "\n"
-
-                # Generic diagnostic steps (retained from comprehensive version)
-                content += f"**Diagnostic Steps:**\n\n"
-                content += f"1. **Check Local Interface Status ({link['device_a']} - {link['role_a']})**:\n"
-                content += f"   ```bash\n"
-                content += f"   show interfaces status {link['a_interface']}\n"
-                content += f"   show lldp neighbors {link['a_interface']}\n"
-                content += f"   ```\n\n"
-
-                content += f"2. **Check Remote Interface Status ({link['device_b']} - {link['role_b']})**:\n"
-                content += f"   ```bash\n"
-                content += f"   show interfaces status {link['b_interface']}\n"
-                content += f"   show lldp neighbors | grep {link['device_a']}\n"
-                content += f"   ```\n\n"
-
-                # Diagnosis-specific troubleshooting
-                if "Physical Layer" in link['diagnosis']:
-                    content += f"3. **Physical Layer Troubleshooting**:\n"
-                    content += f"   - **Both Admin UP, both Oper DOWN** indicates physical connectivity issue\n"
-                    content += f"   - Verify cable is properly seated on both sides\n"
-                    content += f"   - Try cable replacement if reseating doesn't resolve\n\n"
-                elif "Configuration" in link['diagnosis']:
-                    content += f"3. **Configuration Fix**:\n"
-                    content += f"   - Enable the port: `config interface startup <port>`\n"
-                    content += f"   - Verify interface configuration matches design spec\n\n"
-
-                content += "---\n\n"
-
-            # Add overall summary recommendation
-            content += "**💡 Overall Recommendations for Missing Links**:\n"
-            content += f"1. **Priority**: Address {len([i for i in self.issues if 'Bad Cable' in i['diagnosis']])} bad cable connections first (physical layer)\n"
-            content += f"2. **Configuration**: Fix {len([i for i in self.issues if 'Configuration' in i['diagnosis']])} configuration issues (admin down ports)\n"
-            content += "3. **Systematic Approach**: Work through missing links by rail to minimize disruption\n"
-            content += "4. **Verification**: After fixes, re-run fabric validation to confirm resolution\n"
-            content += "5. **Documentation**: Update topology diagrams if physical changes are made\n\n"
-        else:
-            content += "## Missing Links\n\n"
-            content += "✅ **No Action Required**: All expected links are present and operational.\n\n"
-
-
-        # ==============================================================================
-        # Section: Cable Swap Analysis
-        # ==============================================================================
-        if swap_issues:
-            content += "\n---\n\n"
-            content += "## Cable Swap Analysis\n\n"
-            content += "The following table details specific cable misconfigurations where the physical connection does not match the expected design.\n\n"
-            content += "**Validation Rules:**\n"
-            content += "- **Rail 1 Alignment**: Expects `ionic_4`, `ionic_5`, `ionic_7`, `ionic_8`\n"
-            content += "- **Rail 2 Alignment**: Expects `ionic_0`, `ionic_1`, `ionic_2`, `ionic_3`\n"
-            content += "- **Leaf Group**: Host IP `172.<RailID><PodID>.<LeafGroup>.<HostID>` must match the switch suffix (e.g. `.1` -> `L1`).\n\n"
-            content += "**Physical Interface Layout (AMD MI355X Servers):**\n"
-            content += "- `enp9s0` is the **leftmost** interface when viewing the server from the rear\n"
-            content += "- `enp233s0` is the **rightmost** interface when viewing the server from the rear\n"
-            content += "- This helps identify which physical cable to swap during troubleshooting\n\n"
-
-            content += "| Host Link | RDMA Port | Current Link | Recommended Link |\n"
-            content += "|---|---|---|---|\n"
-
-            pattern = re.compile(r"Host\s+(?P<host>\S+)\s+intf\s+(?P<iface>\S+)\s+\((?P<rdma>[^)]+)\)\s+connected\s+to\s+(?P<current>\S+).*?Recommendation:\s+Swap cable from\s+\S+\s+to\s+(?P<rec>\S+)")
-
-            parsed_swaps = []
-            for issue in swap_issues:
-                 match = pattern.search(issue)
-                 if match:
-                     parsed_swaps.append(match.groupdict())
-                 else:
-                     parsed_swaps.append({'host': 'Unknown', 'iface': '?', 'rdma': '?', 'current': '?', 'rec': issue})
-
-            parsed_swaps.sort(key=itemgetter('host', 'iface'))
-
-            for s in parsed_swaps:
-                content += f"| {s.get('host')}:{s.get('iface')} | {s.get('rdma')} | {s.get('current')} | {s.get('rec')} |\n"
-
-            content += "\n**💡 Recommendations**:\n"
-            content += "1. **Physical Cable Swaps**: For each entry above, physically swap the cable from the 'Current Link' to the 'Recommended Link'\n"
-            content += "2. **Verification**: After swapping, verify with `ip addr` and `ibstat` that IP and RDMA device align correctly\n"
-            content += "3. **Documentation**: Update physical cable documentation to reflect correct topology\n"
-            content += "4. **Root Cause**: If swaps are frequent, review initial cabling process and labeling standards\n\n"
-        else:
-            content += "\n## Cable Swap Analysis\n\n"
-            content += "✅ **No Action Required**: All cables are correctly connected according to the expected topology.\n\n"
-
-        # ==============================================================================
-        # Section: Topology Validation
-        # ==============================================================================
-        content += "\n## Topology Validation\n\n"
-        content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
-        content += "|---|---|---|---|---|---|\n"
-        for c in self.checks:
-            content += f"| {c['id']} | {c['conn']} | {c['exp']} | {c['act']} | {c['status']} | {c['details']} |\n"
-
-        # ==============================================================================
-        # Section: IP Configuration
-        # ==============================================================================
-        if config_issues:
-            content += "\n---\n\n"
-            content += "## IP Configuration\n\n"
-            content += "| Issue | Device | Description | Severity |\n"
-            content += "|---|---|---|---|\n"
-
-            config_pat = re.compile(r"[⚠️❌]?\s*(?P<type>[^:]+):\s*Host\s+(?P<device>\S+):\s*(?P<desc>.*)")
-
-            for issue in config_issues:
-                 severity = "Critical" if "❌" in issue or "Critical" in issue else "Warning"
-                 match = config_pat.search(issue)
-                 if match:
-                     issue_type = match.group('type').strip()
-                     device = match.group('device').strip()
-                     desc = match.group('desc').strip()
-                     content += f"| {issue_type} | {device} | {desc} | {severity} |\n"
-                 else:
-                     content += f"| General Issue | - | {issue} | {severity} |\n"
-
-            content += "\n**💡 Recommendations**:\n"
-            content += "1. Check the netplan configuration (`/etc/netplan/*.yaml`) to ensure:\n"
-            content += "   - Correct mapping between MAC addresses and interface names\n"
-            content += "   - Proper IP address assignment to each interface\n"
-            content += "   - Consistent NIC card ordering is maintained across all hosts\n"
-            content += "2. Verify RDMA device to subnet mappings align with `fabric_rules.yaml`\n"
-            content += "3. Consider using fixed MAC addresses in netplan to prevent interface name changes after reboots\n\n"
-        else:
-            content += "\n## IP Configuration\n\n"
-            content += "✅ **No Action Required**: All hosts have consistent configuration with no RDMA/IP mismatches detected.\n\n"
-
-        # ==============================================================================
-        # Section: Physical Layer Validation
-        # ==============================================================================
-        if hasattr(self, 'phy_checks') and self.phy_checks:
-            content += "\n## Physical Layer Validation\n\n"
-            content += "| Link | Status | Issues |\n"
-            content += "|---|---|---|\n"
-            for check in self.phy_checks:
-                content += f"| {check['link']} | {check['status']} | {check['issues']} |\n"
-
-            content += "\n**💡 Recommendations**:\n"
-            content += "1. **Speed Mismatches**: Verify both ends of link are configured for same speed (400G expected)\n"
-            content += "2. **FEC Mismatches**: Ensure FEC mode is consistent (RS-FEC recommended for 400G)\n"
-            content += "3. **Symbol/CRC Errors**: Replace cables or transceivers showing errors\n"
-            content += "4. **Transceiver Type**: Ensure compatible transceiver types on both ends of link\n\n"
-        else:
-            content += "\n## Physical Layer Validation\n\n"
-            content += "✅ **No Action Required**: All links have matching speed, FEC settings, and no errors detected.\n\n"
-
-        # ==============================================================================
-        # Section: Topology Consistency
-        # ==============================================================================
-        if hasattr(self, 'topo_checks') and self.topo_checks:
-             content += "\n## Topology Consistency\n\n"
-             content += "| Issue | Status |\n"
-             content += "|---|---|\n"
-             for check in self.topo_checks:
-                 content += f"| {check} | ❌ FAIL |\n"
-             content += "\n**💡 Recommendations**: Check topology design against graph rules.\n\n"
-        else:
-             content += "\n## Topology Consistency\n\n"
-             content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
-
-
-        # ==============================================================================
-        # Section: Capacity & Oversubscription
-        # ==============================================================================
-        if hasattr(self, 'capacity_checks') and self.capacity_checks:
-            content += "\n## Capacity & Oversubscription\n\n"
-            content += "| Tier | Device | Uplink BW | Downlink BW | Ratio | Status |\n"
-            content += "|---|---|---|---|---|---|\n"
-            for check in self.capacity_checks:
-                 content += f"| {check['tier']} | {check['device']} | {check['uplink']} | {check['downlink']} | {check['ratio']} | {check['status']} |\n"
-
-            oversubscribed = [c for c in self.capacity_checks if "Oversubscribed" in c['status']]
-            no_uplink = [c for c in self.capacity_checks if "No Uplink" in c['status']]
-
-            if oversubscribed or no_uplink:
-                content += "\n**💡 Recommendations**:\n"
-                if no_uplink:
-                    content += f"1. **Critical**: {len(no_uplink)} device(s) have no uplink connectivity - verify cabling\n"
-                if oversubscribed:
-                    content += f"{'2' if no_uplink else '1'}. **Oversubscription**: Monitor utilization on oversubscribed devices\n"
-                    content += f"   - Consider adding uplink capacity if consistently near saturation\n"
-                    content += f"   - Review traffic patterns to ensure QoS and flow control are configured\n"
-                content += "\n"
-            else:
-                content += "\n**💡 Status**: All devices have adequate capacity with no oversubscription. No changes needed.\n\n"
-        else:
-            content += "\n## Capacity & Oversubscription\n\n"
-            content += "✅ **No Action Required**: All devices have adequate uplink capacity with 1:1 or better ratios.\n\n"
-
-        # ==============================================================================
-        # Section: Rail Balance Analysis
-        # ==============================================================================
-        imbalanced_leaves = [b for b in getattr(self, 'balance_checks', []) if "IMBALANCED" in b['status']]
-        if imbalanced_leaves:
-            content += "## Rail Balance Analysis\n\n"
-            content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"
-            content += "| Leaf | Expected Hosts | Actual Hosts | Status |\n"
-            content += "|---|---|---|---|\n"
-            for b in sorted(imbalanced_leaves, key=itemgetter('leaf')):
-                content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
-
-            content += "\n**💡 Recommendations**:\n"
-            content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {self.spec.exp_hosts_per_leaf} hosts per leaf\n"
-            content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
-            content += "3. **Check LLDP**: Confirm LLDP neighbors report correct switch connections\n"
-            content += "4. **Impact Assessment**: Imbalanced distribution may affect failover capacity and bandwidth\n\n"
-        else:
-            content += "## Rail Balance Analysis\n\n"
-            content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {self.spec.exp_hosts_per_leaf} hosts each.\n\n"
-
-        # ==============================================================================
-        # Section: Prioritized Action Checklist
-        # ==============================================================================
-        content += "\n---\n\n"
-        content += "## Prioritized Action Checklist\n\n"
-
-        action_items = []
-        # Missing Links
-        for link in self.issues:
-            action_items.append({
-                'priority': 'HIGH',
-                'category': 'Missing Connection',
-                'device': link['device_a'],
-                'action': f"Verify physical cable {link['device_a']}:{link['a_interface']} ↔ {link['device_b']}"
-            })
-
-        # Physical Issues
-        if hasattr(self, 'phy_checks'):
-             for check in self.phy_checks:
-                 action_items.append({'priority': 'HIGH', 'category': 'Physical Layer', 'device': 'Link', 'action': f"Investigate {check['link']} ({check['issues']})"})
-
-
-        if action_items:
-            content += "| Priority | Category | Device | Action |\n"
-            content += "|---|---|---|---|\n"
-            for item in action_items:
-                content += f"| {item['priority']} | {item['category']} | {item['device']} | {item['action']} |\n"
-        else:
-            content += "✅ **No action items** - All validation checks passed!\n"
-
-        with open(path, 'w') as f:
-            f.write(content)
-
-        return len(self.issues)
 
 # ==============================================================================
-# 3. Main Entry Point
+# Main Entry Point
 # ==============================================================================
 
 def main():
@@ -1462,10 +979,10 @@ def main():
     validator.run_all_checks()
 
     print("Generating actionable report...")
-    count = validator.generate_report()
+    # Reports are generated by fabric_report.py
     validator.generate_json_report()
 
-    print(f"Analysis complete. Found {count} issues.")
+    print(f"Analysis complete. Found {len(validator.issues)} issues.")
 
 if __name__ == "__main__":
     main()
