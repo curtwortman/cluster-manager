@@ -1,0 +1,240 @@
+# SONiC Switch YAML Description
+# SYNTAX: Ethernet[0-508:4] | CPU|[0-47] | [a,b,c] | {{ _index+1 }} | {{ var }}
+# USAGE: python3 scripts/switch_config.py --design switch_config.yaml
+
+# Common template for all 10 switches (Leaf, Spine, SuperSpine)
+templates:
+  Common:
+    # Adaptive Routing Services - Per-packet adaptive routing using latency/congestion metrics for RoCE
+    ARS_PORT_BIND:
+      Ethernet[0-508:4]:  # All 400G ports, step=4 for breakout lanes
+        profile: default
+    ARS_SWITCH_BIND:
+      SWITCH:
+        profile: default
+    # Port breakout - Master/member for lane splits (1x400G → 2x200G/4x100G)
+    BREAKOUT_PORTS:
+      Ethernet[0-508:4]:
+        master: Ethernet{{ (_port_num // 8) * 8 }}  # Master = floor(port/8)*8
+    # Buffer Priority Group (PG) - Ingress buffer mapping PORT|PG for PFC and headroom
+    BUFFER_PG:
+      # Lossless 400G ports, PG 3-4 for RoCE with 40m cable budget
+      '[Ethernet[0-508:4]|3,Ethernet[0-508:4]|4]':
+        profile: '[BUFFER_PROFILE|pg_lossless_400000_40m_profile]'
+      # Ingress lossy PG 7 - Best-effort class, no PFC
+      '[Ethernet513|7,Ethernet[0-512:4]|7]':
+        profile: '[BUFFER_PROFILE|ingress_lossy_profile]'
+      # Lossless 25G mgmt ports, PG 3-4
+      '[Ethernet512|3,Ethernet512|4,Ethernet513|3,Ethernet513|4]':
+        profile: '[BUFFER_PROFILE|pg_lossless_25000_40m_profile]'
+    # Buffer queue - Egress buffer mapping PORT|QUEUE for shaping/WRED
+    BUFFER_QUEUE:
+      # CPU queues 0-47 for control plane (BGP, LACP, LLDP, ARP)
+      CPU|[0-47]:
+        profile: '[BUFFER_PROFILE|egress_lossy_cpu_profile]'
+      # Egress lossy queues 0,1,2,5-11 - All non-RoCE classes
+      ? |
+        [Ethernet513|0,
+         Ethernet513|1,
+         Ethernet513|2,
+         Ethernet513|5,
+         Ethernet513|6,
+         Ethernet513|7,
+         Ethernet513|8,
+         Ethernet513|9,
+         Ethernet513|10,
+         Ethernet513|11,
+         Ethernet[0-512:4]|0,
+         Ethernet[0-512:4]|1,
+         Ethernet[0-512:4]|2,
+         Ethernet[0-512:4]|5,
+         Ethernet[0-512:4]|6,
+         Ethernet[0-512:4]|7,
+         Ethernet[0-512:4]|8,
+         Ethernet[0-512:4]|9,
+         Ethernet[0-512:4]|10,
+         Ethernet[0-512:4]|11]
+      : profile: '[BUFFER_PROFILE|egress_lossy_profile]'
+      # Egress lossless queues 3-4 - RoCE with PFC/ECN/WRED
+      ? |
+       [Ethernet513|3,
+        Ethernet513|4,
+        Ethernet[0-512:4]|3,
+        Ethernet[0-512:4]|4]
+      : profile: '[BUFFER_PROFILE|egress_lossless_profile]'
+    # Cable length for buffer headroom calc (40m = datacenter intra-rack)
+    CABLE_LENGTH:
+      ROCE:
+        Ethernet513: 40m
+        Ethernet[0-512:4]: 40m
+    # Core dump for crash analysis
+    COREDUMP:
+      config:
+        enabled: 'true'
+    # Debug framework - Log collection/compression for troubleshooting
+    DEBUGFM_CONFIG_TABLE:
+      ACTION:
+        ACTION: COMPRESS
+      TARGET:
+        TARGET: SWSS_FILE  # Switch State Service logs
+    # ECMP hash on RoCE QPN for per-flow load balancing
+    ECMP_LOADSHARE_TABLE_ROCE:
+      hash:
+        qpn: 'true'
+    # Flex counters - Periodic stats polling for telemetry
+    FLEX_COUNTER_TABLE:
+      '[PFCWD,PG_WATERMARK,PHY,PORT,QUEUE,QUEUE_WATERMARK,RIF,TUNNEL]':
+        FLEX_COUNTER_STATUS: enable
+    # Hardware ASIC config - TCAM allocation and lookup optimization
+    HARDWARE:
+      ACCESS_LIST:
+        COUNTER_MODE: per-rule
+        LOOKUP_MODE: optimized
+    # Host systemd services in Docker containers
+    HOST_FEATURE:
+      '[caclmgrd,cron,docker,hostcfgd]':
+        check_up_status: 'False'
+      '[warmboot-finalizer,xphyd]':
+        check_up_status: 'True'
+    # Apply ARS route-map to all routing protocols
+    IPV4_PROTOCOL_RMAP:
+      default|ANY:
+        route-map: ars-map
+    # Loopback - BGP router-ID and stable mgmt endpoint (IP from inventory)
+    LOOPBACK:
+      Loopback0:
+        admin_status: up
+    # Management VRF - Isolate mgmt traffic from data plane
+    MGMT_VRF_CONFIG:
+      vrf_global:
+        mgmtVrfEnabled: 'true'
+    # ARP/ND cache timeout (30min = 1800s)
+    NEIGH_GLOBAL:
+      Values:
+        ipv4_arp_timeout: '1800'
+        ipv6_nd_cache_expiry: '1800'
+    # QoS rate limiting for control plane DoS protection
+    POLICY_BINDING_TABLE:
+      CtrlPlane:
+        INGRESS_QOS_POLICY: oob-qos-policy
+    POLICY_TABLE:
+      oob-qos-policy:
+        DESCRIPTION: QoS Ratelimiting policy for OOB port
+        TYPE: QOS
+    # Queue schedulers - DWRR (weighted fair) vs STRICT (priority)
+    QUEUE:
+      '[Ethernet513|0,Ethernet[0-512:4]|0]':
+        scheduler: '[SCHEDULER|ROCE@0]'  # Q0: Best-effort
+      '[Ethernet513|6,Ethernet[0-512:4]|6]':
+        scheduler: '[SCHEDULER|ROCE@6]'  # Q6: Network control (strict)
+      '[Ethernet513|3,Ethernet[0-512:4]|3]':
+        scheduler: '[SCHEDULER|ROCE@3]'
+        wred_profile: '[WRED_PROFILE|ROCE]'  # Q3: RoCE with WRED
+      '[Ethernet513|4,Ethernet[0-512:4]|4]':
+        scheduler: '[SCHEDULER|ROCE@4]'
+        wred_profile: '[WRED_PROFILE|ROCE]'  # Q4: RoCE backup
+    # BGP route-maps for policy routing and traffic engineering
+    ROUTE_MAP:
+      '[RM_SET_SRC6|10,RM_SET_SRC|10,ars-map|10]':
+        route_operation: permit
+      WCMP-ORIGIN|100:
+        route_operation: permit
+        set_ext_community_inline:
+        - link-bandwidth:num-multipaths:transitive  # WCMP with BGP link-bw
+    # Scheduler algorithms and weights
+    SCHEDULER:
+      '[ROCE@0,ROCE@3,ROCE@4]':
+        type: DWRR  # Deficit Weighted Round Robin
+        weight: '50'
+      ROCE@6:
+        type: STRICT  # Always dequeue first
+    # sFlow - Packet sampling for traffic analysis
+    SFLOW:
+      global:
+        admin_state: up
+    # Global switch settings
+    SWITCH:
+      switch:
+        fdb_aging_time: '600'  # MAC table timeout (10min)
+        roce_enable: 'true'  # Enable RoCE hardware offload
+    # ConfigDB schema version
+    VERSIONS:
+      DATABASE:
+        VERSION: version_4_5_2
+    # Default VRF for data plane routing
+    VRF:
+      default:
+        enabled: 'true'
+    # Zero Touch Provisioning disabled (using static config)
+    ZTP:
+      config:
+        admin-mode: 'false'
+
+# Inventory: Unique per-switch config (hostname, BGP ASN, loopback IP)
+# - 2-rail Clos Topology (Leaf-Spine-SuperSpine) for East-West traffic
+inventory:
+  # Rail 2 Leaves (FatTree ToR or Rail Host-to-Leaf)
+  Rail1-L1:
+    role: Common
+    vars:
+      hostname: Rail1-L1
+      asn: '65011'
+      loopback_ip: 10.252.128.11/32
+  Rail1-L2:
+    role: Common
+    vars:
+      hostname: Rail1-L2
+      asn: '65012'
+      loopback_ip: 10.252.128.12/32
+  # Rail 1 Spines (Spine Aggregation)
+  Rail1-S1:
+    role: Common
+    vars:
+      hostname: Rail1-S1
+      asn: '65001'
+      loopback_ip: 10.252.128.1/32
+  Rail1-S2:
+    role: Common
+    vars:
+      hostname: Rail1-S2
+      asn: '65002'
+      loopback_ip: 10.252.128.2/32
+  # Rail 2 Leaves (FatTree ToR or Rail Host-to-Leaf)
+  Rail2-L1:
+    role: Common
+    vars:
+      hostname: Rail2-L1
+      asn: '65021'
+      loopback_ip: 10.252.128.21/32
+  Rail2-L2:
+    role: Common
+    vars:
+      hostname: Rail2-L2
+      asn: '65022'
+      loopback_ip: 10.252.128.22/32
+  # Rail 2 Spines (Spine Aggregation)
+  Rail2-S1:
+    role: Common
+    vars:
+      hostname: Rail2-S1
+      asn: '65003'
+      loopback_ip: 10.252.128.3/32
+  Rail2-S2:
+    role: Common
+    vars:
+      hostname: Rail2-S2
+      asn: '65004'
+      loopback_ip: 10.252.128.4/32
+  # SuperSpines (Core Aggregation)
+  SSP1:
+    role: Common
+    vars:
+      hostname: SSP1
+      asn: '65000'
+      loopback_ip: 10.252.128.30/32
+  SSP2:
+    role: Common
+    vars:
+      hostname: SSP2
+      asn: '65005'
+      loopback_ip: 10.252.128.31/32
