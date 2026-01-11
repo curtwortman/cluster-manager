@@ -73,11 +73,7 @@
         filter: ansible_local
       when: fact_script.changed
 
-    - name: Generate Network Info Summary
-      command: "{{ playbook_dir }}/../../scripts/networking/net_summary.py {{ local_results_dir | realpath }} {{ datetime }} net_info"
-      delegate_to: localhost
-      run_once: true
-      tags: [summary]
+
 
   vars:
     playname: "net_info"
@@ -461,7 +457,7 @@
   tasks:
     - name: Get datetime from first node results
       set_fact:
-        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] }}"
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
       tags: [always]
 
     - name: Generate Consolidated Info Summary Report

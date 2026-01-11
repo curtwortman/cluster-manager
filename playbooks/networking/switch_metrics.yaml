@@ -178,7 +178,7 @@
   tasks:
     - name: Get datetime from first switch host
       set_fact:
-        datetime: "{{ hostvars[groups['switch_servers'][0]]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+        datetime: "{{ hostvars[groups['switch_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
 
     - name: Generate Consolidated Summary Report (creates matrix log)
       command: "{{ playbook_dir }}/../../scripts/networking/switch_summary.py {{ results_dir | realpath }} {{ datetime }} switch_metrics"

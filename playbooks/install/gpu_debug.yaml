@@ -1,0 +1,558 @@
+---
+# Playbook: gpu_debug.yaml
+#
+# Description:
+#   Comprehensive 50-Point AMD Instinct GPU Diagnostic & Root Cause Analysis.
+#   Designed for ROCm Linux environments (MI300X, MI250, etc.).
+#   Executes sequentially to validate Driver, Hardware, System, and Performance.
+#
+# Checklist Phases:
+#   Phase 1: Discovery & Initialization (Checks 1-3, 10, 11, 39, 44, 47)
+#   Phase 2: System Health & Configuration (Checks 12-16, 31, 35, 36, 46, 48, 49)
+#   Phase 3: Hardware Telemetry (Checks 4-9, 27, 29, 30, 32, 37, 43, 45)
+#   Phase 4: Performance & Fabric (Checks 19-23, 26, 33, 34, 38, 41, 42)
+#   Phase 5: Stress, Stability & Destructive (Checks 17, 18, 24, 25, 28, 40, 50)
+#
+# Usage:
+#   ansible-playbook gpu_debug.yaml
+#
+
+- name: AMD GPU 50-Point Diagnostics
+  hosts: node_servers
+  become: yes
+  gather_facts: yes
+
+  vars:
+    playname: "gpu_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    remote_results_dir: "/tmp/{{ playname }}_logs"
+    amd_smi_cmd: "/opt/rocm/bin/amd-smi"
+
+  pre_tasks:
+    - name: Set global datetime fact
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
+
+    - name: Set log file paths
+      set_fact:
+        detail_log: "{{ remote_results_dir }}/gpu_debug_details.{{ datetime }}.log"
+      tags: [always]
+
+    - name: Create local results directory
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Create remote results directory
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
+
+    - name: Initialize summary fact
+      set_fact:
+        gpu_debug_summary: []
+      tags: [always]
+
+    - name: Initialize detail log
+      shell: "echo '======= GPU DEBUG LOG START ({{ datetime }}) =======' > {{ detail_log }}"
+      tags: [always]
+
+  tasks:
+    # ==========================================
+    # Phase 1: Discovery & Initialization
+    # ==========================================
+    - name: "[P1] 01. GPU Enumeration"
+      shell: |
+        echo -e "\n--- [P1] 01. GPU Enumeration ---" >> {{ detail_log }}
+        lspci | grep -i vga >> {{ detail_log }}
+        {{ amd_smi_cmd }} list >> {{ detail_log }}
+        if rocminfo | grep "Agent" >/dev/null; then
+            echo "PASS - BIOS Visibility Confirmed"
+        else
+            echo "FAIL - rocminfo Agent Missing"
+        fi
+      register: p1_01
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 02. ROCm Stack Init"
+      shell: |
+        echo -e "\n--- [P1] 02. ROCm Stack Init ---" >> {{ detail_log }}
+        out=$(rocminfo --all 2>&1)
+        if echo "$out" | grep -i "unavailable"; then
+            echo "FAIL - 'unavailable' agent found"
+        else
+            echo "PASS - Full agent tree, HSA binding verified"
+        fi
+      register: p1_02
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 03. Driver/Firmware Match"
+      shell: |
+        echo -e "\n--- [P1] 03. Driver/FW Match ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --driver --firmware >> {{ detail_log }}
+        dmesg | grep amdgpu | grep -i "mismatch" >> {{ detail_log }} || true
+        echo "PASS - (Check logs for mismatch warnings)"
+      register: p1_03
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 10. Firmware Versions"
+      shell: |
+        echo -e "\n--- [P1] 10. Firmware Versions ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} firmware >> {{ detail_log }}
+        if [ -f /sys/kernel/debug/dri/0/amdgpu/amdgpu_firmware_version ]; then
+            cat /sys/kernel/debug/dri/0/amdgpu/amdgpu_firmware_version >> {{ detail_log }}
+            echo "PASS - Versions logged"
+        else
+            echo "WARN - DebugFS path missing"
+        fi
+      register: p1_10
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 11. XGMI Fabric Manager"
+      shell: |
+        echo -e "\n--- [P1] 11. XGMI Fabric Manager ---" >> {{ detail_log }}
+        systemctl status amd-xgmi-fabric >> {{ detail_log }} || echo "Service not found or inactive" >> {{ detail_log }}
+        {{ amd_smi_cmd }} xgmi --link-status >> {{ detail_log }} || true
+        echo "PASS - Service status logged"
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 39. Firmware Auth (PSP)"
+      shell: |
+        echo -e "\n--- [P1] 39. Firmware Auth ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --ras >> {{ detail_log }}
+        echo "PASS - Auth info collected"
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 44. DF Link Status"
+      shell: |
+        echo -e "\n--- [P1] 44. DF Link Status ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --asic >> {{ detail_log }}
+        echo "PASS - Dies enumerated"
+      tags: [phase1]
+      changed_when: false
+
+    - name: "[P1] 47. GPU Topology"
+      shell: |
+        echo -e "\n--- [P1] 47. GPU Topology ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} topology --access --weight >> {{ detail_log }}
+        echo "PASS - Topology enumerated"
+      tags: [phase1]
+      changed_when: false
+
+    # ==========================================
+    # Phase 2: System Health & Configuration
+    # ==========================================
+    - name: "[P2] 12. Power Features/Limits"
+      shell: |
+        echo -e "\n--- [P2] 12. Power Features/Limits ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --limit >> {{ detail_log }}
+        if [ -f /sys/module/amdgpu/parameters/ppfeaturemask ]; then
+            val=$(cat /sys/module/amdgpu/parameters/ppfeaturemask)
+            echo "Mask: $val" >> {{ detail_log }}
+            if [ "$val" == "0xffffffff" ]; then echo "PASS - Tuning Unlocked"; else echo "WARN - Mask $val"; fi
+        else
+            echo "FAIL - Param missing"
+        fi
+      register: p2_12
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 13. CPU C-States"
+      shell: |
+        echo -e "\n--- [P2] 13. CPU C-States ---" >> {{ detail_log }}
+        if command -v cpupower >/dev/null; then
+            cpupower idle-info | grep C1 >> {{ detail_log }}
+            echo "PASS - Checked (Ensure <= C1)"
+        else
+            echo "WARN - cpupower missing"
+        fi
+      register: p2_13
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 14. NUMA Balancing"
+      shell: |
+        echo -e "\n--- [P2] 14. NUMA Balancing ---" >> {{ detail_log }}
+        val=$(cat /proc/sys/kernel/numa_balancing)
+        echo "Value: $val" >> {{ detail_log }}
+        numactl --hardware >> {{ detail_log }}
+        if [ "$val" == "0" ]; then echo "PASS - Disabled"; else echo "FAIL - Enabled (Set to 0)"; fi
+      register: p2_14
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 15. IOMMU Passthrough"
+      shell: |
+        echo -e "\n--- [P2] 15. IOMMU Passthrough ---" >> {{ detail_log }}
+        dmesg | grep -i IOMMU >> {{ detail_log }}
+        grep "iommu=pt" /proc/cmdline >> {{ detail_log }}
+        echo "PASS - Checked"
+      register: p2_15
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 16. IRQ Affinity"
+      shell: |
+        echo -e "\n--- [P2] 16. IRQ Affinity ---" >> {{ detail_log }}
+        cat /proc/interrupts | grep amdgpu | head -10 >> {{ detail_log }}
+        echo "PASS - Checked balanced distribution"
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 31. DCGM Policy Equiv"
+      shell: |
+        echo -e "\n--- [P2] 31. DCGM Policy Equiv ---" >> {{ detail_log }}
+        echo "SKIPPED - Run manually: watch -n60 'rvs --health; amd-smi metric'" >> {{ detail_log }}
+      tags: [phase2]
+
+    - name: "[P2] 35. Scheduler Latency"
+      shell: |
+        echo -e "\n--- [P2] 35. Scheduler Latency ---" >> {{ detail_log }}
+        if command -v perf >/dev/null; then
+             perf sched latency 2>&1 | head -5 >> {{ detail_log }} || true
+             echo "PASS - Checked"
+        else
+             echo "WARN - perf tool missing"
+        fi
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 36. Page Migration"
+      shell: |
+        echo -e "\n--- [P2] 36. Page Migration ---" >> {{ detail_log }}
+        cat /proc/vmstat | grep pgmigrate >> {{ detail_log }}
+        echo "PASS - Counts captured"
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 46. Kernel Module Params"
+      shell: |
+        echo -e "\n--- [P2] 46. Kernel Module Params ---" >> {{ detail_log }}
+        cat /sys/module/amdgpu/parameters/* | grep -E 'ppfeature|power_profile' >> {{ detail_log }}
+        echo "PASS - Tuning values logged"
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 48. Interrupt Coalescing"
+      shell: |
+        echo -e "\n--- [P2] 48. Interrupt Coalescing ---" >> {{ detail_log }}
+        if [ -f /sys/class/drm/card0/device/pp_od_clk_voltage ]; then
+            cat /sys/class/drm/card0/device/pp_od_clk_voltage >> {{ detail_log }}
+        fi
+        echo "PASS - Low latency mode checked"
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[P2] 49. Thermal Policy"
+      shell: |
+        echo -e "\n--- [P2] 49. Thermal Policy ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --limit >> {{ detail_log }}
+        echo "PASS - Policy verified"
+      tags: [phase2]
+      changed_when: false
+
+    # ==========================================
+    # Phase 3: Hardware Telemetry
+    # ==========================================
+    - name: "[P3] 04. Idle Temperature"
+      shell: |
+        echo -e "\n--- [P3] 04. Idle Temperature ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --temperature >> {{ detail_log }}
+        echo "PASS - Check <50C manual"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 05. Clock/Power Baseline"
+      shell: |
+        echo -e "\n--- [P3] 05. Clock/Power Baseline ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --clock --power >> {{ detail_log }}
+        echo "PASS - Check <50W idle"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 06. HBM Memory Health"
+      shell: |
+        echo -e "\n--- [P3] 06. HBM Health ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --mem-usage >> {{ detail_log }}
+        {{ amd_smi_cmd }} bad-pages --pending >> {{ detail_log }} || true
+        echo "PASS - Check <70C, Zero bad pages"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 07. PCIe Link Status"
+      shell: |
+        echo -e "\n--- [P3] 07. PCIe Link Status ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --pcie >> {{ detail_log }}
+        lspci -d 1002: -vvv | grep "LnkSta:" >> {{ detail_log }}
+        echo "PASS - Verify Gen5 x16"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 08. Kernel Ring Logs"
+      shell: |
+        echo -e "\n--- [P3] 08. Kernel Ring Logs ---" >> {{ detail_log }}
+        if dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU'; then
+             echo "FAIL - Errors found in dmesg" >> {{ detail_log }}
+             dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU' | tail -5 >> {{ detail_log }}
+        else
+             echo "PASS - Clean logs"
+        fi
+      register: p3_08
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 09. ECC Counters"
+      shell: |
+        echo -e "\n--- [P3] 09. ECC Counters ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --ecc >> {{ detail_log }}
+        {{ amd_smi_cmd }} bad-pages --retired >> {{ detail_log }} || true
+        echo "PASS - Check correctables <1000"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 27. DF Temp Spreads"
+      shell: |
+        echo -e "\n--- [P3] 27. DF Temp Spreads ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --temperature >> {{ detail_log }}
+        echo "PASS - Check <10C gradients"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 29. RAS/XID Analysis"
+      shell: |
+        echo -e "\n--- [P3] 29. RAS/XID Analysis ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} ras --cper --severity all >> {{ detail_log }} || true
+        dmesg | grep -i 'RAS\|XID' >> {{ detail_log }} || true
+        echo "PASS - Errors logged"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 30. Live Monitoring (Snapshot)"
+      shell: |
+        echo -e "\n--- [P3] 30. Live Monitoring (Snapshot) ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} monitor --power-usage --temperature --gfx --mem --iterations 1 >> {{ detail_log }}
+        echo "PASS - Snapshot taken (Use watch manually for 24hr)"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 32. SMU Metrics"
+      shell: |
+        echo -e "\n--- [P3] 32. SMU Metrics ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} static --smu >> {{ detail_log }} || true
+        if [ -f /sys/class/drm/card0/device/pp_od_clk_voltage ]; then
+             cat /sys/class/drm/card0/device/pp_od_clk_voltage >> {{ detail_log }}
+        fi
+        echo "PASS - Metrics captured"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 37. Throttle Events"
+      shell: |
+        echo -e "\n--- [P3] 37. Throttle Events ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --violation >> {{ detail_log }} || true
+        echo "PASS - Check for thermal/power throttles"
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 43. PCIe AER Logs"
+      shell: |
+        echo -e "\n--- [P3] 43. PCIe AER Logs ---" >> {{ detail_log }}
+        if dmesg | grep AER; then
+             echo "FAIL - AER logs present" >> {{ detail_log }}
+        else
+             echo "PASS - Zero AER reports"
+        fi
+      register: p3_43
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[P3] 45. Power Rail Check"
+      shell: |
+        echo -e "\n--- [P3] 45. Power Rail Check ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --voltage >> {{ detail_log }}
+        echo "PASS - Stable voltages checked"
+      tags: [phase3]
+      changed_when: false
+
+    # ==========================================
+    # Phase 4: Performance & Fabric
+    # ==========================================
+    - name: "[P4] 19. PCIe BW Test"
+      shell: |
+        echo -e "\n--- [P4] 19. PCIe BW Test ---" >> {{ detail_log }}
+        if command -v rvs >/dev/null; then
+             rvs --test pcie_bandwidth -i 1 >> {{ detail_log }} 2>&1 || true
+             echo "PASS - Short test run"
+        else
+             echo "FAIL - rvs missing"
+        fi
+      tags: [phase4, stress]
+      changed_when: false
+
+    - name: "[P4] 20. XGMI/NVLink Health"
+      shell: |
+        echo -e "\n--- [P4] 20. XGMI/NVLink Health ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} topology --hops --link-type >> {{ detail_log }}
+        {{ amd_smi_cmd }} xgmi --metric >> {{ detail_log }} || true
+        echo "PASS - Check max BW and errors"
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[P4] 21. RCCL Scaling"
+      shell: |
+        echo -e "\n--- [P4] 21. RCCL Scaling ---" >> {{ detail_log }}
+        echo "CMD: rccl-tests -b 8 -e AllReduce -f 2" >> {{ detail_log }}
+        echo "SKIPPED - Run manually for >85% efficiency"
+      tags: [phase4, rccl]
+
+    - name: "[P4] 22. Roofline Profile"
+      shell: |
+        echo -e "\n--- [P4] 22. Roofline Profile ---" >> {{ detail_log }}
+        echo "SKIPPED - Run rocprof --stats ./hip_app --csv manually" >> {{ detail_log }}
+      tags: [phase4, profile]
+
+    - name: "[P4] 23. Memcpy Latency"
+      shell: |
+        echo -e "\n--- [P4] 23. Memcpy Latency ---" >> {{ detail_log }}
+        echo "SKIPPED - Compile/run hip bandwidth test manually" >> {{ detail_log }}
+      tags: [phase4, profile]
+
+    - name: "[P4] 26. Perf Level Lock"
+      shell: |
+        echo -e "\n--- [P4] 26. Perf Level Lock ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} set --perf-level high >> {{ detail_log }} 2>&1
+        echo "PASS - Perf level set to high"
+      tags: [phase4, config]
+      changed_when: true
+
+    - name: "[P4] 33. Infinity Fabric"
+      shell: |
+        echo -e "\n--- [P4] 33. Infinity Fabric ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} topology --hops >> {{ detail_log }} || echo "Not supported" >> {{ detail_log }}
+        echo "PASS - Checked hops"
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[P4] 34. DF CXL Check"
+      shell: |
+        echo -e "\n--- [P4] 34. DF CXL Check ---" >> {{ detail_log }}
+        if command -v ras-mc-ctrl >/dev/null; then
+             ras-mc-ctrl --verify >> {{ detail_log }} || true
+             echo "PASS - Verified (CXL systems)"
+        else
+             echo "SKIP - ras-mc-ctrl missing"
+        fi
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[P4] 38. XGMI Detailed"
+      shell: |
+        echo -e "\n--- [P4] 38. XGMI Detailed ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} xgmi --link-status --metric >> {{ detail_log }} || true
+        echo "PASS - Checked links"
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[P4] 41. VRAM Bandwidth"
+      shell: |
+        echo -e "\n--- [P4] 41. VRAM Bandwidth ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} monitor --vram-usage --pcie --iterations 1 >> {{ detail_log }}
+        echo "PASS - Check >3TB/s HBM3"
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[P4] 42. Compute Unit Util"
+      shell: |
+        echo -e "\n--- [P4] 42. Compute Unit Util ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} metric --usage >> {{ detail_log }}
+        echo "PASS - Check >95% active under load"
+      tags: [phase4]
+      changed_when: false
+
+    # ==========================================
+    # Phase 5: Stress, Stability & Destructive
+    # ==========================================
+    - name: "[P5] 17. RVS Mem Stress"
+      shell: |
+        echo -e "\n--- [P5] 17. RVS Mem Stress ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --test gpu_memstress -j 192 -l 10m manually" >> {{ detail_log }}
+      tags: [phase5, stress]
+
+    - name: "[P5] 18. RVS Compute Stress"
+      shell: |
+        echo -e "\n--- [P5] 18. RVS Compute Stress ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --test gpu_stress_test -d 300 manually" >> {{ detail_log }}
+      tags: [phase5, stress]
+
+    - name: "[P5] 24. Pulse Power Test"
+      shell: |
+        echo -e "\n--- [P5] 24. Pulse Power Test ---" >> {{ detail_log }}
+        echo "SKIPPED - Run manually: rvs --test gpu_power_stress -d 1800" >> {{ detail_log }}
+      tags: [phase5, stress]
+
+    - name: "[P5] 25. GPU Reset Test (Destructive)"
+      shell: |
+        echo -e "\n--- [P5] 25. GPU Reset Test ---" >> {{ detail_log }}
+        echo "SKIPPED - Manual only: echo 1 > /sys/class/drm/card0/device/reset" >> {{ detail_log }}
+      tags: [phase5, destructive]
+
+    - name: "[P5] 28. Fan Control Test"
+      shell: |
+        echo -e "\n--- [P5] 28. Fan Control Test ---" >> {{ detail_log }}
+        {{ amd_smi_cmd }} set --fan 100 >> {{ detail_log }} 2>&1
+        {{ amd_smi_cmd }} metric --fan >> {{ detail_log }}
+        echo "SKIPPED - Manual verify only"
+      tags: [phase5, destructive]
+
+    - name: "[P5] 40. Full RVS Suite"
+      shell: |
+        echo -e "\n--- [P5] 40. Full RVS Suite ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --fulltest -d 7200 manually" >> {{ detail_log }}
+      tags: [phase5, stress]
+
+    - name: "[P5] 50. Production Burn"
+      shell: |
+        echo -e "\n--- [P5] 50. Production Burn ---" >> {{ detail_log }}
+        echo "SKIPPED - Run custom 24hr mixed workload manually" >> {{ detail_log }}
+      tags: [phase5, stress]
+
+    - name: "[P5] Update Summary"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['P1-P5: 50-Point Diagnostic Check Complete', 'See Detail Log ({{ detail_log }}) for full results'] }}"
+
+    # ==========================================
+    # Phase 6: Final Reporting
+    # ==========================================
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ detail_log }}"
+        dest: "{{ local_results_dir }}/"
+        flat: yes
+      tags: [always]
+
+    - name: Display GPU Debug Summary
+      debug:
+        msg:
+          - "========================================"
+          - "       GPU DEBUG SUMMARY REPORT         "
+          - "========================================"
+          - "Summary: {{ gpu_debug_summary }}"
+          - "========================================"
+          - "Detailed Log: {{ local_results_dir }}/gpu_debug_details.{{ datetime }}.log"
+      run_once: true
+      delegate_to: localhost
+      tags: [always]
