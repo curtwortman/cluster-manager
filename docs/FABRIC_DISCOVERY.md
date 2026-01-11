@@ -125,7 +125,7 @@ Reports (MD/CSV/DOT)  Dashboard (HTML)
 
 **Usage**:
 ```bash
-python3 scripts/fabric_discovery.py \
+python3 scripts/networking/fabric_discovery.py \
   --input results/fabric_discovery/raw_data/hostvars_dump.json \
   --output-dir results/fabric_discovery/
 ```
@@ -240,7 +240,7 @@ python3 scripts/fabric_analyzer.py \
 
 **Usage**:
 ```bash
-python3 scripts/fabric_report.py \
+python3 scripts/networking/fabric_report.py \
   --topology results/fabric_discovery/fabric_topology.json \
   --validation results/fabric_discovery/fabric_validation.json \
   --output-dir results/fabric_discovery/
@@ -528,8 +528,7 @@ links:
 ```bash
 # Cron job for daily health checks
 0 6 * * * cd /path/to/scaleout-utils && \
-  ansible-playbook -i config/inventory.ini fabric_discovery.yaml && \
-  mail -s "Fabric Health Report" admin@example.com < results/fabric_discovery/fabric_summary.md
+  ansible-playbook -i config/iansible-playbook playbooks/networking/fabric_discovery.yaml --tags validatel -s "Fabric Health Report" admin@example.com < results/fabric_discovery/fabric_summary.md
 ```
 
 ### CI/CD Integration
@@ -538,7 +537,7 @@ links:
 # GitLab CI example
 fabric_validation:
   script:
-    - ansible-playbook -i inventory.ini fabric_discovery.yaml
+    - ansible-playbook playbooks/networking/fabric_discovery.yaml --tags discovery.yaml
     - python3 -c "import json; data=json.load(open('results/fabric_discovery/fabric_topology.json')); exit(1 if data['summary']['critical'] > 0 else 0)"
   artifacts:
     paths:

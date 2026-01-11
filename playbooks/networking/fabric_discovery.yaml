@@ -1,0 +1,276 @@
+---
+# Playbook: Fabric Discovery and Topology Visualization
+#
+# Description:
+#   Collects deep network data from Linux nodes and SONiC switches to generate
+#   a comprehensive physical topology map with health analytics and visualization.
+#
+# Usage:
+#   ansible-playbook -i config/inventory.ini fabric_discovery.yaml
+#
+
+- name: Discovery on Linux Nodes
+  hosts: node_servers
+  gather_facts: yes
+  tasks:
+    - name: Get IP Address Information (JSON)
+      command: ip -j addr show
+      register: ip_addr_out
+      changed_when: false
+
+    # Custom Fact Deployment for Deep NIC Stats
+    - name: Ensure custom facts directory exists
+      file:
+        path: /etc/ansible/facts.d
+        state: directory
+        mode: "0755"
+      become: yes
+
+    - name: Deploy scaleout network fact script
+      copy:
+        src: "{{ playbook_dir }}/../../scripts/networking/scaleout_net.fact"
+        dest: /etc/ansible/facts.d/scaleout_net.fact
+        mode: '0755'
+      become: yes
+      register: fact_script
+
+    - name: Reload facts if script changed
+      setup:
+        filter: ansible_local
+      when: fact_script.changed
+
+    - name: Reload Ansible local facts
+      setup:
+        filter: ansible_local
+      become: yes
+
+    - name: Configure lldpcli to use interface name as port ID vs MAC address
+      shell: lldpcli configure lldp portidsubtype ifname
+      become: yes
+
+    - name: Get LLDP Neighbors (JSON)
+      # Uses lldpcli. Ensure lldpd is installed and running.
+      shell: lldpcli show neighbors -f json || echo "{}"
+      register: lldp_out
+      changed_when: false
+      become: yes
+
+    - name: Parse and Register Node Facts
+      set_fact:
+        ip_info: "{{ (ip_addr_out.stdout | default('[]')) | from_json }}"
+        lldp_info: "{{ (lldp_out.stdout | default('{}')) | from_json }}"
+
+- name: Discovery on Switches
+  hosts: switch_servers
+  gather_facts: no
+  vars:
+    remote_results_dir: "/tmp/fabric_discovery"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/fabric_discovery"
+
+  tasks:
+    - name: Create Remote Results Directory
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+
+    - name: Copy Parser Script
+      copy:
+        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
+        mode: "0755"
+
+    - name: "[Phase 1] Capture Switch Data"
+      shell: |
+        # LLDP Verbose
+        show lldp neighbors --verbose > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null || true
+
+        # Interface Status
+        show interfaces status > {{ remote_results_dir }}/int_status.txt 2>/dev/null || true
+
+        # Interface Counters
+        show interfaces counters > {{ remote_results_dir }}/int_counters.txt 2>/dev/null || true
+
+        # IP Interfaces
+        show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
+
+        # [v2.0] Buffer Profile
+        show buffer profile > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
+
+        # [v2.0] WRED Policy
+        show qos wred-policy > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
+
+        # [v2.0] Transceiver Details (Link Integrity)
+        show interface transceiver detail > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
+
+        # [v2.0] PFC Config (UEC/ROCE Validation)
+        show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
+
+        # [v2.1] BGP Session Summary (Routing Health)
+        vtysh -c 'show ip bgp summary' > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || show ip bgp summary > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || echo "BGP not available" > {{ remote_results_dir }}/bgp_summary.txt
+      register: capture_out
+      ignore_errors: yes
+
+    - name: "[Phase 2] Parse Switch Data to JSON"
+      shell: |
+        CMD="python3 {{ remote_results_dir }}/sonic_parser.py"
+        Dir="{{ remote_results_dir }}"
+
+        # Parse LLDP
+        $CMD lldp $Dir/lldp_detail.txt $Dir/lldp.json
+
+        # Parse Counters
+        $CMD counters $Dir/int_counters.txt $Dir/counters.json
+
+        # Generate Matrix (Status + IP + Counters)
+        $CMD matrix $Dir/int_status.txt $Dir/ip_interfaces.txt $Dir/int_counters.txt $Dir/port_matrix.json
+
+        # [v2.0] Parse New Data
+        $CMD buffer $Dir/buffer_profile.txt $Dir/buffer_profile.json
+        $CMD bgp $Dir/bgp_summary.txt $Dir/bgp_summary.json
+        $CMD wred $Dir/wred_policy.txt $Dir/wred_policy.json
+        $CMD xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json
+        $CMD pfc_config $Dir/pfc_config.txt $Dir/pfc_config.json
+      args:
+        executable: /bin/bash
+
+    - name: "[Phase 3] Fetch JSON Artifacts"
+      fetch:
+        src: "{{ remote_results_dir }}/{{ item }}"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
+        flat: yes
+      loop:
+        - lldp.json
+        - port_matrix.json
+        - counters.json
+        - buffer_profile.json
+        - wred_policy.json
+        - xcvr_detail.json
+        - pfc_config.json
+        - bgp_summary.json
+
+    - name: Register Switch Data
+      # Read the files we just fetched into Ansible facts for the local aggregator to use
+      # (Ideally we'd read locally in the next play, but registering here makes them available in hostvars)
+      slurp:
+        src: "{{ remote_results_dir }}/{{ item }}"
+      register: switch_files
+      loop:
+        - lldp.json
+        - port_matrix.json
+        - buffer_profile.json
+        - wred_policy.json
+        - xcvr_detail.json
+        - pfc_config.json
+        - bgp_summary.json
+      ignore_errors: yes
+
+    - name: Decode Switch Facts
+      set_fact:
+        switch_lldp_data: "{{ (switch_files.results[0].content | b64decode | from_json) if switch_files.results[0].content is defined else [] }}"
+        switch_port_data: "{{ (switch_files.results[1].content | b64decode | from_json) if switch_files.results[1].content is defined else [] }}"
+        switch_buffer_data: "{{ (switch_files.results[2].content | b64decode | from_json) if switch_files.results[2].content is defined else [] }}"
+        switch_wred_data: "{{ (switch_files.results[3].content | b64decode | from_json) if switch_files.results[3].content is defined else {} }}"
+        switch_xcvr_data: "{{ (switch_files.results[4].content | b64decode | from_json) if switch_files.results[4].content is defined else {} }}"
+        switch_pfc_config: "{{ (switch_files.results[5].content | b64decode | from_json) if switch_files.results[5].content is defined else {} }}"
+        switch_bgp_data: "{{ (switch_files.results[6].content | b64decode | from_json) if switch_files.results[6].content is defined else {} }}"
+
+- name: Aggregate, Analyze and Visualize
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    playname: "fabric_discovery"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+
+  pre_tasks:
+    - name: Set timestamp
+      set_fact:
+        ansible_date_time: "{{ lookup('pipe', 'date -Iseconds') }}"
+
+  tasks:
+    - name: Ensure Directories Exist
+      file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ local_results_dir }}"
+        - "{{ local_results_dir }}/raw_data"
+
+    - name: Dump All Hostvars to JSON (Raw Data)
+      copy:
+        content: "{{ hostvars | to_nice_json }}"
+        dest: "{{ local_results_dir }}/raw_data/hostvars_dump.json"
+
+    - name: Execute Fabric Discovery
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/networking/fabric_discovery.py
+        --input {{ local_results_dir }}/raw_data/hostvars_dump.json
+        --output-dir {{ local_results_dir }}
+      register: discovery_out
+
+    - name: Display Discovery Summary
+      debug:
+        msg: "{{ discovery_out.stdout_lines }}"
+
+    - name: Execute Deep Dive Validation
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/networking/fabric_analyzer.py
+        --features {{ local_results_dir }}/fabric_topology.json
+        --output-dir {{ local_results_dir }}
+      register: analyzer_out
+
+    - name: Display Validation Summary
+      debug:
+        msg: "{{ analyzer_out.stdout_lines }}"
+
+    - name: Run Fabric Report Generator
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/networking/fabric_report.py
+        --topology {{ local_results_dir }}/fabric_topology.json
+        --validation {{ local_results_dir }}/fabric_validation.json
+        --output-dir {{ local_results_dir }}
+      register: report_out
+
+    - name: Display Report Generation Status
+      debug:
+        msg: "{{ report_out.stdout_lines }}"
+
+    - name: Regenerate Dashboard with Validation Report
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/networking/fabric_dashboard.py
+        --input {{ local_results_dir }}/fabric_topology.json
+        --output-dir {{ local_results_dir }}
+      register: dashboard_out
+
+    - name: Display Dashboard Generation Status
+      debug:
+        msg: "{{ dashboard_out.stdout_lines }}"
+
+    - name: Generate Connection Details
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/networking/connection_breakdown.py
+        --input {{ local_results_dir }}/fabric_topology.json
+      register: conn_breakdown_out
+
+    - name: Display Connection Details
+      debug:
+        msg: "{{ conn_breakdown_out.stdout_lines }}"
+
+    - name: Render Fabric Topology (PNG)
+      shell: dot -Tpng {{ local_results_dir }}/fabric_topology.dot -o {{ local_results_dir }}/fabric_topology.png
+      ignore_errors: yes
+
+    - name: Final Report
+      debug:
+        msg:
+          - "==============================================================="
+          - "Fabric Discovery Complete"
+          - "==============================================================="
+          - "Interactive Dashboard: {{ local_results_dir }}/fabric_dashboard.html"
+          - "Executive Summary: {{ local_results_dir }}/fabric_summary.md"
+          - "Validation Report: {{ local_results_dir }}/fabric_validation.md"
+          - "Topology Graph (PNG): {{ local_results_dir }}/fabric_topology.png"
+          - "Topology Graph (DOT): {{ local_results_dir }}/fabric_topology.dot"
+          - "Structured Data: {{ local_results_dir }}/fabric_topology.json"
+          - "==============================================================="

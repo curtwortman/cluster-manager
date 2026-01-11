@@ -21,22 +21,22 @@ We employ a **Distributed Discovery** model:
 
 ```bash
 # Run comprehensive health checks in RoCEv2 mode (default)
-ansible-playbook switch_debug.yaml
+ansible-playbook playbooks/networking/switch_debug.yaml
 
 # Run in UEC mode (Ultra Ethernet with packet spray)
 ansible-playbook switch_debug.yaml -e "uec=true"
 
 # Customize GPU subnet for ECMP validation
-ansible-playbook switch_debug.yaml -e "gpu_subnet=192.168.0.0/16"
+ansible-playbook playbooks/networking/switch_debug.yaml -e "gpu_subnet=192.168.0.0/16"
 
 # Test specific phases only
-ansible-playbook switch_debug.yaml --tags phase1
-ansible-playbook switch_debug.yaml --tags phase2
-ansible-playbook switch_debug.yaml --tags phase3,phase4
+ansible-playbook playbooks/networking/switch_debug.yaml --tags phase1
+ansible-playbook playbooks/networking/switch_debug.yaml --tags phase2
+ansible-playbook playbooks/networking/switch_debug.yaml --tags phase3,phase4
 
 # Run optimization compliance checks (mode-specific)
-ansible-playbook switch_debug.yaml --tags phase5
-ansible-playbook switch_debug.yaml --tags phase5 -e "uec=true"
+ansible-playbook playbooks/networking/switch_debug.yaml --tags phase5
+ansible-playbook playbooks/networking/switch_debug.yaml --tags phase5 -e "uec=true"
 ```
 
 

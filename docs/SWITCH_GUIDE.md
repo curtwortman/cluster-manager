@@ -745,10 +745,10 @@ ansible-playbook switch_debug.yaml --tags phase5
 ansible-playbook switch_debug.yaml --limit leaf-01-*
 
 # Backup configs
-ansible-playbook switch_config.yaml
+ansible-playbook playbooks/networking/switch_config.yaml
 
 # Restore configs
-ansible-playbook switch_config.yaml --tags load
+ansible-playbook playbooks/networking/switch_config.yaml --tags backupload
 ```
 
 ---

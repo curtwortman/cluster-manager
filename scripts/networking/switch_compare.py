@@ -8,13 +8,13 @@ differences in critical areas: WRED, PFC, ARS, BGP, buffers, and interface setti
 Usage:
     # Compare single switch between clusters
     python3 scripts/switch_compare.py \
-        --cluster-a results/switch_config/cluster_a/Rail1-L1/config_db.latest.json \
-        --cluster-b results/switch_config/cluster_b/Rail1-L1/config_db.latest.json
+        --cluster-a ../../results/switch_config/cluster_a/Rail1-L1/config_db.latest.json \
+        --cluster-b ../../results/switch_config/cluster_b/Rail1-L1/config_db.latest.json
 
     # Compare entire clusters (directory mode)
     python3 scripts/switch_compare.py \
-        --dir-a results/switch_config/cluster_a \
-        --dir-b results/switch_config/cluster_b \
+        --dir-a ../../results/switch_config/cluster_a \
+        --dir-b ../../results/switch_config/cluster_b \
         --output cluster_comparison_report.html
 
     # Focus on specific sections

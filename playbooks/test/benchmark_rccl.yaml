@@ -1,0 +1,236 @@
+---
+# Playbook: Benchmark RCCL
+#
+# Description:
+#   Automates RCCL benchmarking with multi-node GPU collective tests.
+#   Loops over collectives and node counts for comprehensive coverage.
+#   Includes pre-checks, environment setup, and result collection.
+#   Runs RCCL benchmarks via mpirun with configurable collectives and parameters.
+#   Collects logs and fetches results back to Ansible controller.
+#
+# Usage:
+#   ansible-playbook -i <inventory> benchmark_rccl.yaml \
+#     -e "collectives=all_reduce start_msg_size=8 end_msg_size=16G num_iter=20"
+#
+# Tags:
+#   - prechecks  : Run validation on fabric and QoS
+#   - benchmark  : Run RCCL benchmarks
+#   - fetch      : Fetch benchmark logs to controller
+
+- name: RCCL Benchmark
+  hosts: node_servers
+  serial: 1
+  become: no
+  gather_facts: yes
+
+  vars:
+    playname: "benchmark_rccl"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    remote_results_dir: "/data/results/{{ playname }}"
+
+    OMPI_INSTALL_DIR: "/opt/ompi-5.0.8"
+    RCCL_TESTS: "/opt/rccl-tests"
+    RCCL_HOME_DIR: "/opt/rccl"
+    ANP_HOME_DIR: "/opt/amd-anp"
+    ROCM_PATH: "/opt/rocm"
+
+    NCCL_IB_HCA_LIST: "ionic_0:1,ionic_1:1,ionic_2:1,ionic_3:1,ionic_4:1,ionic_5:1,ionic_7:1,ionic_8:1"
+    NCCL_IB_TC: "104"
+    NCCL_IB_FIFO_TC: "192"
+    NCCL_IB_QPS_PER_CONNECTION: "1"
+    OOB_IF: "enp196s0"
+
+    # RCCL benchmark params
+    collectives: [ "all_reduce" ]
+    start_msg_size: "8"
+    end_msg_size: "16G"
+    num_iter: 20
+    num_warmup: 5
+    num_gpus_per_node: 8
+    nodes: 2
+    compute_nodes:
+      - "10.235.58.246"
+      - "10.235.58.227"
+      - "10.235.58.247"
+      - "10.235.58.248"
+      - "10.235.58.249"
+      - "10.235.58.218"
+      - "10.235.58.242"
+      - "10.235.58.205"
+      - "10.235.24.254"
+
+    # Derived
+    num_nodes: "{{ compute_nodes | length }}"
+    host_list: "{{ compute_nodes | map('regex_replace', '$', ':' ~ num_gpus_per_node) | join(',') }}"
+
+  pre_tasks:
+    - name: Set deterministic timestamp for filenames
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure local results directory exists
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure remote results directory exists
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+    - name: Run fabric ping test (pre-check)
+      shell: |
+        for node in {{ compute_nodes | join(' ') }}; do
+          ping -c 3 "$node" || exit 1
+        done
+      register: fabric_ping
+      failed_when: fabric_ping.rc != 0
+      changed_when: false
+      tags: prechecks
+
+    - name: Verify PFC and DCQCN configuration placeholder (customize check)
+      shell: |
+        echo "PFC and DCQCN config assumed verified"
+      changed_when: false
+      tags: prechecks
+
+    - name: Ensure IB CPU2CPU and GPU2GPU benchmarks have been run (placeholder)
+      shell: |
+        echo "IB tests pre-check OK"
+      changed_when: false
+      tags: prechecks
+
+  tasks:
+    - name: Run RCCL benchmark
+      shell: |
+        set -x
+        export PATH={{ OMPI_INSTALL_DIR }}/install/bin:{{ ROCM_PATH }}/bin:$PATH
+        export LD_LIBRARY_PATH={{ OMPI_INSTALL_DIR }}/install/lib:{{ ANP_HOME_DIR }}/build:{{ RCCL_HOME_DIR }}/build/release:$LD_LIBRARY_PATH
+        export LD_PRELOAD={{ ANP_HOME_DIR }}/build/librccl-net.so:{{ RCCL_HOME_DIR }}/build/release/librccl.so.1.0
+
+        # Construct comma-separated host list with GPU count for this iteration
+        HOST_LIST_STR="{{ compute_nodes[:item.1] | map('regex_replace', '$', ':' ~ num_gpus_per_node) | join(',') }}"
+
+        # Generate host.list from HOST_LIST_STR (format: ip:slots -> ip slots=slots)
+        echo "${HOST_LIST_STR}" | tr ',' '\n' | sed 's/:\([0-9]*\)/ slots=\1/' > host.list
+
+        NCCL_IB_HCA="{{ NCCL_IB_HCA_LIST }}"
+        NCCL_IB_TC={{ NCCL_IB_TC }}
+        NCCL_IB_FIFO_TC={{ NCCL_IB_FIFO_TC }}
+        NCCL_IB_QPS_PER_CONNECTION={{ NCCL_IB_QPS_PER_CONNECTION }}
+        OOB_IF={{ OOB_IF }}
+
+        NUM_PROCESS={{ num_gpus_per_node * item.1|int }}
+        COLLECTIVE={{ item.0 }}
+        START_MSG_SIZE={{ start_msg_size }}
+        END_MSG_SIZE={{ end_msg_size }}
+        NUM_ITER={{ num_iter }}
+        NUM_WARMUP={{ num_warmup }}
+        NODES={{ nodes }}
+
+        PER_NET_PEER_ARG_OPT_STR=""
+        EXT_STR=""
+
+        if [[ "$NODES" -eq "2" ]]; then
+          if [[ "$COLLECTIVE" == "alltoall" ]] || [[ "$COLLECTIVE" == "alltoallv" ]]; then
+            PER_NET_PEER_ARG_OPT_STR="-x RCCL_DISABLE_RAIL_TREES=1"
+          fi
+        fi
+
+        if [[ "$COLLECTIVE" == "alltoall" ]]; then
+          EXT_STR="-x NCCL_WORK_FIFO_BYTES=17179869184"
+        else
+          EXT_STR="-x RCCL_LL128_FORCE_ENABLE=1"
+        fi
+
+        CMD="mpirun --np ${NUM_PROCESS} --allow-run-as-root \
+          --hostfile host.list \
+          --bind-to numa \
+          -x NCCL_IB_GID_INDEX=1 \
+          -x NCCL_GDR_FLUSH_DISABLE=1 \
+          -x RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0 \
+          -x NCCL_GDRCOPY_ENABLE=0 \
+          -x PATH=${PATH} \
+          -x LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
+          -x NCCL_IB_HCA=${NCCL_IB_HCA} \
+          -mca btl ^vader,openib \
+          -mca oob_tcp_if_include $OOB_IF \
+          -mca btl_tcp_if_include $OOB_IF \
+          -x NCCL_IB_QPS_PER_CONNECTION=${NCCL_IB_QPS_PER_CONNECTION} \
+          -x NCCL_TOPO_DUMP_FILE=/tmp/rccl_topo.txt \
+          -x HSA_NO_SCRATCH_RECLAIM=1 \
+          -x NCCL_IB_TC=${NCCL_IB_TC} \
+          -x NCCL_IB_FIFO_TC=${NCCL_IB_FIFO_TC} \
+          -x NCCL_IGNORE_CPU_AFFINITY=1 \
+          -x NCCL_DEBUG=VERSION \
+          -x NET_OPTIONAL_RECV_COMPLETION=1 \
+          -x NCCL_IB_USE_INLINE=1 \
+          -x NCCL_SOCKET_IFNAME=${OOB_IF} \
+          -x IONIC_LOCKFREE=all \
+          -x NCCL_PXN_DISABLE=0 \
+          -x NCCL_GRAPH_DUMP_FILE=/tmp/dump_graph.txt \
+          ${PER_NET_PEER_ARG_OPT_STR} \
+          ${EXT_STR} \
+          -x LD_PRELOAD=${LD_PRELOAD} \
+          {{ RCCL_TESTS }}/build/${COLLECTIVE}_perf -b ${START_MSG_SIZE} -e ${END_MSG_SIZE} -f 2 -g 1 \
+          -n ${NUM_ITER} -c 1 -w ${NUM_WARMUP} -Z json -x {{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-${COLLECTIVE}-np${NUM_PROCESS}.{{ datetime }}.json"
+
+        echo "Running command: $CMD"
+
+        eval "$CMD" 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-${COLLECTIVE}-np${NUM_PROCESS}.{{ datetime }}.log
+
+        # Retrieve JSON file from the head node (Rank 0) if it differs from localhost
+        HEAD_NODE=$(head -n1 host.list | awk '{print $1}')
+        JSON_FILE="{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-${COLLECTIVE}-np${NUM_PROCESS}.{{ datetime }}.json"
+
+        # Check if the file exists locally; if not, try to SCP it from the head node
+        if [[ ! -f "$JSON_FILE" ]]; then
+            echo "JSON file not found locally. Attempting to fetch from ${HEAD_NODE}..."
+            scp -o StrictHostKeyChecking=no "${HEAD_NODE}:${JSON_FILE}" "${JSON_FILE}" || echo "Warning: Failed to retrieve JSON file from ${HEAD_NODE}"
+        fi
+      args:
+        executable: /bin/bash
+      loop: "{{ collectives | product([2]) | list }}"
+      loop_control:
+        loop_var: item
+      register: rccl_benchmark
+      tags: benchmark
+
+    - name: Fetch RCCL benchmark logs to controller
+      fetch:
+        src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.log"
+        flat: yes
+      loop: "{{ collectives | product([2]) | list }}"
+      loop_control:
+        loop_var: item
+      tags: fetch
+
+    - name: Fetch RCCL benchmark json results to controller
+      fetch:
+        src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ item.0 }}-np{{ num_gpus_per_node * item.1|int }}.{{ datetime }}.json"
+        flat: yes
+      loop: "{{ collectives | product([2]) | list }}"
+      loop_control:
+        loop_var: item
+      tags: fetch
+
+    - name: Debug RCCL benchmark output
+      debug:
+        msg:
+          - "--- STDOUT ---"
+          - "{{ item.stdout_lines }}"
+          - "--- STDERR ---"
+          - "{{ item.stderr_lines }}"
+      loop: "{{ rccl_benchmark.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      tags: benchmark

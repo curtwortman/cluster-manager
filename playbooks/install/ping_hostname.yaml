@@ -1,0 +1,30 @@
+---
+# Playbook: Ping Hostname Playbook
+#
+# Description:
+#   Ping hostname of remote servers
+#
+# Usage:
+#   ansible-playbook ping_hostname.yaml --limit server1,server2
+#
+# Tags:
+
+- name: Shell Adhoc Execution
+  hosts: node_servers
+  become: no
+
+  tasks:
+    - name: Execute adhoc shell commands
+      shell: |
+        {
+          set -x
+          hostname
+          cat /proc/cmdline
+          uptime
+        } 2>&1
+      register: shell_display
+      changed_when: false
+
+    - name: Display shell output
+      ansible.builtin.debug:
+        msg: "{{ shell_display.stdout_lines }}"

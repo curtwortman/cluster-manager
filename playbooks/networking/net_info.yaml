@@ -1,0 +1,479 @@
+---
+# Playbook: net_info.yaml
+#
+# Description:
+#   Collects basic or detailed networking info.
+#   - basic: text summary to stdout
+#   - detailed: detailed command outputs saved to remote log and fetched locally
+#   - detailed_json: detailed JSON facts from Ansible setup
+#
+# Usage:
+#   ansible-playbook net_info.yaml --tags basic
+#   ansible-playbook net_info.yaml --tags detailed
+#   ansible-playbook net_info.yaml --tags detailed_json
+#
+# Tags:
+#   basic          Basic system info summary (text)
+#   detailed       Detailed system info (command outputs + log fetch)
+#   detailed_json  Detailed system info as JSON (ansible facts)
+
+- name: RCCL and Networking Diagnostics Collection
+  hosts: node_servers
+  become: no
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set datetime fact
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure netplan directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_netplan_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+    - name: Ensure custom facts directory exists
+      file:
+        path: /etc/ansible/facts.d
+        state: directory
+        mode: "0755"
+      become: yes
+      tags: [always]
+
+    - name: Deploy scaleout network fact script
+      copy:
+        src: "{{ playbook_dir }}/../../scripts/networking/scaleout_net.fact"
+        dest: /etc/ansible/facts.d/scaleout_net.fact
+        mode: '0755'
+      become: yes
+      register: fact_script
+
+    - name: Reload facts if script changed
+      setup:
+        filter: ansible_local
+      when: fact_script.changed
+
+    - name: Generate Network Info Summary
+      command: "{{ playbook_dir }}/../../scripts/networking/net_summary.py {{ local_results_dir | realpath }} {{ datetime }} net_info"
+      delegate_to: localhost
+      run_once: true
+      tags: [summary]
+
+  vars:
+    playname: "net_info"
+    remote_results_dir: "/data/results/{{ playname }}"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    combined_log: "{{ remote_results_dir }}/net_info.{{ datetime }}.log"
+    local_netplan_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/netplan"
+
+  tasks:
+    # ---------------------
+    # QoS/Port Verification
+    # ---------------------
+    - name: Verify QoS Configuration
+      shell: |
+        match=true; log=""
+        ports=$(nicctl show port 2>/dev/null); qos=$(nicctl show qos 2>/dev/null)
+        echo "$ports" | grep -i "Pause type" | grep -qv "None" && { match=false; log+="Pause!=None; "; }
+        echo "$ports" | grep -i "Auto negotiation" | grep -qv "Enabled" && { match=false; log+="Autoneg!=Enabled; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Priority: 3" && { match=false; log+="DSCP26!=Prio3; "; }
+        ! echo "$qos" | grep -q "DSCP 26.*Purpose: data" && { match=false; log+="DSCP26!=data; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Priority: 6" && { match=false; log+="DSCP48!=Prio6; "; }
+        ! echo "$qos" | grep -q "DSCP 48.*Purpose: rdma-ack" && { match=false; log+="DSCP48!=rdma-ack; "; }
+        [ "$match" = true ] && echo "MATCH" || echo "MISMATCH: $log"
+      register: qos_validation
+      changed_when: false
+      tags: [detailed, detailed_qos, basic]
+
+    # ---------------------
+    # Basic Summary Generation (Shared)
+    # ---------------------
+    - name: Generate basic system diagnostics summary
+      shell: |
+        {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "OS: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "System: $(cat /sys/class/dmi/id/sys_vendor) $(cat /sys/class/dmi/id/product_name)"
+          echo "Serial: $(cat /sys/class/dmi/id/product_serial)"
+          echo "Kernel: $(uname -r)"
+          echo "CPU: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Numa Balancing: $(cat /proc/sys/kernel/numa_balancing)"
+          echo "CPU Governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable')"
+          echo "ACS Status: $(lspci -vvv | grep -i acsctl | grep 'SrcValid+' | wc -l) devices with ACS enabled (should be 0)"
+          echo "Transparent Hugepages: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\[.*\]' | tr -d '[]' || echo 'Unavailable')"
+          echo "Ulimits (nofile/memlock): $(ulimit -n)/$(ulimit -l)"
+          echo "RCCL: $([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'Not found')"
+          echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'UCX not available')"
+          echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'MPI not available')"
+          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'Not Set'}"
+          echo "TAWK-IPC Module: $(lsmod | grep -q tawk_ipc && echo 'Loaded' || echo 'Not Loaded')"
+
+          # NIC Profile Detection (UEC vs RDMA)
+          profile_out=$(nicctl show card profile 2>&1)
+          if echo "$profile_out" | grep -q "uec"; then
+            nic_profile="UEC (Ultra Ethernet)"
+          elif echo "$profile_out" | grep -q "rdma"; then
+            nic_profile="RDMA (RoCEv2)"
+          else
+            nic_profile="Unknown (default: RDMA)"
+          fi
+          echo "NIC Profile: $nic_profile"
+
+          echo "======= NETWORK & NIC HEALTH ======="
+          echo "QoS Validation: {{ qos_validation.stdout | default('Skipped') }}"
+          echo "NIC Firmware/Host SW: $(nicctl show version host-software 2>/dev/null | xargs || echo 'Unavailable')"
+          echo "QoS Config Available: $(nicctl show qos 2>/dev/null | grep -c 'QoS config available')"
+          echo "QoS/PFC Profiles: $(nicctl show qos 2>/dev/null | grep -E " priority " | sort -u | xargs || echo "None")"
+          echo "Autonegotiation Issues: $(for i in /sys/class/infiniband/*/device/net/*; do [ -e "$i" ] || continue; ethtool "$(basename "$i")" 2>/dev/null | grep "Auto-negotiation: on"; done | wc -l) interfaces with Autoneg ON (recommended to be 0)"
+          echo "MTU Jumbo Packets: $(out=$(nicctl show port 2>/dev/null | grep -i mtu); total=$(echo "$out" | wc -l); good=$(echo "$out" | grep -E "9000|9216" | wc -l); echo "$good of $total") RDMA NICs support above 9000+ bytes"
+          echo "Link Flaps/Errors/Pause: $(nicctl show port statistics 2>/dev/null | grep -E "PAUSE|ERR|DROP" | grep -v "0x0" | wc -l) counters > 0"
+          echo "IRQ Affinity: $(grep -i rdma /proc/interrupts | wc -l) RDMA interrupts registered"
+          rate=$(ibstat 2>/dev/null | grep Rate: | awk '{print $2}' | sort -u | tr '\n' '/' | sed 's/\/$//')
+          num_rdma=$(ls /sys/class/infiniband/ 2>/dev/null | wc -l)
+          echo "RDMA Links: $num_rdma NICs at $rate Gbps $([ "$rate" != "400" ] && echo '(WARN: <400)' || echo '(OK)')"
+
+          echo "--- IP Status ---"
+          ip -br a
+
+          echo "--- RDMA Devices ---"
+          ibv_devices 2>/dev/null || echo "No RDMA device found"
+
+          echo "--- RDMA GIDs ---"
+          show_gid 2>/dev/null || echo "No RDMA device found"
+
+        } 2>&1 | tee {{ remote_results_dir }}/basic_summary_temp.txt
+      register: basic_info
+      changed_when: false
+      tags: [always]
+
+    # ---------------------
+    # Detailed System Diagnostics
+    # ---------------------
+    - name: Run detailed system diagnostics summary
+      shell: |
+        tmp_sum=$(mktemp)
+        tmp_detail=$(mktemp)
+
+        log_run () {
+          name="$1"
+          cmd="$2"
+          out=$(eval "$cmd" 2>&1)
+          [[ -n "$out" ]] && first=$(echo "$out" | head -n 1) || first="Unavailable"
+          status="OK"
+          [[ "$first" =~ "Unable"|"Error"|"not found" ]] && status="WARN"
+          printf "%-30s| %-10s | %s\n" "$name" "$status" "$first" >> "$tmp_sum"
+          echo -e "\n===== $name =====\n$out\n" >> "$tmp_detail"
+        }
+
+        echo "System: $(hostname), Timestamp: $(date +'%Y%m%d_%H%M%S')"
+        echo "===================================="
+
+        # --- Standard Info ---
+        log_run "Host Name" "hostname"
+        log_run "OS Version" "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d'=' -f2 | tr -d '\"'"
+        log_run "Linux Kernel Version" "uname -r"
+        log_run "Environment Variables" "printenv >/dev/null 2>&1 && echo 'Listed in Detailed Output'"
+
+        # --- Topology Fingerprint ---
+        log_run "System Vendor" "cat /sys/class/dmi/id/sys_vendor"
+        log_run "Product Name" "cat /sys/class/dmi/id/product_name"
+        log_run "Product Serial" "cat /sys/class/dmi/id/product_serial"
+        log_run "Product UUID" "cat /sys/class/dmi/id/product_uuid"
+
+        # --- ROCm and GPU Information ---
+        log_run "ROCm Version" "cat /opt/rocm/.info/version 2>/dev/null || echo 'Unable to detect'"
+        log_run "HIP Version" "hipconfig --version 2>/dev/null || echo 'Unable to detect'"
+        log_run "RCCL Version" "[ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' || echo 'Unable to detect'"
+        log_run "VRAM Information" "rocm-smi --showmeminfo vram 2>/dev/null | grep VRAM >/dev/null 2>&1 && echo 'Listed in Detailed Output' || echo 'Unable to detect'"
+        log_run "AMD GPU Driver" "dkms status amdgpu 2>/dev/null || echo 'Unable to detect'"
+        log_run "AMD GPU Status" "gpus=\$(amd-smi list | grep -c 'GPU') && echo \"Found \$gpus GPUs\" || echo 'Unable to detect'"
+
+        # --- UCX and MPI ---
+        log_run "UCX Version" "ucx_info -v | grep 'version' || echo 'UCX not found'"
+        log_run "MPI Version" "mpirun --version | head -1 || echo 'MPI not found'"
+
+        # --- CPU Power Management ---
+        log_run "SMT Status" "cat /sys/devices/system/cpu/smt/control 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Governor" "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Frequency" "cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq 2>/dev/null | awk '{print \$1/1000 \" MHz\"}' || echo 'Unavailable'"
+        log_run "CPU Idle Driver" "cat /sys/devices/system/cpu/cpuidle/current_driver 2>/dev/null || echo 'Unavailable'"
+        log_run "CPU Boost" "cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || echo 'Unavailable'"
+
+        # --- Memory and System Settings ---
+        log_run "NUMA Balancing" "cat /proc/sys/kernel/numa_balancing"
+        log_run "Transparent Hugepages" "cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null | grep -o '\\[.*\\]' | tr -d '[]' || echo 'Unavailable'"
+        log_run "File Limits" "ulimit -n"
+        log_run "Memlock Limits" "ulimit -l"
+
+        # --- NUMA Topology ---
+        log_run "NUMA Topology" "numactl --hardware 2>/dev/null | grep 'available:' || echo 'numactl missing'"
+
+        # --- NIC and Networking ---
+        log_run "IRQ Balance" "systemctl is-active irqbalance"
+        log_run "NIC Vendors" "lspci | grep -E '1dd8|14e4|15b3' | cut -d: -f3 | sort -u | xargs || echo 'None detected'"
+
+        # --- NIC Driver Info ---
+        log_run "Mellanox Driver" "modinfo mlx5_core 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+        log_run "Broadcom Driver" "modinfo bnxt_re 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+        log_run "Pensando Driver" "modinfo ionic_rdma 2>/dev/null | grep '^version:' || echo 'Not loaded'"
+
+        # --- NIC Configuration (nicctl) ---
+        log_run "NIC Firmware" "nicctl show version host-software 2>/dev/null | xargs || echo 'nicctl missing'"
+        log_run "NIC Ports" "nicctl show port 2>/dev/null | grep -c 'NIC' || echo 'nicctl missing'"
+        log_run "NIC PAUSE Frames" "nicctl show port statistics 2>/dev/null | grep -i pause | grep -v '0x0' | wc -l"
+        log_run "QoS Config" "nicctl show qos 2>/dev/null | grep -c 'QoS config available'"
+        log_run "ECN Activity" "nicctl show rdma queue-pair --state active 2>/dev/null | grep -i ecn | grep -v '0x0' | wc -l"
+
+        # --- RDMA Status ---
+        # Try JSON first for structured data
+        if rdma -j link show > {{ remote_results_dir }}/rdma_links.json 2>/dev/null && [ -s {{ remote_results_dir }}/rdma_links.json ]; then
+          echo "Using RDMA JSON" >> {{ remote_results_dir }}/rdma_method.txt
+          log_run "RDMA Link Rate" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); rates=set([l.get('rate','N/A') for l in links]); print(' '.join(rates))\" || ibstat | grep Rate: | awk '{print \\$2}' | sort -u"
+          log_run "RDMA Interfaces" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); print(len(links))\""
+          log_run "Active IB Devices" "python3 -c \"import json; links=json.load(open('{{ remote_results_dir }}/rdma_links.json')); print(len([l for l in links if l.get('state','').upper()=='ACTIVE']))\""
+        else
+          echo "Using ibstat text" >> {{ remote_results_dir }}/rdma_method.txt
+          log_run "RDMA Link Rate" "ibstat | grep Rate: | awk '{print \\$2}' | sort -u"
+          log_run "RDMA Interfaces" "ls /sys/class/infiniband/ 2>/dev/null | wc -l"
+          log_run "Active IB Devices" "ibstat | grep -c -i 'ACTIVE'"
+        fi
+
+        # --- Networking Params ---
+        log_run "IP MTU" "ip -o link show | grep 'state UP' | grep -oP 'mtu \\K[0-9]+' | sort -u"
+        log_run "RDMA MTU" "ibv_devinfo | grep 'active_mtu' | awk '{print \$2}' | sort -u | head -1"
+        log_run "TCP Buffer (Read)" "sysctl net.ipv4.tcp_rmem | cut -d= -f2"
+        log_run "TCP Buffer (Write)" "sysctl net.ipv4.tcp_wmem | cut -d= -f2"
+
+        # --- PCI Configuration (Root Checks) ---
+        log_run "PCIe Uncorrectable" "dmesg | grep -i uncorrectable | wc -l"
+        log_run "ACS Status" "lspci -vvv | grep 'SrcValid+' | wc -l"
+        log_run "ASPM Status" "lspci -vvv | grep 'ASPM Disabled' | wc -l"
+
+        # --- Detailed Sections appended to log ---
+        echo -e "\n===== LSCPU =====\n" >> "$tmp_detail"
+        lscpu >> "$tmp_detail"
+        echo -e "\n===== NUMA HARDWARE =====\n" >> "$tmp_detail"
+        numactl --hardware >> "$tmp_detail" 2>&1
+        echo -e "\n===== LSPCI (NICs) =====\n" >> "$tmp_detail"
+        lspci -d 1dd8: -vvv >> "$tmp_detail" 2>&1
+        lspci -d 14e4: -vvv >> "$tmp_detail" 2>&1
+        lspci -d 15b3: -vvv >> "$tmp_detail" 2>&1
+        echo -e "\n===== NETWORK SYSCTL =====\n" >> "$tmp_detail"
+        sysctl net.core >> "$tmp_detail"
+        echo -e "\n===== LSHW (Network) =====\n" >> "$tmp_detail"
+        lshw -c network -businfo >> "$tmp_detail" 2>&1
+
+        border=$(printf '=%.0s' {1..119})
+        {
+          cat "{{ remote_results_dir }}/basic_summary_temp.txt"
+          echo
+          echo "$border"
+          printf "%-30s| %-10s | %s\n" "Component" "Status" "Value"
+          echo "$border"
+          cat "$tmp_sum"
+          echo "$border"
+          echo
+          echo "===== Detailed Output ====="
+          cat "$tmp_detail"
+        } > "{{ combined_log }}"
+
+        rm -f "$tmp_sum" "$tmp_detail" "{{ remote_results_dir }}/basic_summary_temp.txt"
+      args:
+        executable: /bin/bash
+      become: yes
+      tags: detailed
+
+    # ==========================================
+    # JSON Summary (net_info_summary)
+    # ==========================================
+    - name: Build Net Info Summary Data
+      set_fact:
+        node_info_summary:
+          hostname: "{{ ansible_hostname }}"
+          host: "{{ ansible_host | default(inventory_hostname) }}"
+          timestamp: "{{ datetime }}"
+          basic_summary: "{{ basic_info.stdout_lines | default([]) }}"
+          lshw_businfo: "{{ ansible_local.scaleout_net.lshw_businfo | default([]) }}"
+          interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
+          port: "{{ ansible_local.scaleout_net.port | default({}) }}"
+          port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Ensure per-host results directory exists
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      delegate_to: localhost
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Write Net Info Summary to File
+      copy:
+        content: "{{ node_info_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_info_summary.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Fetch combined diagnostic log to control node
+      fetch:
+        src: "{{ combined_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: detailed
+
+    # ---------------------
+    # Specialized Dumps (JSON/Text)
+    # ---------------------
+    - name: Dump Detailed NIC Configuration (JSON/Text)
+      shell: |
+        nicctl show qos --json > {{ remote_results_dir }}/qos_info.json
+        nicctl show port > {{ remote_results_dir }}/port_summary.txt
+        nicctl show port statistics --json > {{ remote_results_dir }}/port_stats.json
+        nicctl show port --json > {{ remote_results_dir }}/port_info.json
+        # Combine firmware and host-software info into one JSON object
+        echo "{\"firmware\": $(nicctl show version firmware --json --detail 2>/dev/null || echo '{}'), \"host_software\": $(nicctl show version host-software --json 2>/dev/null || echo '{}')}" > {{ remote_results_dir }}/firmware_info.json
+      tags: detailed
+      ignore_errors: true
+      become: yes
+
+    - name: Fetch Detailed NIC Configuration Dumps
+      fetch:
+        src: "{{ remote_results_dir }}/{{ item }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/{{ item | regex_replace('(\\.[^.]+)$', '.' + datetime + '\\1') }}"
+        flat: yes
+      loop:
+        - qos_info.json
+        - port_summary.txt
+        - port_stats.json
+        - port_info.json
+        - firmware_info.json
+      tags: detailed
+      ignore_errors: true
+      become: yes
+
+    # ==========================================
+    # JSON Capture
+    # ==========================================
+    - name: Ensure local per-host results directory exists
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [detailed, detailed_json]
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Display system info facts in JSON format
+      ansible.builtin.debug:
+        var: system_info_json.ansible_facts
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Save system info facts to JSON file on remote host
+      copy:
+        content: "{{ system_info_json.ansible_facts | to_nice_json }}"
+        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        mode: '0644'
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    - name: Fetch remote JSON facts locally
+      fetch:
+        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
+        flat: yes
+      when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
+      tags: detailed_json
+
+    # ---------------------
+    # Netplan Capture
+    # ---------------------
+    - name: Find netplan configuration file
+      find:
+        paths: /etc/netplan
+        patterns: "*.yaml,*.yml"
+      register: netplan_files
+      tags: netplan
+
+    - name: Fetch netplan configuration
+      fetch:
+        src: "{{ item.path }}"
+        dest: "{{ local_netplan_dir }}/{{ inventory_hostname }}/"
+        flat: yes
+      loop: "{{ netplan_files.files }}"
+      when: netplan_files.matched > 0
+      become: yes
+      tags: netplan
+
+  post_tasks:
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ combined_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [detailed]
+
+    - name: "Summary Location"
+      debug:
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_info.{{ datetime }}.log"
+      tags: [detailed]
+
+    - name: "========= NET INFO SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg: "{{ basic_info.stdout_lines }}"
+      tags: [always]
+
+# Separate play to generate consolidated report after all nodes complete
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "net_info"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node results
+      set_fact:
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] }}"
+      tags: [always]
+
+    - name: Generate Consolidated Info Summary Report
+      command: "{{ playbook_dir }}/../../scripts/networking/net_summary.py {{ local_results_dir | realpath }} {{ datetime }} net_info"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Info Summary Report Location
+      debug:
+        msg:
+          - "Consolidated Summary Report: {{ summary_report.stdout }}"
+      when: summary_report.rc == 0
+      tags: [always]
+

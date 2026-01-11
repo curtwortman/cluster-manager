@@ -15,7 +15,7 @@ This toolset provides a comprehensive solution for discovering, diagnosing, and 
 - **`net_info.yaml`**: Server Network Fingerprinting for fabric topology validation.
 - **`sys_info.yaml`**: Server System Diagnostics (Kernel, NUMA, CPU, Environment).
 - **`gpu_info.yaml`**: Server GPU Diagnostics (AMD-SMI, ROCm, P2P Topology).
-- **`scripts/fabric_check.py`**: Global Analysis Tool to find duplicates and verify topology consistency.
+- **`scripts/networking/fabric_check.py`**: Global Analysis Tool to find duplicates and verify topology consistency.
 
 ---
 
@@ -345,11 +345,11 @@ ansible-playbook switch_debug.yaml
 ansible-playbook net_debug.yaml
 
 # 3. Collect Detailed Fabric State (for fabric_check.py)
-ansible-playbook switch_info.yaml --tags detailed
-ansible-playbook net_info.yaml --tags detailed
+ansible-playbook playbooks/networking/switch_info.yaml --tags detailed
+ansible-playbook playbooks/networking/net_info.yaml --tags detailed
 
 # 4. Clear Port Statistics (for fresh baseline)
-ansible-playbook net_debug.yaml --tags clear
+ansible-playbook playbooks/networking/net_debug.yaml --tags phase4ar
 ```
 
 ### 2. Analyze Fabric (Global Phase)
@@ -357,10 +357,10 @@ Run the aggregation script to check for global issues.
 
 ```bash
 # Standard Check (Duplicates + Topology)
-python3 scripts/fabric_check.py --results ./results
+python3 scripts/networking/fabric_check.py --results ./results
 
 # Fast Check (Compare against cached topology)
-python3 scripts/fabric_check.py --results ./results --fast
+python3 scripts/networking/fabric_check.py --results ./results --fast
 ```
 
 ### 3. Output Files

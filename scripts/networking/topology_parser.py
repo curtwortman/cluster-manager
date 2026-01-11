@@ -80,7 +80,7 @@ def main():
         # Determine Role
         groups = vars.get('group_names', [])
         role = 'unknown'
-        if 'ubuntu_servers' in groups:
+        if 'node_servers' in groups:
             role = 'host'
         elif 'switch_servers' in groups:
             # Simple heuristic for role based on naming convention locally since flat group

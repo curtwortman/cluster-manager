@@ -1,0 +1,245 @@
+---
+# Playbook: ainic_upgrade.yaml
+#
+# Description:
+#   Upgrades AMD Pollara AI-NIC host software and firmware.
+#   Based on scripts/install/ainic_upgrade.sh
+#
+# Usage:
+#   ansible-playbook ainic_upgrade.yaml
+#   ansible-playbook ainic_upgrade.yaml -e "ainic_version=1.117.5-a-45"
+#
+# Variables:
+#   ainic_version: Version string (default: 1.117.5-a-38)
+#   src_dir: Directory containing the bundle tar.gz (default: /data/networking)
+#   tmp_dir: Temporary directory for extraction (default: /opt/amd)
+
+- name: Upgrade AMD Pollara AI-NIC Host Software and Firmware
+  hosts: node_servers
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Defaults matching the script
+    ainic_version: "1.117.5-a-45"
+    src_dir: "/data/networking"
+    tmp_dir: "/opt/amd"
+
+    # Derived variables
+    ainic_name: "ainic_bundle_{{ ainic_version }}"
+    ainic_file: "{{ ainic_name }}.tar.gz"
+    ainic_path: "{{ src_dir }}/{{ ainic_file }}"
+    dest_dir: "{{ tmp_dir }}/{{ ainic_name }}"
+    # Replace hyphens with dots for DKMS version (e.g., 1.117.5-a-38 -> 1.117.5.a.38)
+    dkms_version: "{{ ainic_version | replace('-', '.') }}"
+
+  tasks:
+    - name: Verify bundle file exists
+      stat:
+        path: "{{ ainic_path }}"
+      register: bundle_stat
+
+    - name: Fail if bundle missing
+      fail:
+        msg: "Bundle file not found: {{ ainic_path }}"
+      when: not bundle_stat.stat.exists
+
+    - name: Create temporary directory
+      file:
+        path: "{{ tmp_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract AINIC bundle
+      unarchive:
+        src: "{{ ainic_path }}"
+        dest: "{{ tmp_dir }}"
+        remote_src: yes
+
+    - name: Extract host software package
+      unarchive:
+        src: "{{ dest_dir }}/host_sw_pkg.tar.gz"
+        dest: "{{ dest_dir }}"
+        remote_src: yes
+
+    - name: Uninstall existing host software
+      shell: ./install.sh --uninstall
+      args:
+        chdir: "{{ dest_dir }}/host_sw_pkg"
+        executable: /bin/bash
+      register: uninstall_out
+      ignore_errors: true
+      when: ansible_tags is defined and 'uninstall' in ansible_tags
+
+    - name: Remove all existing AINIC DKMS modules (tawk-ipc, pds, ionic)
+      shell: |
+        # Find and remove all installed versions of tawk-ipc, pds, and ionic
+        dkms status | awk -F'[,/]' '/^(tawk-ipc|pds|ionic)/ {gsub(/ /,"",$1); gsub(/ /,"",$2); print $1"/"$2}' | sort -u | while read -r mod_ver; do
+          if [ -n "$mod_ver" ]; then
+            echo "Removing $mod_ver..."
+            dkms remove "$mod_ver" --all || true
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: dkms_remove
+      changed_when: "'Removing' in dkms_remove.stdout"
+
+    - name: Reinstall grub and regenerate grub configuration
+      shell: |
+        dpkg --configure -a
+        grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu
+        update-grub
+      args:
+        executable: /bin/bash
+      register: grub_reinstall
+
+    - name: Prompt for reboot
+      pause:
+        prompt: "System cleanup complete. A reboot is recommended before installation. Press Enter to reboot and continue, or Ctrl+C to abort."
+      when: grub_reinstall is defined
+
+    - name: Reboot system
+      reboot:
+        msg: "Rebooting for AINIC upgrade..."
+        connect_timeout: 5
+        reboot_timeout: 600
+        pre_reboot_delay: 0
+        post_reboot_delay: 30
+        test_command: whoami
+
+    - name: Install Host Software
+      shell: ./install.sh -y
+      args:
+        chdir: "{{ dest_dir }}/host_sw_pkg"
+        executable: /bin/bash
+      register: install_out
+
+    - name: Install Firmware
+      shell: |
+        nicctl update firmware -i firmware/ainic_fw_salina.tar -l "fw_update_to_{{ ainic_name }}.log"
+      args:
+        chdir: "{{ dest_dir }}"
+        executable: /bin/bash
+      register: fw_update
+
+    - name: Reset AI-NIC cards
+      command: nicctl reset card --all
+      register: reset_out
+
+    - name: Set UEC Mode Profile (Optional)
+      shell: |
+        echo "=== Current Card Profile ==="
+        nicctl show card profile -a
+
+        echo "=== Setting UEC Mode Profile ==="
+        cd {{ dest_dir }}/firmware
+        nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
+
+        echo "=== Updated Card Profile ==="
+        nicctl show card profile
+      args:
+        executable: /bin/bash
+      register: uec_profile
+      tags: [uec]
+      when: ansible_tags is defined and 'uec' in ansible_tags
+
+    - name: Verify Installation
+      shell:
+        cmd: |
+          fail=0
+          echo "=== Host Software Check ==="
+          host_out=$(nicctl show version host-software)
+          echo "$host_out"
+
+          # Verify nicctl version
+          if ! echo "$host_out" | grep -q "nicctl.*:.*${AINIC_VERSION}"; then
+            echo "FAIL: nicctl version mismatch. Expected ${AINIC_VERSION}"
+            fail=1
+          fi
+
+          # Verify IPC driver version
+          if ! echo "$host_out" | grep -q "IPC driver.*:.*${DKMS_VERSION}"; then
+            # Fallback check - sometimes IPC driver reports with dashes instead of dots
+            if ! echo "$host_out" | grep -q "IPC driver.*:.*${DKMS_VERSION_ALT}"; then
+                echo "FAIL: IPC driver version mismatch. Expected ${DKMS_VERSION} or ${DKMS_VERSION_ALT}"
+                fail=1
+            fi
+          fi
+
+          echo "=== Firmware Check ==="
+          fw_out=$(nicctl show version firmware)
+          echo "$fw_out"
+
+          # Verify Firmware (A or B) matches ainic_version for all detected NICs
+          nic_count=$(echo "$fw_out" | grep "NIC :" | wc -l)
+          match_count=$(echo "$fw_out" | grep -E "Firmware-[AB].*:.*${AINIC_VERSION}" | wc -l)
+
+          if [ "$nic_count" -eq 0 ]; then
+             echo "WARN: No NICs detected."
+          elif [ "$nic_count" -ne "$match_count" ]; then
+             echo "FAIL: Firmware mismatch. Found $match_count matching NICs out of $nic_count detected."
+             # Let's see what we actually found to be helpful
+             echo "Found versions:"
+             echo "$fw_out" | grep "Firmware-[AB]" | sort | uniq -c
+             fail=1
+          fi
+
+          if [ $fail -eq 1 ]; then
+            exit 1
+          fi
+          echo "SUCCESS: Host software and Firmware versions verify OK."
+        executable: /bin/bash
+      environment:
+        AINIC_VERSION: "{{ ainic_version }}"
+        DKMS_VERSION: "{{ dkms_version }}"
+        DKMS_VERSION_ALT: "{{ dkms_version | replace('.', '-') }}"
+      register: verification_output
+      changed_when: false
+      tags: status
+
+    - name: Display Verification Output
+      debug:
+        msg: "{{ verification_output.stdout_lines }}"
+      tags: status
+
+    - name: Prompt for power cycle
+      pause:
+        prompt: |
+
+          ╔═════════════════════════════════════════════════════════════════════════════╗
+          ║                      AINIC UPGRADE COMPLETE                                 ║
+          ║                                                                             ║
+          ║  ⚠️  CRITICAL: A POWER CYCLE (cold boot) is REQUIRED to complete upgrade   ║
+          ║                                                                             ║
+          ║  DO NOT use 'sudo reboot' - this is a warm reboot and will NOT properly     ║
+          ║  initialize the new firmware and profile settings.                          ║
+          ║                                                                             ║
+          ║  Recommended power cycle methods:                                           ║
+          ║    1. Physical power button (press and hold for full shutdown)              ║
+          ║    2. BMC/IPMI: ipmitool chassis power cycle                                ║
+          ║    3. Redfish API power cycle                                               ║
+          ║                                                                             ║
+          ║  After power cycle:                                                         ║
+          ║    - Verify firmware version: sudo nicctl show version firmware             ║
+          ║    - Verify host software: sudo nicctl show version host-software           ║
+          ║    - Verify card profile: sudo nicctl show card profile                     ║
+          ║                                                                             ║
+          ║  Press Enter to acknowledge and manually power cycle the system             ║
+          ╚═════════════════════════════════════════════════════════════════════════════╝
+      when: fw_update is defined
+
+    - name: Show Installation Output
+      shell: |
+        echo "=== Installation Output ==="
+        echo "NICCTL Path: $(which nicctl)"
+        nicctl --version
+        nicctl show version host-software
+        nicctl show version firmware
+        echo "--- RDMA Link Status ---"
+        rdma link
+        echo "--- RDMA GID ---"
+        show_gid
+      register: install_output
+      changed_when: false
+      tags: status

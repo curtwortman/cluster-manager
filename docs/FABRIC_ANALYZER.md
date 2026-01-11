@@ -469,7 +469,7 @@ host_exceptions:
 ### Basic Usage
 
 ```bash
-python3 scripts/fabric_analyzer.py \
+python3 scripts/networking/fabric_analyzer.py \
   --features results/fabric_discovery/fabric_topology.json \
   --output-dir results/fabric_discovery/
 ```
@@ -481,7 +481,7 @@ The analyzer is typically called as part of the `fabric_discovery.yaml` playbook
 ```yaml
 - name: Execute Deep Dive Validation
   command: >
-    python3 scripts/fabric_analyzer.py
+    python3 scripts/networking/fabric_analyzer.py
     --features {{ local_results_dir }}/fabric_topology.json
     --output-dir {{ local_results_dir }}
   register: analyzer_out
@@ -497,7 +497,7 @@ ls -l results/fabric_discovery/fabric_topology.json
 ls -l results/fabric_discovery/fabric_rules.yaml
 
 # 3. Run analyzer
-python3 scripts/fabric_analyzer.py \
+python3 scripts/networking/fabric_analyzer.py \
   --features results/fabric_discovery/fabric_topology.json \
   --output-dir results/fabric_discovery/
 
@@ -582,7 +582,7 @@ Then reference in your workflow:
 ```bash
 # Use test rules
 cp fabric_rules_test.yaml results/fabric_discovery/fabric_rules.yaml
-python3 scripts/fabric_analyzer.py --features topology.json --output-dir results/
+python3 scripts/networking/fabric_analyzer.py --features topology.json --output-dir results/
 ```
 
 ---
@@ -635,7 +635,7 @@ fi
 **Solution**: Run `fabric_discovery.py` first to generate topology
 
 ```bash
-python3 scripts/fabric_discovery.py \
+python3 scripts/networking/fabric_discovery.py \
   --input results/fabric_discovery/raw_data/hostvars_dump.json \
   --output-dir results/fabric_discovery/
 ```

@@ -1,0 +1,138 @@
+---
+# Playbook: Grok Benchmark
+#
+# Description:
+#   Automates setup and execution of the Grok-1 Benchmark Suite, including log retrieval.
+#   Notes:
+#     - Ensure ROCm, Docker, and Python dependencies are installed on remote hosts.
+#     - Repository URL: https://github.com/cwortman-amd/grok-benchmark
+#     - Results will be stored in ./results on the controller.
+#
+# Usage:
+#   ansible-playbook -i <inventory_file> benchmark_grok.yaml [--tags clone|setup|test|analyze|fetch]
+#
+# Tags:
+#   - clone   : Clone or update the GitHub repository
+#   - setup   : Source the setup.sh environment
+#   - micro   : Run the micro.sh benchmark
+#   - run     : Run the run.sh benchmark
+#   - test    : Run the test.sh regression suite
+#   - analyze : Post-process logs and generate summary csv
+#   - fetch   : Copy benchmark logs from remote node(s) to controller
+
+- name: Run Grok-1 Benchmark Suite
+  hosts: node_servers
+  become: false
+
+  vars:
+    playname: "benchmark_grok"
+    repo_url: "https://github.com/cwortman-amd/grok-benchmark"
+    repo_dest: "/home/amd/workspace/grok-benchmark"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    remote_results_dir: "/data/results/{{ playname }}"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  pre_tasks:
+    - name: Set fixed datetime for log filename
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  tasks:
+    - name: Clone or update Grok-Benchmark repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ repo_dest }}"
+        version: main
+        update: yes
+      tags: [always, clone]
+
+    - name: Source setup.sh to initialize environment
+      ansible.builtin.shell: |
+        source setup.sh
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [setup]
+
+    - name: Run regression micro benchmarks (micro.sh)
+      ansible.builtin.shell: |
+        ./micro.sh |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [micro]
+
+    - name: Run regression Grok-2 test benchmarks (test.sh)
+      ansible.builtin.shell: |
+        ./test.sh -t grok-2 |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [test, grok-2]
+
+    - name: Run regression Grok-1-FP8 test benchmarks (test.sh)
+      ansible.builtin.shell: |
+        ./test.sh -t grok-1-fp8 |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [test, grok-1-fp8]
+
+    - name: Run regression Grok-1 test benchmarks (test.sh)
+      ansible.builtin.shell: |
+        ./test.sh -t grok-1 |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [test, grok-1]
+
+    - name: Run analyze.sh to generate summary tables
+      ansible.builtin.shell: |
+        ./analyze.sh |& tee -a "{{ log }}"
+      args:
+        chdir: "{{ repo_dest }}"
+        executable: /bin/bash
+      tags: [always, analyze]
+
+    - name: Fetch results summary CSV to controller
+      fetch:
+        src: "{{ repo_dest }}/results-{{ ansible_hostname }}.csv"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results-{{ ansible_hostname }}.csv"
+        flat: yes
+      tags: [always, analyze, fetch]
+
+    - name: Synchronize results directory from benchmark to controller
+      ansible.builtin.synchronize:
+        src: "{{ repo_dest }}/results/"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/results"
+        mode: pull
+        recursive: yes
+        rsync_opts: "{{ ansible_rsync_opts | default([]) }}"
+      tags: [always, fetch]
+
+  post_tasks:
+    - name: Fetch Grok benchmark logs to controller
+      fetch:
+        src: "{{ log }}"
+        dest: "{{ local_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+        flat: yes
+      tags: [always]
+

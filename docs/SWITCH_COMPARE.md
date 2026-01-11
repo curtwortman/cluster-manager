@@ -18,7 +18,7 @@
 No installation required - uses Python 3 standard library only.
 
 ```bash
-chmod +x scripts/switch_compare.py
+chmod +x scripts/networking/switch_compare.py
 ```
 
 ## Usage
@@ -27,7 +27,7 @@ chmod +x scripts/switch_compare.py
 
 ```bash
 # Compare two switches from different clusters
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   --cluster-a results/switch_config/cluster_a/Rail1-L1/config_db.latest.json \
   --cluster-b results/switch_config/cluster_b/Rail1-L1/config_db.latest.json
 ```
@@ -36,7 +36,7 @@ python3 scripts/switch_compare.py \
 
 ```bash
 # Create beautiful HTML report for viewing in browser
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a results/switch_config/Rail1-L1/config_db.latest.json \
   -b results/switch_config/Rail1-L2/config_db.latest.json \
   --format html \
@@ -50,7 +50,7 @@ firefox comparison_report.html
 
 ```bash
 # Focus on UEC/RoCE critical settings
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a cluster_a/Rail1-L1/config_db.latest.json \
   -b cluster_b/Rail1-L1/config_db.latest.json \
   --sections WRED_PROFILE,PFC_WD_TABLE,BUFFER_QUEUE,PORT \
@@ -62,7 +62,7 @@ python3 scripts/switch_compare.py \
 
 ```bash
 # See all CONFIG_DB sections in both files
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a config_a.json \
   -b config_b.json \
   --list-sections
@@ -147,7 +147,7 @@ ansible-playbook switch_config.yaml -i staging_inventory
 
 # Compare reference configs to current configs
 for switch in Rail1-L1 Rail1-L2 Rail1-S1 Rail1-S2 SSP1 SSP2; do
-  python3 scripts/switch_compare.py \
+  python3 scripts/networking/switch_compare.py \
     -a results/switch_config/reference/$switch/config_db.latest.json \
     -b results/switch_config/$switch/config_db.latest.json \
     --format html \
@@ -159,7 +159,7 @@ done
 
 ```bash
 # Compare UEC cluster to RoCE cluster
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a results/switch_config/uec_cluster/Rail1-L1/config_db.latest.json \
   -b results/switch_config/roce_cluster/Rail1-L1/config_db.latest.json \
   --sections WRED_PROFILE,PFC_WD_TABLE,BUFFER_QUEUE \
@@ -183,7 +183,7 @@ set -e
 ansible-playbook switch_config.yaml --limit Rail1-L1
 
 # Compare to baseline
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a baseline/Rail1-L1/config_db.baseline.json \
   -b results/switch_config/Rail1-L1/config_db.latest.json \
   --format json > drift_report.json
@@ -191,7 +191,7 @@ python3 scripts/switch_compare.py \
 # Exit with error if differences found
 if [ $? -ne 0 ]; then
   echo "❌ Configuration drift detected!"
-  python3 scripts/switch_compare.py \
+  python3 scripts/networking/switch_compare.py \
     -a baseline/Rail1-L1/config_db.baseline.json \
     -b results/switch_config/Rail1-L1/config_db.latest.json \
     --format text
@@ -210,7 +210,7 @@ ansible-playbook switch_config.yaml --limit Rail1-L1  # Before
 ansible-playbook switch_config.yaml --limit Rail1-L1  # After
 
 # Find the two timestamped configs
-python3 scripts/switch_compare.py \
+python3 scripts/networking/switch_compare.py \
   -a results/switch_config/Rail1-L1/config_db.20251229_120000.json \
   -b results/switch_config/Rail1-L1/config_db.20251229_140000.json \
   --format html \
@@ -289,7 +289,7 @@ for switch_dir in $CLUSTER_A/*/; do
 
   if [ -f "$CLUSTER_B/$switch/config_db.latest.json" ]; then
     echo "Comparing $switch..."
-    python3 scripts/switch_compare.py \
+    python3 scripts/networking/switch_compare.py \
       -a "$CLUSTER_A/$switch/config_db.latest.json" \
       -b "$CLUSTER_B/$switch/config_db.latest.json" \
       --format html \

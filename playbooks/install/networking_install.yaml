@@ -1,0 +1,284 @@
+---
+# Playbook for ROCm AI Networking Stack Installation
+# Description:
+#   Installs and builds AMD ROCm cluster communication libraries and tools.
+#   Includes UCX, OpenMPI, RCCL, RCCL-Tests, AMD ANP plugin, RDMA Perftest,
+#   OSU Micro-Benchmarks, and TransferBench.
+#
+# Usage:
+#   ansible-playbook -i inventory.yaml networking_install.yaml --tags "<tag>"
+#
+# Example:
+#   ansible-playbook -i hosts.yaml networking_install.yaml --tags "ucx,mpi,rccl"
+#   ansible-playbook -i hosts.yaml networking_install.yaml --tags "tb,osu"
+#
+# Tags:
+#   deps       - Install dependency packages
+#   ucx        - Build UCX
+#   mpi        - Build OpenMPI
+#   rccl       - Build RCCL
+#   rccltest   - Build RCCL-Tests
+#   anp        - Build AMD ANP plugin
+#   perftest   - Build ROCm-based RDMA perftest
+#   tb         - Build TransferBench
+#   osu        - Build OSU Micro-Benchmarks
+#   all        - Build all components sequentially
+#   check      - Validate binary existence and versions
+
+- name: Install Networking Components and Benchmark Libraries
+  hosts: node_servers
+  become: yes
+
+  vars:
+    # User Specified Build Parameters
+    common_build: "/opt"
+    #rocm_version: "7.1.1"
+    rocm_version: "7.0.1"
+    ucx_version: "1.19.0"
+    mpi_version: "5.0.8"
+    rocm_path: "/opt/rocm-{{ rocm_version }}"
+    rccl_tag: "drop/2025-08"
+    #rccl_tag: "rocm-7.0.2"
+    #rccl_tag: "rocm-{{ rocm_version }}"
+    anp_tag: "v1.1.0-5"
+    #anp_tag: "v1.2.0"
+    #anp_tag: "v1.3.0"
+    osu_version: "7.5.1"
+    ainic_version: "1.117.5-a-45"
+
+    # AINIC configuration
+    ainic_bundle_path: "/data/networking"
+    ainic_bundle_file: "ainic_bundle_{{ ainic_version }}.tar.gz"
+    ainic_tmp_dir: "/tmp"
+
+    # Build sources
+    perftest_src_dir: "{{ common_build }}/rdma-perftest"
+    perftest_install_dir: "{{ perftest_src_dir }}/install"
+    transferbench_src_dir: "{{ common_build }}/TransferBench"
+    transferbench_install_dir: "{{ transferbench_src_dir }}/install"
+    osu_src_dir: "{{ common_build }}/osu-micro-benchmarks-{{ osu_version }}"
+    osu_install_dir: "{{ osu_src_dir }}"
+
+  tasks:
+    # ----------------------------------------
+    # Dependency packages
+    # ----------------------------------------
+    - name: Install dependency packages
+      apt:
+        name:
+          - wget
+          - git
+          - build-essential
+          - automake
+          - autoconf
+          - libtool
+          - pkg-config
+          - librdmacm-dev
+          - libibumad-dev
+          - libpci-dev
+          - libboost-all-dev
+          - libopenmpi-dev
+          - libgtest-dev
+          - libfmt-dev
+          - policycoreutils
+        state: present
+      tags: [all, deps]
+
+    # ----------------------------------------
+    # UCX
+    # ----------------------------------------
+    - name: Build UCX
+      shell: |
+        set -ex
+        ROCM_PATH={{ rocm_path }}
+        cd {{ common_build }}
+        rm -rf ucx-{{ ucx_version }}
+        mkdir -p ucx-{{ ucx_version }}
+        wget -nc https://github.com/openucx/ucx/releases/download/v{{ ucx_version }}/ucx-{{ ucx_version }}.tar.gz
+        tar -zxf ucx-{{ ucx_version }}.tar.gz -C ucx-{{ ucx_version }} --strip-components=1
+        cd ucx-{{ ucx_version }}
+        mkdir build && cd build
+        ../configure --prefix={{ common_build }}/ucx-{{ ucx_version }}/install --with-rocm=${ROCM_PATH}
+        make -j$(nproc) && make install
+      changed_when: false
+      tags: [all, ucx]
+
+    # ----------------------------------------
+    # OpenMPI
+    # ----------------------------------------
+    - name: Build OpenMPI
+      shell: |
+        set -ex
+        cd {{ common_build }}
+        rm -rf ompi-{{ mpi_version }}
+        mkdir -p ompi-{{ mpi_version }}
+        wget -nc https://download.open-mpi.org/release/open-mpi/v{{ mpi_version.split('.')[0:2] | join('.') }}/openmpi-{{ mpi_version }}.tar.gz
+        tar -zxf openmpi-{{ mpi_version }}.tar.gz -C ompi-{{ mpi_version }} --strip-components=1
+        cd ompi-{{ mpi_version }}
+        mkdir build && cd build
+        UCX_INSTALL_DIR={{ common_build }}/ucx-{{ ucx_version }}/install
+        ../configure --prefix={{ common_build }}/ompi-{{ mpi_version }}/install --with-ucx=${UCX_INSTALL_DIR} --disable-oshmem --disable-mpi-fortran
+        make -j$(nproc) && make install
+      changed_when: false
+      tags: [all, mpi]
+
+    # ----------------------------------------
+    # RCCL
+    # ----------------------------------------
+    - name: RCCL Build Block
+      tags: [all, rccl]
+      block:
+        - name: Build RCCL
+          shell: |
+            set -ex
+            cd {{ common_build }}
+            # Sanitize directory name
+            DIR_NAME="rccl-{{ rccl_tag | replace('/', '_') }}"
+            rm -rf "$DIR_NAME"
+            git clone https://github.com/ROCm/rccl.git "$DIR_NAME"
+            cd "$DIR_NAME"
+            git checkout {{ rccl_tag }}
+
+            # Define build command based on version
+            export ROCM_PATH={{ rocm_path }}
+            export CMAKE_PREFIX_PATH=$ROCM_PATH
+
+            if [ "{{ rccl_tag }}" = "rocm-7.1.1" ]; then
+              ./install.sh -l --prefix build/ --disable-msccl-kernel > /tmp/rccl_build.log 2>&1
+            else
+              ./install.sh -l --prefix build/ --disable-mscclpp --disable-msccl-kernel > /tmp/rccl_build.log 2>&1
+            fi
+          changed_when: false
+
+      rescue:
+        - name: Fetch Build Log
+          fetch:
+            src: "/tmp/rccl_build.log"
+            dest: "./debug_logs/rccl_build.log"
+            flat: yes
+          ignore_errors: yes
+
+        - name: Fail task
+          fail:
+            msg: "RCCL Build Failed. Build log fetched to ./debug_logs/rccl_build.log"
+
+    # ----------------------------------------
+    # RCCL-Tests
+    # ----------------------------------------
+    - name: Build RCCL-Tests
+      shell: |
+        set -ex
+        cd {{ common_build }}
+        rm -rf rccl-tests
+        git clone https://github.com/ROCm/rccl-tests
+        cd rccl-tests
+        rm -rf build
+
+        # Define Environment
+        export ROCM_PATH={{ rocm_path }}
+        export CMAKE_PREFIX_PATH=$ROCM_PATH
+
+        OMPI_INSTALL_DIR={{ common_build }}/ompi-{{ mpi_version }}/install
+        # Point to the actual install location inside the build
+        # Structure found: rccl-<tag>/build/release/build/{include,lib}
+        RCCL_INSTALL_DIR={{ common_build }}/rccl-{{ rccl_tag | replace('/', '_') }}/build/release/build
+
+        make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j
+      changed_when: false
+      tags: [all, rccltest]
+
+    # ----------------------------------------
+    # AMD ANP Plugin
+    # ----------------------------------------
+    - name: Build AMD ANP plugin
+      shell: |
+        set -ex
+        cd {{ common_build }}
+        rm -rf amd-anp-{{ anp_tag }}
+        git clone https://github.com/rocm/amd-anp.git amd-anp-{{ anp_tag }}
+        cd amd-anp-{{ anp_tag }}
+        git checkout tags/{{ anp_tag }}
+
+        # Point to sanitized RCCL path
+        # ANP usually needs headers, often found in the install dir.
+        # Switching to install dir to be safe, or staying with repo root if that's what Makefile expects?
+        # Original was repo root. Let's try repo root but sanitized first.
+        RCCL_HOME={{ common_build }}/rccl-{{ rccl_tag | replace('/', '_') }}
+
+        ROCM_PATH={{ rocm_path }}
+        MPI_LIB_PATH={{ common_build }}/ompi-{{ mpi_version }}/build/ompi/.libs/
+        MPI_INCLUDE={{ common_build }}/ompi-{{ mpi_version }}/install/include
+        if [ "{{ anp_tag }}" = "v1.1.0-5" ]; then
+          sed -n '65,75p' Makefile
+          sed -i '70,71d' Makefile
+        fi
+        make RCCL_HOME=$RCCL_HOME ROCM_PATH=$ROCM_PATH MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
+      changed_when: false
+      tags: [all, anp]
+
+    # ----------------------------------------
+    # RDMA Perftest
+    # ----------------------------------------
+    - name: Clone ROCm RDMA perftest
+      git:
+        repo: "https://github.com/ROCm/rdma-perftest.git"
+        dest: "{{ perftest_src_dir }}"
+        force: yes
+      tags: [all, perftest]
+
+    - name: Build and install RDMA perftest with ROCm
+      shell: |
+        cd {{ perftest_src_dir }}
+        ./autogen.sh
+        ./configure --prefix={{ perftest_install_dir }} --enable-rocm --with-rocm={{ rocm_path }} --enable-rocm-dmabuf
+        make clean
+        make -j$(nproc)
+        make install
+      become: true
+      tags: [all, perftest]
+
+    # ----------------------------------------
+    # TransferBench
+    # ----------------------------------------
+    - name: Clone TransferBench
+      git:
+        repo: "https://github.com/ROCm/TransferBench.git"
+        dest: "{{ transferbench_src_dir }}"
+        force: yes
+      tags: [all, tb]
+
+    - name: Build and install TransferBench
+      shell: |
+        cd {{ transferbench_src_dir }}
+        export ROCM_PATH={{ rocm_path }}
+        make clean
+        make -j$(nproc) ROCM_PATH=$ROCM_PATH
+        mkdir -p {{ transferbench_install_dir }}/bin
+        cp {{ transferbench_src_dir }}/TransferBench {{ transferbench_install_dir }}/bin/TransferBench
+      tags: [all, tb]
+
+    # ----------------------------------------
+    # OSU Micro-Benchmarks
+    # ----------------------------------------
+    - name: Download and extract OSU Micro-Benchmarks
+      shell: |
+        set -ex
+        rm -rf {{ osu_src_dir }}
+        wget -nc --no-check-certificate http://mvapich.cse.ohio-state.edu/download/mvapich/osu-micro-benchmarks-{{ osu_version }}.tar.gz
+        tar xf osu-micro-benchmarks-{{ osu_version }}.tar.gz
+        cp -rf osu-micro-benchmarks-{{ osu_version }} "{{ osu_src_dir }}"
+      args:
+        chdir: "/tmp"
+      become: yes
+      tags: [all, osu]
+
+    - name: Build and install OSU Micro-Benchmarks
+      shell: |
+        ./configure --enable-rocm --with-rocm={{ rocm_path }} CC=mpicc CXX=mpicxx
+        make clean
+        make -j$(nproc)
+        make install
+      args:
+        chdir: "{{ osu_src_dir }}"
+      become: yes
+      tags: [all, osu]

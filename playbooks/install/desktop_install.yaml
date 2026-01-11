@@ -1,0 +1,281 @@
+---
+# Playbook: Ubuntu Desktop Environment Setup - GNOME and XFCE4
+#
+# Description:
+#   Installs and configures Ubuntu desktop environment with optional GNOME and XFCE4,
+#   XRDP remote desktop, Google Chrome browser, and session files.
+#   Variables:
+#     desktop_enabled (bool): Enable desktop environment installation (default: true)
+#     install_gnome (bool): Install GNOME desktop environment (default: true)
+#     install_xfce (bool): Install XFCE4 desktop environment (default: false)
+#     desktop_utilities (list): Additional utilities to install
+#     xrdp_config (dict): XRDP configuration (port, allowed users)
+#     install_chrome (bool): Enable Google Chrome install (default: true)
+#
+# Usage:
+#   - Full setup with GNOME and XFCE4:
+#       ansible-playbook desktop_install.yaml --tags all
+#   - Configure XRDP remote desktop:
+#       ansible-playbook desktop_install.yaml --tags xrdp
+#   - Install GNOME only:
+#       ansible-playbook desktop_install.yaml --tags gnome
+#   - Install XFCE4 only:
+#       ansible-playbook desktop_install.yaml --tags xfce
+#   - Install utilities only:
+#       ansible-playbook desktop_install.yaml --tags desktop_utilities
+#   - Install Google Chrome:
+#       ansible-playbook desktop_install.yaml --tags chrome
+#   - Setup desktop session files:
+#       ansible-playbook desktop_install.yaml --tags desktop_config
+#   - Show summary:
+#       ansible-playbook desktop_install.yaml --tags summary
+#
+# Tags:
+#   - all: Run full setup (default)
+#   - xrdp: XRDP installation and config
+#   - gnome: Install GNOME desktop packages
+#   - xfce: Install XFCE4 desktop packages
+#   - desktop_utilities: Install utilities
+#   - chrome: Google Chrome installation
+#   - desktop_config: Configure user session files
+#   - summary: Display setup summary
+
+- name: Ubuntu Desktop Environment Setup
+  hosts: node_servers
+  become: yes
+
+  vars:
+    desktop_enabled: true
+    install_gnome: true
+    install_xfce: false
+    gnome_packages:
+      - ubuntu-gnome-desktop
+      - gnome-session
+      - desktop-file-utils
+      - gvfs-backends
+      - policykit-1-gnome
+    xfce_packages:
+      - xfce4
+      - xfce4-goodies
+    desktop_utilities:
+      - gparted
+      - htop
+      - tree
+    xrdp_config:
+      port: 3389
+      allowed_users: "{{ ansible_user }}"
+    install_chrome: true
+
+  handlers:
+    - name: restart xrdp
+      systemd:
+        name: xrdp
+        state: restarted
+
+    - name: restart display manager
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+      loop:
+        - gdm3
+        - lightdm
+      ignore_errors: yes
+
+    - name: update apt cache
+      apt:
+        update_cache: yes
+
+  tasks:
+    - name: Gather system facts
+      setup:
+      tags: always
+
+    - name: Verify Ubuntu 22.04 or later
+      assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+          - ansible_distribution_version is version("22.04", ">=")
+        fail_msg: "This playbook requires Ubuntu 22.04 or later"
+        success_msg: "Ubuntu version {{ ansible_distribution_version }} is compatible"
+      tags: always
+
+    - name: Install GNOME packages
+      apt:
+        name: "{{ gnome_packages }}"
+        state: present
+        update_cache: yes
+      when: install_gnome and desktop_enabled
+      tags: gnome
+
+    - name: Install XFCE4 packages
+      apt:
+        name: "{{ xfce_packages }}"
+        state: present
+        update_cache: yes
+      when: install_xfce and desktop_enabled
+      tags: xfce
+
+    - name: Install desktop utilities
+      apt:
+        name: "{{ desktop_utilities }}"
+        state: present
+      tags: desktop_utilities
+
+    - name: Install and configure XRDP
+      block:
+        - name: Install XRDP packages
+          apt:
+            name: xrdp
+            state: present
+
+        - name: Configure XRDP port
+          lineinfile:
+            path: /etc/xrdp/xrdp.ini
+            regexp: "^(port=)"
+            line: "port={{ xrdp_config.port }}"
+            backup: yes
+
+        - name: Configure XRDP security layer
+          lineinfile:
+            path: /etc/xrdp/xrdp.ini
+            regexp: "^(security_layer=)"
+            line: "security_layer=tls"
+            backup: yes
+
+        - name: Enable and start XRDP service
+          systemd:
+            name: xrdp
+            enabled: yes
+            state: started
+
+        - name: Verify XRDP status
+          systemd:
+            name: xrdp
+          register: xrdp_status
+
+        - name: Display XRDP status
+          debug:
+            msg: "XRDP service is {{ xrdp_status.status.ActiveState }}"
+      when: desktop_enabled
+      tags: xrdp
+
+    - name: Configure desktop session files
+      block:
+        - name: Check if user exists
+          command: id -u {{ ansible_user }}
+          register: user_check
+          failed_when: false
+          changed_when: false
+
+        - name: Ensure user home directory exists
+          file:
+            path: "/home/{{ ansible_user }}"
+            state: directory
+            owner: "{{ ansible_user }}"
+            group: "{{ ansible_user }}"
+            mode: "0755"
+          when: user_check.rc == 0
+
+        - name: Configure XFCE4 session file
+          copy:
+            dest: "/home/{{ ansible_user }}/.xsession"
+            content: "xfce4-session\n"
+            owner: "{{ ansible_user }}"
+            group: "{{ ansible_user }}"
+            mode: "0644"
+            backup: yes
+          when: install_xfce and desktop_enabled
+
+        - name: Configure GNOME session environment
+          blockinfile:
+            path: "/home/{{ ansible_user }}/.xsessionrc"
+            create: yes
+            owner: "{{ ansible_user }}"
+            group: "{{ ansible_user }}"
+            mode: "0644"
+            marker: "# {mark} ANSIBLE MANAGED GNOME CONFIG"
+            block: |
+              export XAUTHORITY=${HOME}/.Xauthority
+              export GNOME_SHELL_SESSION_MODE=ubuntu
+              export XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg"
+          when: install_gnome and desktop_enabled
+
+        - name: Verify session config files exist
+          stat:
+            path: "/home/{{ ansible_user }}/{{ item }}"
+          register: session_files_check
+          loop:
+            - .xsession
+            - .xsessionrc
+          when: ansible_user is defined
+
+        - name: Display session file verification
+          debug:
+            msg: "Session file {{ item.item }} exists: {{ item.stat.exists }}"
+          loop: "{{ session_files_check.results }}"
+          when: ansible_user is defined
+      when: desktop_enabled
+      tags: desktop_config
+
+    - name: Install Google Chrome
+      block:
+        - name: Create apt trusted.gpg.d directory
+          file:
+            path: /etc/apt/trusted.gpg.d
+            state: directory
+            mode: "0755"
+
+        - name: Download Google Chrome GPG key file
+          get_url:
+            url: https://dl.google.com/linux/linux_signing_key.pub
+            dest: /tmp/google-chrome.key
+            mode: "0644"
+
+        - name: Convert Google Chrome GPG key and store in trusted.gpg.d using sudo
+          command: /bin/bash -c "cat /tmp/google-chrome.key | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/google-chrome.gpg > /dev/null"
+          args:
+            creates: /etc/apt/trusted.gpg.d/google-chrome.gpg
+
+        - name: Add Google Chrome apt repository with signed-by
+          copy:
+            dest: /etc/apt/sources.list.d/google-chrome.list
+            content: "deb [signed-by=/etc/apt/trusted.gpg.d/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main"
+            mode: "0644"
+          notify: update apt cache
+
+        - name: Update apt cache
+          apt:
+            update_cache: yes
+
+        - name: Install Google Chrome stable package
+          apt:
+            name: google-chrome-stable
+            state: present
+
+        - name: Verify Chrome installation
+          command: google-chrome --version
+          register: chrome_verify
+          changed_when: false
+
+        - name: Display Chrome installation message
+          debug:
+            msg: "Google Chrome installed: {{ chrome_verify.stdout }}"
+
+        - name: Clean up Chrome key file
+          file:
+            path: /tmp/google-chrome.key
+            state: absent
+      when: install_chrome
+      tags: chrome
+
+    - name: Show setup summary
+      debug:
+        msg: |
+          --- Ubuntu Desktop Environment Setup Complete ---
+          System: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          GNOME Installed: {{ 'Yes' if install_gnome and desktop_enabled else 'No' }}
+          XFCE Installed: {{ 'Yes' if install_xfce and desktop_enabled else 'No' }}
+          Chrome Installed: {{ chrome_verify.stdout if chrome_verify is defined else 'Not installed' }}
+          XRDP Status: {{ xrdp_status.status.ActiveState if xrdp_status is defined else 'Not configured' }}
+          XRDP Port: {{ xrdp_config.port }}
+      tags: summary

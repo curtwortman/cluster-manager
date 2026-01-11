@@ -170,7 +170,7 @@ EOF
 ```bash
 cat /sys/kernel/mm/transparent_hugepage/enabled
 # Or use rccl_diag.sh
-./scripts/rccl_diag.sh | grep "Transparent Hugepages"
+./scripts/test/rccl_diag.sh | grep "Transparent Hugepages"
 ```
 
 **Issue:**
@@ -210,7 +210,7 @@ for irq in $(grep -i rdma /proc/interrupts | awk '{print $1}' | tr -d ':'); do
 done
 
 # Or use rccl_diag.sh
-./scripts/rccl_diag.sh | grep "IRQ Affinity"
+./scripts/test/rccl_diag.sh | grep "IRQ Affinity"
 ```
 
 **Issue:**

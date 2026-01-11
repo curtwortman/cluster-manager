@@ -114,10 +114,10 @@ inventory:
 
 ```bash
 # Generate configurations for all hosts
-python3 scripts/switch_config.py --spec switch_config_spec.yaml
+python3 scripts/networking/switch_config.py --spec switch_config_spec.yaml
 
 # Synchronize inventory variables from existing golden configs
-python3 scripts/switch_config.py --spec switch_config_spec.yaml --input "results/switch_config/*/config_db.latest.json"
+python3 scripts/networking/switch_config.py --spec switch_config_spec.yaml --input "results/switch_config/*/config_db.latest.json"
 ```
 
 **Processing Steps**:
@@ -235,7 +235,7 @@ MGMT_INTERFACE|eth0|{{ mgmt_ip }}: {}
 ## File Locations
 
 - **Spec File**: `switch_config_spec.yaml`
-- **Generator Script**: `scripts/switch_config.py`
+- **Generator Script**: `scripts/networking/switch_config.py`
 - **Compression Script**: `compress_design_yaml.py`
 - **Template Extractor**: `refactor_to_templates.py`
 - **Generated Configs**: `results/switch_config/<hostname>/switch_config.sh`

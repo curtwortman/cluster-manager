@@ -146,7 +146,7 @@ def save_cache(fabric_data, cache_file):
 
 def main():
     parser = argparse.ArgumentParser(description="Fabric Global Health Check")
-    parser.add_argument('--results', default='../results', help="Path to aggregated results directory (default: ./results)")
+    parser.add_argument('--results', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../results'), help="Path to aggregated results directory")
     parser.add_argument('--cache', default='topology_cache.json', help="Path to topology cache file")
     parser.add_argument('--fast', action='store_true', help="Fast Discovery: Check against cache only")
     args = parser.parse_args()

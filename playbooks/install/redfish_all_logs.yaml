@@ -1,0 +1,192 @@
+---
+# Playbook: Redfish Collect All Logs from Systems
+#
+# Description:
+#   This playbook collects diagnostic logs from target systems over Redfish API.
+#   It queries system power status, firmware bundle info, initiates OEM-specific log collection,
+#   monitors task status, and downloads the AllLogs archive.
+#
+# Variables: #   bmc_ip: BMC IP address (required) #   bmc_user: BMC username (required)
+#   bmc_passwd: BMC password (required)
+#   oem_path: Optional OEM path segment for Redfish URLs (e.g., 'Oem/Supermicro/MI350X')
+#
+# Usage:
+#   ansible-playbook collect_all_logs.yaml --tags all
+#
+# Tags:
+#   all: Run complete all-logs collection workflow (default)
+#   status: Query and display system power and firmware info
+#   collect: Initiate log collection and monitor tasks
+#   download: Download and save diagnostic logs attachment
+#   clear: Clear all logs (tag only, not default)
+
+- name: Redfish Manage All-Logs
+  hosts: bmc_servers
+  connection: local
+  gather_facts: false
+
+  pre_tasks:
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+  vars:
+    ubb_system_id: UBB
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/redfish"
+    all_logs_file: "{{ local_results_dir }}/all_logs_{{ bmc_ip }}.tar.gz"
+
+  tasks:
+    - name: Check Redfish system power status
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ ubb_system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: power_state
+      tags: status
+
+    - name: Dump system power status JSON
+      debug:
+        var: power_state.json
+      tags: status
+
+    - name: Get current firmware bundle info
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: firmware_status
+      tags: status
+
+    - name: Dump firmware bundle info JSON
+      debug:
+        var: firmware_status.json
+      tags: status
+
+    - name: Calculate OEM segment with trailing slash if set
+      set_fact:
+        oem_segment: "{{ oem_path ~ '/' if oem_path is defined and oem_path | length > 0 else '' }}"
+      tags: always
+
+    - name: Initiate CollectDiagnosticData for AllLogs
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment }}Systems/{{ ubb_system_id }}/LogServices/DiagLogs/Actions/LogService.CollectDiagnosticData"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        return_content: true
+        body: '{"DiagnosticDataType":"OEM", "OEMDiagnosticDataType":"AllLogs"}'
+        body_format: json
+        status_code: [200, 202]
+        headers:
+          Content-Type: "application/json"
+          Accept: "application/json"
+      register: collect_diaglogs
+      tags: collect
+
+    - name: Fetch list of tasks
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment }}TaskService/Tasks"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: tasks_list
+      tags: collect, download
+
+    - name: Extract latest task ID using shell and jq
+      shell: |
+        echo '{{ tasks_list.json.Members | to_json }}' | \
+        jq -r '.[]."@odata.id"' | \
+        sed 's#.*/##' | \
+        sort -n | \
+        tail -1
+      register: latest_task_id_shell
+      changed_when: false
+      tags: collect, download
+
+    - name: Set latest task ID fact from shell command output
+      set_fact:
+        latest_task_id: "{{ latest_task_id_shell.stdout }}"
+      tags: collect, download
+
+    - name: Wait for task completion
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/{{ oem_segment }}TaskService/Tasks/{{ latest_task_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Accept: "application/json"
+        return_content: true
+        status_code: 200
+      register: task_status
+      until: task_status.json is defined and task_status.json.TaskState == 'Completed'
+      retries: 50
+      delay: 15
+      when: latest_task_id is defined
+      tags: collect
+
+    - name: Download AllLogs attachment as base64 encoded content
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/UBB/LogServices/DiagLogs/Entries/{{ latest_task_id }}/attachment"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: all_logs_attachment
+      tags: download
+
+    - name: Save AllLogs file locally decoding base64
+      copy:
+        content: "{{ all_logs_attachment.content | b64decode }}"
+        dest: "{{ all_logs_file }}"
+        mode: 0644
+      when: all_logs_attachment is defined and all_logs_attachment.content is defined
+      tags: download
+
+    - name: Clear logs on UBB
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/UBB/LogServices/{{ item }}/Actions/LogService.ClearLog"
+        method: POST
+        body: "{}"
+        user: "{{ bmc_username }}"
+        password: "{{ bmc_password }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202, 204]
+      loop:
+        - Dump
+        - EventLog
+        - DiagLogs
+      when: ansible_run_tags is defined and 'clear' in ansible_run_tags
+      tags: clear

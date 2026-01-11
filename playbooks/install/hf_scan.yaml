@@ -1,0 +1,115 @@
+# Playbook: HuggingFace scan cache and optional model download collector
+#
+# Description:
+# This playbook optionally downloads a Hugging Face model to remote cache then scans the cache
+# and collects cache scan logs back to the local controller with date-stamped filenames.
+#
+# Usage:
+# Run the playbook with optional extra var model=<model_repo> (e.g. deepseek-ai/DeepSeek-R1)
+# to download that model before scanning the cache.
+# Use tags for selective execution:
+#   --tags download      : Run download and/or scan-cache on remote hosts.
+#   --tags scan : Fetch logs back to local controller.
+#
+# Variables:
+#   local_results_dir: Local controller directory for logs.
+#   remote_results_dir: Remote directory on hosts for logs.
+#   datetime: Timestamp string for naming logs.
+#   model: Optional string specifying Hugging Face model repo to download.
+#
+# Requirements:
+#   - huggingface-cli installed on remote hosts
+#   - SSH access with privileges
+
+- name: Hugging Face scan-cache and optional model download collector
+  hosts: node_servers
+  gather_facts: yes
+  become: no
+
+  vars:
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/huggingface"
+    remote_results_dir: "/data/results/huggingface"
+    scan_log: "hf-scan-cache-{{ ansible_hostname }}.{{ datetime }}.log"
+    download_log: "hf-download-{{ ansible_hostname }}.{{ datetime }}.log"
+
+  pre_tasks:
+    - name: Set fixed datetime for naming logs
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure local results directory exists on controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure remote results directory exists
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  tasks:
+    - name: Install latest huggingface_hub
+      pip:
+        name: huggingface_hub
+        state: latest
+      tags: ["always"]
+
+    - name: Extract HF_HOME from remote user's .bashrc
+      shell: grep '^export HF_HOME=' ~/.bashrc || echo ""
+      register: hf_home_line
+      changed_when: false
+
+    - name: Set HF_HOME fact from .bashrc export line or fallback to ansible_env
+      set_fact:
+        remote_hf_home: >-
+          {{
+            (hf_home_line.stdout
+              | regex_findall('^export HF_HOME=(.*)$')
+              | first
+              | default(''))
+            if hf_home_line.stdout != ""
+            else (ansible_env.HF_HOME | default(''))
+          }}
+
+    - name: Run huggingface-cli scan-cache with resolved HF_HOME
+      shell: hf cache scan >> {{ remote_results_dir }}/{{ scan_log }} 2>&1
+      environment:
+        HF_HOME: "{{ remote_hf_home | default(omit) }}"
+      tags: ["scan"]
+
+    - name: Conditionally download specified Hugging Face model to cache
+      shell: hf download {{ model }} >> {{ remote_results_dir }}/{{ download_log }} 2>&1
+      environment:
+        HF_HOME: "{{ ansible_env.HF_HOME | default(omit) }}"
+        HF_HUB_ENABLE_HF_TRANSFER: "1"
+      when: model is defined and model | length > 0
+      tags: ["download"]
+
+    - name: Run Hugging Face scan-cache and save log
+      shell: hf cache scan >> {{ remote_results_dir }}/{{ scan_log }} 2>&1
+      environment:
+        HF_HOME: "{{ ansible_env.HF_HOME | default(omit) }}"
+      tags: ["scan"]
+
+    - name: Fetch download log back to controller (if download ran)
+      fetch:
+        src: "{{ remote_results_dir }}/{{ download_log }}"
+        dest: "{{ local_results_dir }}/{{ download_log }}"
+        flat: yes
+      when: model is defined and model | length > 0
+      tags: ["download"]
+
+    - name: Fetch scan-cache log file back to controller
+      fetch:
+        src: "{{ remote_results_dir }}/{{ scan_log }}"
+        dest: "{{ local_results_dir }}/{{ scan_log }}"
+        flat: yes
+      tags: ["scan"]
+

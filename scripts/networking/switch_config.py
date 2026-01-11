@@ -37,6 +37,10 @@ import yaml
 import re
 import copy
 
+# Define project root relative to this script
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESULTS_BASE = os.path.join(PROJECT_ROOT, '../results/switch_config')
+
 def expand_db_templates(data):
     """Recursively expands Ethernet[range] and Ethernet[list] templates with formula support."""
     # Range regex: Ethernet[0-100:4] or Ethernet[0,4,8,12]
@@ -422,7 +426,7 @@ def generate_script_from_db(db, output_dir, source_desc="Unknown"):
 
 def apply_sonic_defaults(db, hostname, variables):
     """Adaptive defaults: fills in gaps using config_db.latest.json for a precise match."""
-    latest_path = f"results/switch_config/{hostname}/config_db.latest.json"
+    latest_path = os.path.join(RESULTS_BASE, hostname, "config_db.latest.json")
     if not os.path.exists(latest_path):
         return # Cannot adapt without target
 
@@ -606,13 +610,13 @@ def main():
                      apply_sonic_defaults(template_db, hostname, variables)
                      final_db = substitute_vars(template_db, variables)
 
-                     output_dir = f"results/switch_config/{hostname}"
+                     output_dir = os.path.join(RESULTS_BASE, hostname)
                      generate_script_from_db(final_db, output_dir, f"{args.spec}:{hostname}")
              else:
                  # Old "Full Mapping" Mode
                  for hostname, db in full.items():
                      if isinstance(db, dict):
-                         generate_script_from_db(db, f"results/switch_config/{hostname}", f"{args.spec}:{hostname}")
+                         generate_script_from_db(db, output_dir, f"{args.spec}:{hostname}")
         except Exception as e:
             import traceback
             print(f"Error: {e}")

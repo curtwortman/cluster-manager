@@ -1,0 +1,210 @@
+---
+# Playbook: Primus Benchmark
+#
+# Description:
+#   Automates setup and execution of Primus benchmark workloads on AMD Instinct MI355X GPUs.
+#   Includes Docker image pull, repository clone, environment setup, multi-node variable alignment,
+#   benchmark execution of tests with user-specified FP8 mode defaulting to True, and log retrieval.
+#   Prerequisites:
+#     - ROCm 7.0.0+ and Docker with ROCm support installed on nodes
+#     - Network environment variables set as needed
+#     - Repository URL: https://github.com/AMD-AGI/Primus
+#
+# Usage:
+#   ansible-playbook -i <inventory> benchmark_primus.yaml [--tags clone|setup|run|fetch]
+#   Use -e FP8=true or -e FP8=false to specify precision mode; defaults to true.
+#
+# Tags:
+#   - clone  : Clone or update the Primus GitHub repository
+#   - setup  : Pull docker image and prepare environment
+#   - run    : Execute benchmark scripts for all applicable tests
+#   - fetch  : Retrieve logs to local controller
+
+- name: Run Primus Benchmark Suite
+  hosts: node_servers
+  become: false
+
+  vars:
+    playname: "benchmark_primus"
+    repo_url: "https://github.com/AMD-AGI/Primus"
+    repo_version: "dev/ainic"
+    repo_dest: "$HOME/workspace/Primus"
+    docker_image: "rocm/primus:v25.9_gfx950"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    remote_results_dir: "/data/results/{{ playname }}"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    env_vars:
+      - { key: "DOCKER_IMAGE", value: "\"{{ docker_image }}\"" }
+      - { key: "USING_AINIC", value: "1" }
+      - { key: "NCCL_IB_HCA", value: "rdma0:1,rdma1:1,rdma2:1,rdma3:1,rdma4:1,rdma5:1,rdma6:1,rdma7:1" }
+      - { key: "ANP_HOME_DIR", value: "/opt/amd-anp" }
+      - { key: "RCCL_HOME_DIR", value: "/opt/rccl" }
+      - { key: "NCCL_SOCKET_IFNAME", value: "eno0" }
+      - { key: "GLOO_SOCKET_IFNAME", value: "eno0" }
+      - { key: "HF_TOKEN", value: "\"{{ lookup("env", "HF_TOKEN") | default("", true) }}\"" }
+      - { key: "CPUS_PER_TASK", value: "$(nproc)" }
+      - { key: "FP8", value: "{{ FP8 }}" }
+      - { key: "NNODES", value: "{{ NNODES }}" }
+    tests:
+      - { name: "dsv2", nnodes: 1, script: "run_dsv2_lite.sh" }
+      - { name: "llama8B", nnodes: 1, script: "run_llama_8B.sh" }
+      - { name: "grok1", nnodes: 8, script: "run_grok1.sh" }
+      - { name: "mixtral_8x22B", nnodes: 8, script: "run_mixtral_8x22B.sh" }
+    NNODES: 1
+    FP8: true  # override with -e FP8=false
+
+  pre_tasks:
+    - name: Set deterministic timestamp for filenames
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure local results directory exists on controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure remote results directory exists on nodes
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  tasks:
+    - name: Clone or update AMD Primus GitHub repo (recursive submodules)
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ repo_dest }}"
+        version: "{{ repo_version }}"
+        update: yes
+        force: yes
+        recursive: yes
+        accept_hostkey: yes
+      tags: [clone]
+
+    - name: Init and update submodules to align with selected branch
+      shell: |
+        cd {{ repo_dest }}
+        git checkout {{ repo_version }}
+        git submodule update --init --recursive
+      args:
+        executable: /bin/bash
+      tags: [clone]
+
+    - name: Pull ROCm Primus Docker image for MI355X
+      shell: docker pull {{ docker_image }}
+      tags: [setup]
+
+    - name: Update export environment variables in run_dsv2_lite.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_dsv2_lite.sh"
+        regexp: "^export {{ item.key }}="
+        line: "export {{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update export environment variables in run_llama_8B.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_llama_8B.sh"
+        regexp: "^export {{ item.key }}="
+        line: "export {{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update export environment variables in run_mixtral_8x22B.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_mixtral_8x22B.sh"
+        regexp: "^export {{ item.key }}="
+        line: "export {{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update export environment variables in run_grok1.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_grok1.sh"
+        regexp: "^export {{ item.key }}="
+        line: "export {{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update environment variables in run_dsv2_lite.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_dsv2_lite.sh"
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update environment variables in run_llama_8B.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_llama_8B.sh"
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update environment variables in run_mixtral_8x22B.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_mixtral_8x22B.sh"
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Update variables in run_grok1.sh
+      ansible.builtin.lineinfile:
+        path: "{{ repo_dest }}/run_grok1.sh"
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        state: present
+        backrefs: yes
+      loop: "{{ env_vars }}"
+      tags: [setup]
+
+    - name: Run test scripts and collect logs for tests matching NNODES
+      vars:
+        fp8_val: "{{ FP8 | bool }}"
+        fp8_suffix: "{{ 'FP8' if FP8 | bool else 'BF16' }}"
+      loop: "{{ tests }}"
+      loop_control:
+        loop_var: testitem
+      when: testitem.nnodes == NNODES
+      shell: |
+        cd {{ repo_dest }}
+        ./{{ testitem.script }} 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ testitem.name }}-{{ fp8_suffix }}.{{ datetime }}.log
+      args:
+        executable: /bin/bash
+      tags: [run]
+
+    - name: Fetch test logs to controller matching NNODES
+      vars:
+        fp8_val: "{{ FP8 | bool }}"
+        fp8_suffix: "{{ 'FP8' if FP8 | bool else 'BF16' }}"
+      loop: "{{ tests }}"
+      loop_control:
+        loop_var: testitem
+      when: testitem.nnodes == NNODES
+      fetch:
+        src: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-{{ testitem.name }}-{{ fp8_suffix }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [fetch]

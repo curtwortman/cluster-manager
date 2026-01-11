@@ -184,7 +184,7 @@ def analyze_fabric(hostvars):
         mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
 
         # Phase 1: Ingest Hosts
-        if 'ubuntu_servers' in group_names:
+        if 'node_servers' in group_names:
             # Extract custom network facts if available
             scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
             bonding_info = scaleout_net.get('bonding', {})
@@ -1029,7 +1029,7 @@ def _load_validation_rules(model=None, output_dir=None):
 
     if output_dir is None:
         # Default to looking in results directory if not specified
-        output_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../results/fabric_discovery'))
+        output_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../results/fabric_discovery'))
 
     rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
 

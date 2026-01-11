@@ -1,0 +1,772 @@
+---
+# Playbook: AMD GPU + NIC + Node Exporter Monitoring and Metrics Stack Installation
+#
+# Description:
+#   Automates the end-to-end installation and configuration of a complete observability stack
+#   for AMD GPUs, NICs, and system hardware using ROCm, AMD GPU Metrics Exporter, AMD NIC
+#   Metrics Exporter, Node Exporter, Prometheus, and Grafana. Includes provisioning of dashboards,
+#   user/group setup, service management, firewall configuration, health checks, and summary output.
+#
+# Usage:
+#   ansible-playbook metrics_install.yaml --tags all
+#
+# Tags:
+#   - all: Runs full monitoring stack installation and configuration
+#   - prerequisites: Install required kernel headers and common tools
+#   - user_config: Add current user to GPU relevant groups
+#   - amdgpu: AMDGPU driver and ROCm installation
+#   - gpu_exporter: AMD GPU metrics exporter installation and configuration
+#   - nic_exporter: AMD NIC metrics exporter installation and configuration
+#   - node_exporter: Node Exporter installation and service configuration
+#   - prometheus: Prometheus installation and scrape config
+#   - grafana: Grafana installation, provisioning, and dashboards
+#   - firewall: Firewall configuration for monitoring ports
+#   - health_check: End-to-end service health verification
+#   - summary: Display final stack summary with instructions
+
+# ----------------------------------
+# Node Metrics Installation
+# ----------------------------------
+- name: AMD GPU + NIC + Node Exporter Monitoring and Metrics Stack Installation
+  hosts: node_servers
+  become: yes
+
+  vars:
+    gpu_config:
+      rocm_version: "7.0.1"
+      rocm_version_full: "70001-1"
+      amdgpu_dkms_enabled: true
+      gpu_groups: ["render", "video", "dialout"]
+
+    gpu_exporter_config:
+      version: "1.4.0"
+      port: 5000
+      config_path: "/etc/metrics"
+      config_file: "/etc/metrics/config.json"
+      service_name: "amd-metrics-exporter.service"
+
+    nic_exporter_config:
+      version: "1.0.0"
+      port: 5001
+      service_name: "amd-nic-metrics-exporter.service"
+
+    node_exporter_config:
+      version: "1.8.2"
+      port: 9100
+      service_name: "node_exporter.service"
+
+    prometheus_config:
+      port: 9090
+      config_file: "/etc/prometheus/prometheus.yaml"
+      scrape_interval: "15s"
+      evaluation_interval: "15s"
+
+    grafana_config:
+      port: 3000
+      admin_user: "admin"
+      admin_password: "admin"
+      provisioning_path: "/etc/grafana/provisioning"
+      dashboards_path: "/etc/grafana/provisioning/dashboards"
+      datasources_path: "/etc/grafana/provisioning/datasources"
+
+    firewall_config:
+      enabled: true
+      monitoring_ports:
+        - "{{ gpu_exporter_config.port }}"
+        - "{{ nic_exporter_config.port }}"
+        - "{{ node_exporter_config.port }}"
+        - "{{ prometheus_config.port }}"
+        - "{{ grafana_config.port }}"
+
+    install_options:
+      install_amdgpu: true
+      install_gpu_exporter: true
+      install_nic_exporter: true
+      install_node_exporter: true
+      install_prometheus: true
+      install_grafana: true
+      configure_firewall: false
+
+    prerequisites:
+      - linux-headers-{{ ansible_kernel }}
+      - linux-modules-extra-{{ ansible_kernel }}
+      - vim
+      - wget
+      - curl
+      - gnupg
+      - jq
+      - software-properties-common
+      - apt-transport-https
+      - ca-certificates
+
+  handlers:
+    - name: restart monitoring services
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+      loop:
+        - amd-metrics-exporter
+        - amd-nic-metrics-exporter
+        - prometheus
+        - grafana-server
+        - node_exporter
+      ignore_errors: yes
+
+    - name: reload firewall
+      ufw:
+        state: reloaded
+
+    - name: update apt cache
+      apt:
+        update_cache: yes
+
+  tasks:
+    - name: Gather system facts
+      setup:
+      tags: always
+
+    - name: Set ubuntu_codename from /etc/os-release
+      command: bash -c "source /etc/os-release && echo $UBUNTU_CODENAME"
+      register: ubuntu_codename_cmd
+      changed_when: false
+      tags: always
+
+    - name: Set fact ubuntu_codename
+      set_fact:
+        ubuntu_codename: "{{ ubuntu_codename_cmd.stdout }}"
+      tags: always
+
+    - name: Display System Information
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+      tags: info
+
+    - name: Check AMD GPU hardware presence
+      shell: lspci | grep -i amd | grep -E "(vga|display)"
+      register: amd_gpu_check
+      failed_when: false
+      changed_when: false
+      tags: hardware_check
+
+    - name: Display AMD GPU detection results
+      debug:
+        msg: >
+          {% if amd_gpu_check.rc == 0 %}
+          AMD GPUs Found ({{ amd_gpu_check.stdout_lines|length }}):
+          {{ amd_gpu_check.stdout_lines | join('\n') }}
+          {% else %}
+          No AMD GPUs detected.
+          {% endif %}
+      tags: hardware_check
+
+    # ----------------------------------
+    # AMD GPU Exporter Installation
+    # ----------------------------------
+    - name: Install GPU Metrics Exporter
+      block:
+        - name: Create apt keyrings dir
+          file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: "0755"
+
+        - name: Add ROCm GPG key
+          shell: wget -qO- https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor > /etc/apt/keyrings/rocm.gpg
+          args:
+            creates: /etc/apt/keyrings/rocm.gpg
+
+        - name: Add GPU metrics exporter repo
+          copy:
+            dest: /etc/apt/sources.list.d/amd-exporter.list
+            content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/device-metrics-exporter/apt/{{ gpu_exporter_config.version }} {{ ubuntu_codename }} main"
+            mode: "0644"
+          notify: update apt cache
+
+        - name: Update apt cache immediately after repo addition
+          apt:
+            update_cache: yes
+
+        - name: Install GPU metrics exporter package
+          apt:
+            name: amdgpu-exporter
+            state: latest
+
+        - name: Configure GPU exporter
+          block:
+            - name: Create GPU exporter config dir
+              file:
+                path: "{{ gpu_exporter_config.config_path }}"
+                state: directory
+                mode: "0755"
+
+            - name: Download GPU exporter config
+              get_url:
+                url: https://raw.githubusercontent.com/ROCm/device-metrics-exporter/main/example/config.json
+                dest: "{{ gpu_exporter_config.config_file }}"
+                mode: "0644"
+
+            - name: Update GPU exporter port in config
+              replace:
+                path: "{{ gpu_exporter_config.config_file }}"
+                regexp: '"ServerPort":\s*\d+,'
+                replace: '"ServerPort": {{ gpu_exporter_config.port }},'
+
+        - name: Start and enable exporter service
+          systemd:
+            name: "{{ gpu_exporter_config.service_name }}"
+            enabled: yes
+            state: started
+
+        - name: Verify GPU exporter status
+          systemd:
+            name: "{{ gpu_exporter_config.service_name }}"
+          register: gpu_exporter_service_status
+
+        - name: Show GPU exporter status
+          debug:
+            msg: |
+              Exporter Service: {{ gpu_exporter_service_status.status.ActiveState }}
+              Port: {{ gpu_exporter_config.port }}
+              Config: {{ gpu_exporter_config.config_file }}
+      when: install_options.install_gpu_exporter
+      tags: gpu_exporter
+
+    # ----------------------------------
+    # NIC Exporter Installation
+    # ----------------------------------
+    - name: Install NIC Metrics Exporter
+      block:
+        - name: Create apt keyrings dir for NIC exporter
+          file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: "0755"
+
+        - name: Add ROCm GPG key for NIC exporter
+          shell: wget -qO- https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor > /etc/apt/keyrings/rocm.gpg
+          args:
+            creates: /etc/apt/keyrings/rocm.gpg
+
+        - name: Add NIC metrics exporter repo
+          copy:
+            dest: /etc/apt/sources.list.d/amdnic-exporter.list
+            content: "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/device-metrics-exporter/nic/apt/1.0.0 {{ ubuntu_codename }} main"
+            mode: "0644"
+          notify: update apt cache
+
+        - name: Update apt cache immediately after NIC repo addition
+          apt:
+            update_cache: yes
+
+        - name: Install NIC exporter package
+          apt:
+            name: amdnic-exporter
+            state: latest
+
+        - name: Enable and start NIC exporter service
+          systemd:
+            daemon_reload: yes
+            name: amd-nic-metrics-exporter.service
+            enabled: yes
+            state: started
+
+        - name: Verify NIC exporter status
+          systemd:
+            name: amd-nic-metrics-exporter.service
+          register: nic_exporter_service_status
+
+        - name: Show NIC exporter status
+          debug:
+            msg: |
+              NIC Exporter Service: {{ nic_exporter_service_status.status.ActiveState }}
+              Port: 5001 (default)
+              Metrics Endpoint: http://localhost:5001/metrics
+      when: install_options.install_nic_exporter | default(true)
+      tags: nic_exporter
+
+    # ----------------------------------
+    # Node Exporter Installation
+    # ----------------------------------
+    - name: Install and Configure Node Exporter
+      block:
+        - name: Download Node Exporter binary
+          get_url:
+            url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_config.version }}/node_exporter-{{ node_exporter_config.version }}.linux-amd64.tar.gz"
+            dest: /tmp/node_exporter.tar.gz
+            mode: "0644"
+
+        - name: Extract node exporter
+          unarchive:
+            src: /tmp/node_exporter.tar.gz
+            dest: /usr/local/bin
+            remote_src: yes
+            extra_opts: [--strip-components=1]
+
+        - name: Create systemd service for node_exporter
+          copy:
+            dest: /etc/systemd/system/node_exporter.service
+            content: |
+              [Unit]
+              Description=Node Exporter
+              After=network.target
+
+              [Service]
+              User=nobody
+              ExecStart=/usr/local/bin/node_exporter --web.listen-address=":{{ node_exporter_config.port }}"
+              Restart=always
+
+              [Install]
+              WantedBy=multi-user.target
+            mode: "0644"
+
+        - name: Reload systemd and start node exporter
+          systemd:
+            daemon_reload: yes
+            name: node_exporter
+            enabled: yes
+            state: started
+
+        - name: Verify Node Exporter status
+          systemd:
+            name: node_exporter
+          register: node_exporter_status
+
+        - name: Show Node Exporter status
+          debug:
+            msg: |
+              Node Exporter Service: {{ node_exporter_status.status.ActiveState }}
+              Port: {{ node_exporter_config.port }}
+      when: install_options.install_node_exporter
+      tags: node_exporter
+
+    # ----------------------------------
+    # Prometheus Installation
+    # ----------------------------------
+    - name: Install and Configure Prometheus
+      block:
+        - name: Install Prometheus package
+          apt:
+            name: prometheus
+            state: present
+
+        - name: Configure Prometheus
+          copy:
+            dest: "{{ prometheus_config.config_file }}"
+            content: |
+              global:
+                scrape_interval: {{ prometheus_config.scrape_interval }}
+                evaluation_interval: {{ prometheus_config.evaluation_interval }}
+              scrape_configs:
+                - job_name: 'amd-gpu'
+                  static_configs:
+                    - targets: ['localhost:{{ gpu_exporter_config.port }}']
+                  scrape_interval: {{ prometheus_config.scrape_interval }}
+                  metrics_path: '/metrics'
+
+                - job_name: 'amd-nic'
+                  static_configs:
+                    - targets: ['localhost:{{ nic_exporter_config.port }}']
+                  scrape_interval: {{ prometheus_config.scrape_interval }}
+                  metrics_path: '/metrics'
+
+                - job_name: 'node'
+                  static_configs:
+                    - targets: ['localhost:{{ node_exporter_config.port }}']
+                  scrape_interval: {{ prometheus_config.scrape_interval }}
+                  metrics_path: '/metrics'
+            mode: "0644"
+          notify: restart monitoring services
+
+        - name: Ensure Prometheus service is started and enabled
+          systemd:
+            name: prometheus
+            enabled: yes
+            state: started
+
+        - name: Verify Prometheus status
+          systemd:
+            name: prometheus
+          register: prometheus_status
+
+        - name: Show Prometheus status
+          debug:
+            msg: |
+              Prometheus Service: {{ prometheus_status.status.ActiveState }}
+              Port: {{ prometheus_config.port }}
+              Config: {{ prometheus_config.config_file }}
+      when: install_options.install_prometheus
+      tags: prometheus
+
+    # ----------------------------------
+    # Grafana Installation & Dashboards
+    # ----------------------------------
+    - name: Install and Configure Grafana
+      block:
+        - name: Create apt trusted.gpg.d directory
+          file:
+            path: /etc/apt/trusted.gpg.d
+            state: directory
+            mode: "0755"
+
+        - name: Download Grafana GPG key file
+          get_url:
+            url: https://packages.grafana.com/gpg.key
+            dest: /tmp/grafana.key
+            mode: "0644"
+
+        - name: Convert Grafana key and store in trusted.gpg.d
+          shell: cat /tmp/grafana.key | gpg --dearmor | tee /etc/apt/trusted.gpg.d/grafana.gpg > /dev/null
+          args:
+            creates: /etc/apt/trusted.gpg.d/grafana.gpg
+
+        - name: Add Grafana apt repository with signed-by
+          copy:
+            dest: /etc/apt/sources.list.d/grafana.list
+            content: "deb [signed-by=/etc/apt/trusted.gpg.d/grafana.gpg] https://packages.grafana.com/oss/deb stable main"
+            mode: "0644"
+          notify: update apt cache
+
+        - name: Update apt cache immediately after repo addition
+          apt:
+            update_cache: yes
+
+        - name: Install Grafana package
+          apt:
+            name: grafana
+            state: present
+
+        - name: Create Grafana provisioning dirs
+          file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - "{{ grafana_config.provisioning_path }}"
+            - "{{ grafana_config.dashboards_path }}"
+            - "{{ grafana_config.datasources_path }}"
+
+        - name: Configure Prometheus data source in Grafana
+          copy:
+            dest: "{{ grafana_config.datasources_path }}/prometheus.yaml"
+            content: |
+              apiVersion: 1
+              datasources:
+                - name: Prometheus
+                  type: prometheus
+                  access: proxy
+                  url: http://localhost:{{ prometheus_config.port }}
+                  isDefault: true
+            mode: "0644"
+
+        - name: Configure System and GPU Dashboards in Grafana
+          copy:
+            dest: "{{ grafana_config.dashboards_path }}/provision.yaml"
+            content: |
+              apiVersion: 1
+              providers:
+                - name: 'System Monitoring'
+                  orgId: 1
+                  folder: 'System'
+                  type: file
+                  disableDeletion: false
+                  updateIntervalSeconds: 10
+                  allowUiUpdates: true
+                  options:
+                    path: /etc/grafana/provisioning/dashboards
+
+                - name: 'GPU Monitoring'
+                  orgId: 1
+                  folder: 'GPU'
+                  type: file
+                  disableDeletion: false
+                  updateIntervalSeconds: 10
+                  allowUiUpdates: true
+                  options:
+                    path: /etc/grafana/provisioning/dashboards
+            mode: "0644"
+
+        - name: Download Node Exporter dashboard (Grafana ID 1860)
+          get_url:
+            url: "https://grafana.com/api/dashboards/1860/revisions/32/download"
+            dest: "{{ grafana_config.dashboards_path }}/node-exporter-dashboard.json"
+            mode: "0644"
+
+        - name: Download AMD GPU dashboards
+          get_url:
+            url: "https://grafana.com/api/dashboards/19719/revisions/1/download"
+            dest: "{{ grafana_config.dashboards_path }}/amd-gpu-dashboard.json"
+            mode: "0644"
+
+        - name: Start and enable Grafana service
+          systemd:
+            name: grafana-server
+            enabled: yes
+            state: started
+
+        - name: Verify Grafana status
+          systemd:
+            name: grafana-server
+          register: grafana_status
+
+        - name: Show Grafana status
+          debug:
+            msg: |
+              Grafana Service: {{ grafana_status.status.ActiveState }}
+              Port: {{ grafana_config.port }}
+              User: {{ grafana_config.admin_user }}
+              Password: {{ grafana_config.admin_password }}
+      when: install_options.install_grafana
+      tags: grafana
+
+    # ----------------------------------
+    # Firewall Configuration
+    # ----------------------------------
+    - name: Configure Firewall for Monitoring Ports
+      block:
+        - name: Check UFW status
+          command: ufw status
+          register: ufw_status
+          failed_when: false
+          changed_when: false
+
+        - name: Enable UFW if inactive
+          ufw:
+            state: enabled
+          when: "'Status: active' not in ufw_status.stdout"
+          notify: reload firewall
+
+        - name: Allow monitoring ports in firewall
+          ufw:
+            rule: allow
+            port: "{{ item }}"
+            proto: tcp
+          loop: "{{ firewall_config.monitoring_ports }}"
+          notify: reload firewall
+
+        - name: Display firewall rules
+          debug:
+            msg: |
+              Firewall:
+              Status: {{ 'Active' if 'Status: active' in ufw_status.stdout else 'Inactive' }}
+              Allowed Ports: {{ firewall_config.monitoring_ports | join(', ') }}
+      when: install_options.configure_firewall and firewall_config.enabled
+      tags: firewall
+
+    # ----------------------------------
+    # Health Checks
+    # ----------------------------------
+    - name: Health Check Monitoring Stack
+      block:
+        - name: Check GPU exporter metrics endpoint
+          uri:
+            url: "http://localhost:{{ gpu_exporter_config.port }}/metrics"
+            method: GET
+            status_code: 200
+          register: gpu_exporter_health
+          failed_when: false
+
+        - name: Check NIC Exporter metrics endpoint
+          uri:
+            url: "http://localhost:{{ nic_exporter_config.port }}/metrics"
+            method: GET
+            status_code: 200
+          register: nic_exporter_health
+          failed_when: false
+
+        - name: Check Node Exporter metrics endpoint
+          uri:
+            url: "http://localhost:{{ node_exporter_config.port }}/metrics"
+            method: GET
+            status_code: 200
+          register: node_exporter_health
+          failed_when: false
+
+        - name: Check Prometheus health endpoint
+          uri:
+            url: "http://localhost:{{ prometheus_config.port }}/api/v1/query?query=up"
+            method: GET
+            status_code: 200
+          register: prometheus_health
+          failed_when: false
+
+        - name: Check Grafana health endpoint
+          uri:
+            url: "http://localhost:{{ grafana_config.port }}/api/health"
+            method: GET
+            status_code: 200
+          register: grafana_health
+          failed_when: false
+
+        - name: Display monitoring stack health
+          debug:
+            msg: |
+              --- Monitoring Stack Health ---
+              AMD GPU Exporter: {{ 'Healthy' if gpu_exporter_health.status == 200 else 'Unhealthy' }}
+              AMD NIC Exporter: {{ 'Healthy' if nic_exporter_health.status == 200 else 'Unhealthy' }}
+              Node Exporter: {{ 'Healthy' if node_exporter_health.status == 200 else 'Unhealthy' }}
+              Prometheus: {{ 'Healthy' if prometheus_health.status == 200 else 'Unhealthy' }}
+              Grafana: {{ 'Healthy' if grafana_health.status == 200 else 'Unhealthy' }}
+      tags: health_check
+
+    # ----------------------------------
+    # Install Summary
+    # ----------------------------------
+    # Summary moved to Global Section at the end of playbook
+
+# ----------------------------------
+# Switch Metrics Installation
+# ----------------------------------
+- name: SONiC Exporter Installation for Switch Servers
+  hosts: switch_servers
+  become: yes
+  vars:
+    sonic_exporter_image: stordis/sonic-exporter:main
+    sonic_exporter_port: 9101
+
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      ignore_errors: yes
+      tags: check
+
+    - name: Fail if Docker is missing
+      fail:
+        msg: "Docker is required but not installed on this switch."
+      when: docker_check.rc != 0
+      tags: check
+
+    - name: Prepare Local Docker Image (Controller)
+      block:
+        - name: Pull SONiC Exporter image locally
+          command: docker pull {{ sonic_exporter_image }}
+
+        - name: Save SONiC Exporter image to tarball
+          shell: docker save {{ sonic_exporter_image }} | gzip > /tmp/sonic-exporter.tar.gz
+          args:
+            creates: /tmp/sonic-exporter.tar.gz
+      delegate_to: localhost
+      run_once: true
+      tags: install
+
+    - name: Copy Docker image to switch
+      copy:
+        src: /tmp/sonic-exporter.tar.gz
+        dest: /tmp/sonic-exporter.tar.gz
+        mode: '0644'
+      tags: install
+
+    - name: Load Docker image on switch
+      shell: docker load < /tmp/sonic-exporter.tar.gz
+      tags: install
+
+    - name: Remove existing sonic-exporter container
+      shell: docker rm -f sonic-exporter
+      ignore_errors: yes
+      tags: install
+
+    - name: Run sonic-exporter container
+      shell: |
+        docker run -e SONIC_EXPORTER_ADDRESS="0.0.0.0" \
+          --name sonic-exporter \
+          --network=host \
+          --pid=host \
+          --privileged \
+          --restart=always \
+          -d \
+          -v /var/run/redis:/var/run/redis \
+          -v /usr/bin/vtysh:/usr/bin/vtysh \
+          -v /usr/bin/docker:/usr/bin/docker \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v /usr/bin/ntpq:/usr/bin/ntpq \
+          -v /usr/lib/x86_64-linux-gnu/:/usr/lib/x86_64-linux-gnu/ \
+          -v /usr/bin/cgexec:/usr/bin/cgexec \
+          --log-opt mode=non-blocking \
+          --log-opt max-buffer-size=4m \
+          --log-driver json-file \
+          --log-opt max-size=10m \
+          --log-opt max-file=3 \
+          --log-opt compress=true \
+          {{ sonic_exporter_image }}
+      tags: install
+
+    - name: Verify sonic-exporter is running
+      shell: docker ps | grep -q "sonic-exporter"
+      register: container_status
+      retries: 5
+      delay: 2
+      until: container_status.rc == 0
+      tags: verify
+
+    - name: Health Check SONiC Exporter Endpoint
+      shell: curl -s -o /dev/null -w "%{http_code}" http://localhost:{{ sonic_exporter_port }}/metrics
+      register: sonic_health
+      failed_when: false
+      tags: health_check
+
+    - name: Display SONiC Exporter Status
+      vars:
+        msg_text: |
+          SONiC Exporter Status: {{ 'Healthy' if sonic_health.stdout == "200" else 'Unhealthy' }}
+          Endpoint: http://{{ inventory_hostname }}:{{ sonic_exporter_port }}/metrics
+      debug:
+        msg: "{{ msg_text.splitlines() }}"
+      tags: summary
+
+# ----------------------------------
+# Global Summary
+# ----------------------------------
+- name: Overall Monitoring Stack Summary
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    node_port: 9100
+    gpu_port: 5000
+    nic_port: 5001
+    switch_port: 9101
+    prom_port: 9090
+    graf_port: 3000
+
+  tasks:
+    - name: Display Consolidated Monitoring Endpoints
+      vars:
+        summary_text: |
+          ==================================================
+          FINAL MONITORING STACK SUMMARY
+          ==================================================
+
+          --- Node Metrics (Ubuntu Servers) ---
+          {% for host in groups['node_servers'] | default([]) %}
+          Host: {{ host }}
+            - Node Exporter: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ node_port }}/metrics
+            - GPU Exporter:  http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ gpu_port }}/metrics
+            - NIC Exporter:  http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ nic_port }}/metrics
+          {% endfor %}
+
+          --- Switch Metrics (SONiC Switches) ---
+          {% for host in groups['switch_servers'] | default([]) %}
+          Switch: {{ host }}
+            - SONiC Exporter: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ switch_port }}/metrics
+          {% endfor %}
+
+          --- Central Monitoring Services (Controller) ---
+          {% for host in groups['node_servers'] | default([]) %}
+            - Prometheus: http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ prom_port }}
+            - Grafana:    http://{{ hostvars[host]['ansible_host'] | default(host) }}:{{ graf_port }}
+          {% endfor %}
+
+            - Grafana Login: admin / admin (Default)
+
+          --- Next Steps ---
+          1. Access Grafana at http://<controller_ip>:3000
+          2. Change default admin password required on first login
+          3. Verify 'Prometheus' datasource is working
+          4. Browse 'System' and 'GPU' dashboard folders
+          ==================================================
+      debug:
+        msg: "{{ summary_text.splitlines() }}"
+      tags: summary

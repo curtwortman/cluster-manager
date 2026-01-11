@@ -1,0 +1,301 @@
+---
+# Playbook: CPU Health Check
+#
+# Description:
+#   Installs dependencies, sysbench, stress-ng, and runs CPU and memory benchmarks.
+#   CPU stress test runs for max_duration or default 5 minutes.
+#   Runs CPU (sysbench), memory bandwidth (STREAM), and sysbench memory tests.
+#   Gathers CPU and memory hardware info including NUMA nodes and DDR speed.
+#
+# Usage:
+#   ansible-playbook healthcheck_cpu.yaml
+#   ansible-playbook healthcheck_cpu.yaml --tags install
+#   ansible-playbook healthcheck_cpu.yaml --tags sysbench_cpu
+#   ansible-playbook healthcheck_cpu.yaml --tags sysbench_mem
+#   ansible-playbook healthcheck_cpu.yaml --tags stream
+#   ansible-playbook healthcheck_cpu.yaml --tags stress
+#   ansible-playbook healthcheck_cpu.yaml -e "max_duration=600" --tags stress
+#
+# Tags:
+#   - install        : Install required packages
+#   - system_info    : Gather detailed system and environment info
+#   - sysbench_cpu   : Run CPU sysbench benchmark
+#   - sysbench_mem   : Run sysbench memory benchmark for various block sizes and ops
+#   - stream         : Compile and run STREAM memory bandwidth benchmark
+#   - stress         : Run CPU stress test
+#
+
+- name: CPU Health Check Setup and Run
+  hosts: node_servers
+  become: no
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Set fixed datetime for log filename
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Ensure results directory exists on remote node
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      become: yes
+      tags: [always]
+
+  vars:
+    playname: "healthcheck_cpu"
+    common_build: "/opt"
+    common_bin: "/usr/local/bin"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/healthcheck"
+    remote_results_dir: "/data/results/healthcheck"
+    log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}.{{ datetime }}.log"
+    sysbench_mem_block_sizes:
+      - 1G
+      - 2G
+      - 4G
+      - 8G
+    sysbench_mem_operations:
+      - read
+      - write
+    total_sysbench_mem_size: 64G
+
+  tasks:
+    # --------------------
+    # Install Section
+    # --------------------
+    - name: Install required packages (sysbench, stress-ng, build-essential, dmidecode, bc)
+      package:
+        name:
+          - sysbench
+          - stress-ng
+          - gcc
+          - build-essential
+          - dmidecode
+          - bc
+        state: present
+      become: yes
+      tags: install
+
+    - name: Download STREAM benchmark source
+      get_url:
+        url: http://www.cs.virginia.edu/stream/FTP/Code/stream.c
+        dest: /usr/local/src/stream.c
+        mode: '0644'
+      become: yes
+      tags: [install, stream]
+
+    - name: Compile STREAM benchmark
+      command: gcc -O3 /usr/local/src/stream.c -o {{ common_build }}/stream
+      args:
+        creates: "{{ common_build }}/stream"
+      become: yes
+      tags: [install, stream]
+
+    # --------------------
+    # System Info
+    # --------------------
+    - name: Run system info and environment check
+      shell: |
+        {
+          set -x
+          lscpu
+          uname -a
+          env
+          gcc --version
+          ldd --version
+          x86_64-linux-gnu-ld -v
+          python3 --version
+          pip list
+          pip check
+          cat /etc/lsb-release
+          cat /proc/cmdline
+          cat /proc/sys/kernel/numa_balancing
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+          cat /sys/kernel/mm/transparent_hugepage/defrag
+          cat /sys/devices/system/cpu/smt/control
+          cat /sys/devices/system/cpu/cpufreq/boost
+          sudo cpupower idle-info
+          sudo cpupower frequency-info
+          ulimit -a
+          sudo dmidecode
+          sudo lspci -vvv
+          set +x
+        } 2>&1 # Redirect stderr to capture the command inline
+      register: system_info_out
+      changed_when: false
+      tags: system_info
+
+    - name: Get memory channels
+      shell: sudo dmidecode --type 17 | grep -c -i 'Configured Memory Speed'
+      register: mem_channels_raw
+      changed_when: false
+      tags: system_info
+
+    - name: Set fact for memory channels count
+      set_fact:
+        mem_channels: "{{ mem_channels_raw.stdout | default('0') }}"
+      tags: system_info
+
+    - name: Get memory size
+      shell: sudo dmidecode --type 17 | grep -m1 -i 'Size:' | grep 'GB' | awk '{print $2}'
+      register: mem_size_raw
+      changed_when: false
+      tags: system_info
+
+    - name: Set fact for memory size
+      set_fact:
+        mem_size: "{{ mem_size_raw.stdout | default('0') }}"
+      tags: system_info
+
+    - name: Gather DDR configured speed using dmidecode
+      shell: |
+        speed=$(sudo dmidecode --type 17 | grep -m1 -i 'Configured Memory Speed' | awk '{print $4}')
+        if [ -z "$speed" ]; then
+          speed=$(sudo dmidecode --type 17 | grep -m1 -i 'Speed' | awk '{print $2}')
+        fi
+        echo "$speed"
+      register: ddr_configured_speed_raw
+      changed_when: false
+      tags: system_info
+
+    - name: Set DDR speed fact (default 0 if missing)
+      set_fact:
+        ddr_configured_speed: "{{ ddr_configured_speed_raw.stdout | default('0') | int }}"
+      tags: system_info
+
+    - name: Gather Max DDR DIMM speed using dmidecode
+      shell: sudo dmidecode --type 17 | grep -m1 -i 'Speed' | awk '{print $2}'
+      register: max_dimm_speed_raw
+      changed_when: false
+      tags: system_info
+
+    - name: Set Max DDR DIMM speed fact (default 0 if missing)
+      set_fact:
+        max_dimm_speed: "{{ max_dimm_speed_raw.stdout | default('0') | int }}"
+      tags: system_info
+
+    - name: Gather system info facts
+      ansible.builtin.setup:
+      register: system_info_json
+      tags: system_info
+
+    - name: Copy system info (detailed) to log
+      copy:
+        content: |
+          ======= SYSTEM INFO OUTPUT =======
+          {{ system_info_json | to_nice_json }}
+          {{ system_info_out.stdout | default('') }}
+        dest: "{{ log }}"
+        mode: '0644'
+        force: no
+        remote_src: yes
+      when: system_info_out is defined
+      tags: system_info
+
+    # --------------------
+    # Run Benchmarks and Stress Test
+    # --------------------
+    - name: Run sysbench CPU benchmark
+      command: sysbench cpu --cpu-max-prime=20000 run
+      register: sysbench_cpu_output
+      changed_when: false
+      tags: sysbench_cpu
+
+    - name: Append sysbench CPU benchmark output to log
+      shell: |
+        echo "======= SYSBENCH CPU BENCHMARK =======" >> "{{ log }}"
+        echo "{{ sysbench_cpu_output.stdout }}" >> "{{ log }}"
+      when: sysbench_cpu_output is defined
+      tags: sysbench_cpu
+
+    - name: Run STREAM memory bandwidth benchmark
+      command: "{{ common_build }}/stream"
+      register: stream_output
+      changed_when: false
+      tags: stream
+
+    - name: Append STREAM memory benchmark output to log
+      shell: |
+        echo "======= STREAM MEMORY BENCHMARK =======" >> "{{ log }}"
+        echo "{{ stream_output.stdout }}" >> "{{ log }}"
+      when: stream_output is defined
+      tags: stream
+
+    - name: Run sysbench memory benchmarks for various block sizes and operations
+      vars:
+        op_block_pairs: "{{ sysbench_mem_operations | product(sysbench_mem_block_sizes) | list }}"
+      loop: "{{ op_block_pairs }}"
+      loop_control:
+        label: "{{ item[0] }}-{{ item[1] }}"
+      command: >
+        sysbench memory --memory-oper={{ item[0] }} --memory-block-size={{ item[1] }}
+        --memory-total-size={{ total_sysbench_mem_size }} run
+      register: sysbench_mem_outputs
+      changed_when: false
+      tags: sysbench_mem
+
+    - name: Append each sysbench memory benchmark result to log
+      shell: |
+        echo "======= SYSBENCH MEMORY BENCHMARK ({{ item.item[0] }} {{ item.item[1] }}) =======" >> "{{ log }}"
+        echo "{{ item.stdout }}" >> "{{ log }}"
+      when: item.stdout is defined
+      loop: "{{ sysbench_mem_outputs.results }}"
+      tags: sysbench_mem
+
+    - name: Run CPU stress test to max all CPUs for {{ max_duration | default(300) }} seconds
+      command: stress-ng --cpu 0 --cpu-method all --timeout {{ max_duration | default(300) }}s --metrics-brief
+      register: stress_output
+      changed_when: false
+      tags: stress
+
+    - name: Append CPU stress test output to log
+      shell: |
+        echo "======= CPU STRESS TEST =======" >> "{{ log }}"
+        echo "{{ stress_output.stdout }}" >> "{{ log }}"
+      when: stress_output is defined
+      tags: stress
+
+    - name: Generate results summary in log file
+      shell: |
+        {
+          echo "===================== CPU HEALTH CHECK SUMMARY ====================="
+          echo "System Information:"
+          echo "  - OS: $(lsb_release -a | tr '\n' ' ')"
+          echo "  - Kernel: $(uname -r)"
+          echo "  - Boot: $(cat /proc/cmdline)"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}')"
+          echo "------------------------------"
+          echo "Memory Information:"
+          echo "  - Memory Channels: {{ mem_channels }}"
+          echo "  - Memory Size: {{ mem_size }}"
+          echo "  - DDR Configured Speed: {{ ddr_configured_speed }} MT/s"
+          echo "  - DDR Max DIMM Speed: {{ max_dimm_speed }} MT/s"
+          echo "  - Total Memory Size: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "------------------------------"
+          echo "Errors:"
+          grep -i error {{ log }} | sort | uniq
+          grep -i fail {{ log }} | sort | uniq
+          sudo dmesg -T | grep -i 'error\|warn\|fail\|exception' | sort | uniq
+          echo "===================== End of Summary ======================="
+        } >> "{{ log }}"
+      args:
+        executable: /bin/bash
+      tags: system_info
+
+    - name: Fetch remote log file to local results directory
+      fetch:
+        src: "{{ remote_results_dir }}/{{ log | basename }}"
+        dest: "{{ local_results_dir }}/{{ log | basename }}"
+        flat: yes
+      tags: system_info
