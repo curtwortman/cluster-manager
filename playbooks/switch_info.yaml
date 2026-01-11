@@ -297,7 +297,7 @@
 
     - name: Copy Unified Parser Script
       copy:
-        src: "./scripts/sonic_parser.py"
+        src: "../scripts/networking/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: detailed
@@ -315,7 +315,7 @@
 
     - name: Convert counters text to JSON locally
       delegate_to: localhost
-      shell: "python3 ./scripts/sonic_parser.py counters {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
+      shell: "python3 {{ playbook_dir }}/../scripts/networking/sonic_parser.py counters {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
       tags: [detailed, basic]
 
     - name: Read generated counters JSON (Local)
@@ -327,7 +327,7 @@
 
     - name: Convert PFC counters text to JSON locally
       delegate_to: localhost
-      shell: "python3 ./scripts/sonic_parser.py pfc {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ pfc_log }}) {{ pfc_json }}"
+      shell: "python3 {{ playbook_dir }}/../scripts/networking/sonic_parser.py pfc {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ pfc_log }}) {{ pfc_json }}"
       tags: [detailed, basic]
 
     - name: Read generated PFC JSON (Local)

@@ -3,7 +3,7 @@
 #
 # Description:
 #   Upgrades AMD Pollara AI-NIC host software and firmware.
-#   Based on scripts/ainic_upgrade.sh
+#   Based on scripts/install/ainic_upgrade.sh
 #
 # Usage:
 #   ansible-playbook ainic_upgrade.yaml

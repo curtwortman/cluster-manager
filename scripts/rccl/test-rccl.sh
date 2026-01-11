@@ -15,9 +15,9 @@ testcase[default]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: fixed"
 testcase[fixed]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: fixed"
 testcase[linear]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: linear"
 testcase[more]="NODES: 9; COLLECTIVE: all_reduce all_gather reduce_scatter; PATTERN: linear"
-testcase[collectives]="NODES: 9; COLLECTIVE: all_reduce altoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear"
+testcase[collectives]="NODES: 9; COLLECTIVE: all_reduce alltoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear"
 testcase[combo]="NODES: 9; COLLECTIVE: all_reduce; PATTERN: combo"
-testcase[all]="NODES: 9; COLLECTIVE: all_reduce altoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear; ITERATIONS: 3"
+testcase[all]="NODES: 9; COLLECTIVE: all_reduce alltoall all_gather reduce_scatter broadcast reduce scatter gather alltoallv sendrecv; PATTERN: linear; ITERATIONS: 3"
 
 TESTCASES=("${!testcase[@]}")  # Dynamically generate TESTCASES list
 
@@ -31,14 +31,15 @@ TEST_LOG=$LOG_DIR/rccl-test.${DATETIME}.log
 
 # Compute nodes array
 COMPUTE_NODES=(
-  "10.24.16.109"
-  "10.24.16.110"
-  "10.24.16.111"
-  "10.24.16.112"
-  "10.24.16.113"
-  "10.24.16.114"
-  "10.24.16.115"
-  "10.24.16.116"
+  "172.30.160.127"
+  "172.30.160.126"
+  "172.30.160.165"
+  "172.30.160.201"
+  "172.30.160.131"
+  "172.30.160.111"
+  "172.30.160.119"
+  "172.30.160.193"
+  "172.30.160.204"
 )
 
 # Generate combinations of nodes
@@ -124,10 +125,10 @@ run_tests() {
   echo "Nodes: $NODES"
   echo "Collectives: ${COLLECTIVES[*]}"
   echo "Compute Nodes: ${NODES[*]}"
-  echo "Combine: ${COMBINE[*]}"
+
   echo "=================================================================="
 
-  for ITERATION in $ITERATIONS; do
+  for ((ITERATION=1; ITERATION<=ITERATIONS; ITERATION++)); do
     # Pre-Test Setup
     pre_test >> $TEST_LOG
     for PATTERN in $PATTERNS; do
@@ -136,7 +137,14 @@ run_tests() {
           # Generate all combinations of NODES nodes
           while read -r combo; do
             echo "INFO: Running $COLLECTIVE with nodes: $combo"
-            ./run-rccl.sh -n "$combo" -c "$COLLECTIVE"
+            rm -f host.list
+            local count=0
+            for ip in $combo; do
+              echo "$ip slots=8" >> host.list
+              ((count++))
+            done
+            ./run-rccl.sh -n "$count" -c "$COLLECTIVE"
+            rm -f host.list
           done < <(generate_combinations COMPUTE_NODES[@] "$NODES")
         elif [[ "$PATTERN" == "linear" ]]; then
           # Linear progression through nodes 1 to NODES
@@ -146,9 +154,8 @@ run_tests() {
           done
         elif [[ "$PATTERN" == "walk" ]]; then
           # Walk through N  NODES
-          for NODE_COUNT in $(seq 1 $NODES); do
-            START=1
-            echo "INFO: Running $COLLECTIVE with walk of $NODES nodes"
+          for (( START=0; START<NODES; START++ )); do
+            echo "INFO: Running $COLLECTIVE with walk of $NODES nodes, start $START"
             ./run-rccl.sh -n "$NODES" -c "$COLLECTIVE" -s "$START"
           done
         else

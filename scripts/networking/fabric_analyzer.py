@@ -929,6 +929,13 @@ class FabricValidator:
     def generate_json_report(self):
         """Generate machine-readable JSON report."""
         path = os.path.join(self.output_dir, "fabric_validation.json")
+
+        # Helper to serialize sets
+        def set_default(obj):
+            if isinstance(obj, set):
+                return sorted(list(obj))
+            raise TypeError
+
         data = {
             'timestamp': datetime.now().isoformat(),
             'summary': {
@@ -952,7 +959,7 @@ class FabricValidator:
             }
         }
         with open(path, 'w') as f:
-            json.dump(data, f, indent=2)
+            json.dump(data, f, indent=2, default=set_default)
 
 
 # ==============================================================================

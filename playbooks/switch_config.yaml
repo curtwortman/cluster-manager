@@ -130,7 +130,7 @@
     - name: Generate configurations from switch_config_spec.yaml
       delegate_to: localhost
       become: no
-      command: "python3 scripts/switch_config.py --design switch_config_spec.yaml"
+      command: "python3 scripts/networking/switch_config.py --design config/switch_config_spec.yaml"
       run_once: true
       tags: [generate, never]
 

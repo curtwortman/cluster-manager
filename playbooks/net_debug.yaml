@@ -74,7 +74,7 @@
 
     - name: Deploy scaleout network fact script
       copy:
-        src: scripts/scaleout_net.fact
+        src: ../scripts/networking/scaleout_net.fact
         dest: /etc/ansible/facts.d/scaleout_net.fact
         mode: "0755"
       register: fact_script
@@ -1848,7 +1848,7 @@
 
     - name: "[Matrix] Copy Matrix Parser Script"
       copy:
-        src: scripts/net_matrix_parser.py
+        src: ../scripts/networking/net_matrix_parser.py
         dest: "{{ remote_results_dir }}/net_matrix_parser.py"
         mode: "0755"
       tags: [always]
@@ -1971,7 +1971,7 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Failure Summary Report
-      command: "{{ playbook_dir }}/scripts/net_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      command: "{{ playbook_dir }}/../scripts/networking/net_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
       register: net_summary_report
       changed_when: false
       tags: [always]

@@ -101,19 +101,19 @@ If successful, it should respond with `pong` from each node.
 Allow for sudo access by adding --ask-become-pass:
 
 ```bash
-ansible-playbook user_access.yaml --tags visudo --ask-become-pass
+ansible-playbook playbooks/user_access.yaml --tags visudo --ask-become-pass
 ```
 
 Upgrade the server using:
 
 ```bash
-ansible-playbook update_upgrade.yaml --tags upgrade
+ansible-playbook playbooks/update_upgrade.yaml --tags upgrade
 ```
 
 Install packages using:
 
 ```bash
-ansible-playbook packages_installation.yaml
+ansible-playbook playbooks/packages_installation.yaml
 ```
 
 ## 7. Running on Specific Hosts
@@ -121,17 +121,17 @@ ansible-playbook packages_installation.yaml
 To run on a specific host without modifying the playbook, the simplest way is:
 
 ```bash
-ansible-playbook -i server1, playbook.yaml
+ansible-playbook -i server1, playbooks/playbook.yaml
 ```
 
 To run on a host defined in your inventory but limit to one host:
 
 ```bash
-ansible-playbook playbook.yaml --limit server1
+ansible-playbook playbooks/playbook.yaml --limit server1
 # or using the short notation
-ansible-playbook playbook.yaml -l server1
+ansible-playbook playbooks/playbook.yaml -l server1
 # or multiple targets separated by a comma with no space
-ansible-playbook playbook.yaml -l server1,server2
+ansible-playbook playbooks/playbook.yaml -l server1,server2
 ```
 
 ## 8. Handling proxies
