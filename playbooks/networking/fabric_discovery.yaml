@@ -8,6 +8,9 @@
 # Usage:
 #   ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 #
+# Tags:
+#   None                : Runs all tasks by default
+#
 
 - name: Discovery on Linux Nodes
   hosts: node_servers

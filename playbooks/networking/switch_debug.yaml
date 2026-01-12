@@ -26,14 +26,20 @@
 #   ansible-playbook switch_debug.yaml -e "gpu_subnet=192.168.0.0/16"  # Custom GPU subnet
 #
 # Tags:
-#   always            : Runs mandatory setup and teardown tasks (logging, facts)
-#   clear             : Clears interface counters (Optional, use --tags clear)
-#   phase1, physical  : Checks physical link status, speed, and zombie links
-#   phase2, routing   : Checks BGP sessions, ECMP routing, and GPU subnet paths
-#   phase3, congestion: Checks interface counters and PFC for congestion
-#   phase4, si        : Detailed signal analysis (FEC uncorrected errors, RS-FEC mode, DCN counters)
-#   phase5, optimization: Validates QoS, WRED, PFC, ARS settings (mode-specific)
-
+#   always              : Runs mandatory setup and teardown tasks (logging, facts)
+#   clear               : Clears interface counters (Optional, use --tags clear)
+#   phase1              : Checks physical link status, speed, and zombie links
+#   physical            : Alias for phase1
+#   phase2              : Checks BGP sessions, ECMP routing, and GPU subnet paths
+#   routing             : Alias for phase2
+#   phase3              : Checks interface counters and PFC for congestion
+#   congestion          : Alias for phase3
+#   phase4              : Detailed signal analysis (FEC, RS-FEC mode, DCN counters)
+#   si                  : Alias for phase4 (Signal Integrity)
+#   phase5              : Validates QoS, WRED, PFC, ARS settings (mode-specific)
+#   optimization        : Alias for phase5
+#   all                 : Runs ALL phases
+#
 - name: Switch Network Root Cause & Debug
   hosts: switch_servers
   become: no
@@ -928,10 +934,7 @@
 
     - name: "[Phase 5] Update Summary (PFC Watchdog Timers)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + [
-          'Phase 5: PFC Watchdog Detect Timer (Exp: ' + (target_pfc_watchdog.detect_time|string) + 'ms | Cur: ' + pfcwd_detect + 'ms): ' + ('PASS' if (pfcwd_detect|int == target_pfc_watchdog.detect_time) else 'FAIL - mismatch'),
-          'Phase 5: PFC Watchdog Restore Timer (Exp: ' + (target_pfc_watchdog.restore_time|string) + 'ms | Cur: ' + pfcwd_restore + 'ms): ' + ('PASS' if (pfcwd_restore|int == target_pfc_watchdog.restore_time) else 'FAIL - mismatch')
-        ] }}"
+        switch_debug_summary: "{{ switch_debug_summary + [ 'Phase 5: PFC Watchdog Detect Timer (Exp: ' + (target_pfc_watchdog.detect_time|string) + 'ms | Cur: ' + pfcwd_detect + 'ms): ' + ('PASS' if (pfcwd_detect|int == target_pfc_watchdog.detect_time) else 'FAIL - mismatch'), 'Phase 5: PFC Watchdog Restore Timer (Exp: ' + (target_pfc_watchdog.restore_time|string) + 'ms | Cur: ' + pfcwd_restore + 'ms): ' + ('PASS' if (pfcwd_restore|int == target_pfc_watchdog.restore_time) else 'FAIL - mismatch') ] }}"
       when: not uec and pfcwd_config.stdout is defined
       tags: [phase5, optimization]
 
@@ -952,18 +955,13 @@
 
     - name: "[Phase 5] Update Summary (PFC Configuration)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + [
-          'Phase 5: PFC Configuration - Priorities (' + (target_pfc_priorities|string) + '): ' + ('PASS' if pfc_prio_ok|default(false) else 'FAIL - wrong priorities configured'),
-          'Phase 5: PFC Configuration - Watchdog (' + target_pfc_watchdog.action + ', detect=' + (target_pfc_watchdog.detect_time|string) + 'ms, restore=' + (target_pfc_watchdog.restore_time|string) + 'ms): ' + ('PASS' if pfc_watchdog_ok|default(false) else 'FAIL - watchdog not configured')
-        ] }}"
+        switch_debug_summary: "{{ switch_debug_summary + [ 'Phase 5: PFC Configuration - Priorities (' + (target_pfc_priorities|string) + '): ' + ('PASS' if pfc_prio_ok|default(false) else 'FAIL - wrong priorities configured'), 'Phase 5: PFC Configuration - Watchdog (' + target_pfc_watchdog.action + ', detect=' + (target_pfc_watchdog.detect_time|string) + 'ms, restore=' + (target_pfc_watchdog.restore_time|string) + 'ms): ' + ('PASS' if pfc_watchdog_ok|default(false) else 'FAIL - watchdog not configured') ] }}"
       when: not uec
       tags: [phase5, optimization]
 
     - name: "[Phase 5] Update Summary (PFC UEC Configuration)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + [
-          'Phase 5: PFC Configuration: ' + ('PASS' if (pfc_uec_config.stdout | length == 0 or 'not configured' in pfc_uec_config.stdout) else 'FAIL - PFC enabled on UEC queues, must be disabled')
-        ] }}"
+        switch_debug_summary: "{{ switch_debug_summary + [ 'Phase 5: PFC Configuration: ' + ('PASS' if (pfc_uec_config.stdout | length == 0 or 'not configured' in pfc_uec_config.stdout) else 'FAIL - PFC enabled on UEC queues, must be disabled') ] }}"
       when: uec
       tags: [phase5, optimization]
 
@@ -1131,11 +1129,7 @@
 
     - name: "[Phase 5] Update Summary (Buffer Configuration)"
       set_fact:
-        switch_debug_summary: "{{ switch_debug_summary + [
-          'Phase 5: Buffer Headroom Pool (Exp: ' + (expected_headroom_kb|string) + 'KB | Cur: ' + current_headroom + 'KB): ' + ('PASS' if current_headroom == (expected_headroom_kb|string) else 'WARN - sizing mismatch'),
-          'Phase 5: Buffer Lossless Pool (Exp: ' + (expected_lossless_kb|string) + 'KB | Cur: ' + current_lossless + 'KB): ' + ('PASS' if current_lossless == (expected_lossless_kb|string) else 'WARN - sizing mismatch'),
-          'Phase 5: Buffer PG3 (RoCE) (Exp: ' + (expected_pg3_kb|string) + 'KB | Cur: ' + current_pg3 + 'KB): ' + ('PASS' if current_pg3 == (expected_pg3_kb|string) else 'WARN - sizing mismatch')
-        ] }}"
+        switch_debug_summary: "{{ switch_debug_summary + [ 'Phase 5: Buffer Headroom Pool (Exp: ' + (expected_headroom_kb|string) + 'KB | Cur: ' + current_headroom + 'KB): ' + ('PASS' if current_headroom == (expected_headroom_kb|string) else 'WARN - sizing mismatch'), 'Phase 5: Buffer Lossless Pool (Exp: ' + (expected_lossless_kb|string) + 'KB | Cur: ' + current_lossless + 'KB): ' + ('PASS' if current_lossless == (expected_lossless_kb|string) else 'WARN - sizing mismatch'), 'Phase 5: Buffer PG3 (RoCE) (Exp: ' + (expected_pg3_kb|string) + 'KB | Cur: ' + current_pg3 + 'KB): ' + ('PASS' if current_pg3 == (expected_pg3_kb|string) else 'WARN - sizing mismatch') ] }}"
       tags: [phase5, optimization]
 
     - name: "[Phase 5] Check QoS Queue Counters for UC3"

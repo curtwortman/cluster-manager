@@ -15,12 +15,17 @@
 #   ansible-playbook ipmi_power.yaml --tags "on"
 #     -> powers on the remote server
 #
-#   Available tags:
-#     ansible-playbook ipmi_power.yaml --tags cycle
-#     on, off, cycle, reset, soft, diag
+#   ansible-playbook ipmi_power.yaml --tags "on,diag"
 #
-#   To run multiple tags:
-#     ansible-playbook ipmi_power.yaml --tags "on,diag"
+# Tags:
+#   status              : Get Chassis Power Status (default)
+#   on                  : Power On Server
+#   off                 : Power Off Server
+#   cycle               : Power Cycle Server
+#   shutdown            : Graceful Shutdown
+#   reset               : Power Reset Server (Hard Reset)
+#   soft                : Power Soft (ACPI Soft-Shutdown)
+#   diag                : Power Diagnostic Interrupt
 #
 # Vars:
 #   External: bmc_creds.yaml

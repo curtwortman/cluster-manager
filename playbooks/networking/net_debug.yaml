@@ -12,13 +12,15 @@
 #   ansible-playbook net_debug.yaml --tags clear        # Reset NIC statistics
 #
 # Available Tags:
-#   clear          - Reset NIC port statistics (counters)
-#   phase1         - Software Stack & Environment Checks (RCCL, Drivers, Ulimits)
-#   phase2         - System & PCIe Checks (Link width, NUMA, ACS, Governors)
-#   phase3         - NIC & RDMA Configuration (Link state, Speed, MTU, FW)
-#   phase4         - Signal Integrity & Error Counters (Link errors, Flapping)
-#   phase5         - Resource Health (Queue Pairs, Orphaned processes)
-
+#   clear             : Reset NIC port statistics (counters)
+#   phase1            : Software Stack & Environment Checks (RCCL, Drivers, Ulimits)
+#   phase2            : System & PCIe Checks (Link width, NUMA, ACS, Governors)
+#   phase3            : NIC & RDMA Configuration (Link state, Speed, MTU, FW)
+#   phase4            : Signal Integrity & Error Counters (Link errors, Flapping)
+#   phase5            : Resource Health (Queue Pairs, Orphaned processes)
+#   always            : Mandatory setup steps (facts, logging)
+#   all               : Runs ALL phases
+#
 - name: Pollara NIC and RDMA Network Root Cause & Debug
   hosts: node_servers
   become: yes

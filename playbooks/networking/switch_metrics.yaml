@@ -1,4 +1,12 @@
 ---
+# Playbook: switch_metrics.yaml
+#
+# Description:
+#   Collects current buffer usage, detailed stats, and signal integrity metrics.
+#
+# Tags:
+#   None                : Runs all tasks by default
+#
 - name: Collect Switch Metrics and Diagnostics
   hosts: switch_servers
   gather_facts: no

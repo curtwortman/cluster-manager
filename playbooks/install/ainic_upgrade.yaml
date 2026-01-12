@@ -13,7 +13,12 @@
 #   ainic_version: Version string (default: 1.117.5-a-38)
 #   src_dir: Directory containing the bundle tar.gz (default: /data/networking)
 #   tmp_dir: Temporary directory for extraction (default: /opt/amd)
-
+#
+# Tags:
+#   uninstall           : Remove existing host software
+#   uec                 : Set UEC mode profile
+#   status              : Verify installation and show status
+#
 - name: Upgrade AMD Pollara AI-NIC Host Software and Firmware
   hosts: node_servers
   become: yes

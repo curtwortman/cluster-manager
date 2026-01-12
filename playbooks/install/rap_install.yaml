@@ -8,6 +8,9 @@
 # Usage:
 #   ansible-playbook rap_install.yaml
 #
+# Tags:
+#   None                : Runs all tasks by default
+#
 
 - name: Deploy and Install RAP Service
   hosts: node_servers

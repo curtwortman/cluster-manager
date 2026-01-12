@@ -13,9 +13,17 @@
 #   - Collect logs and generate detailed summary:
 #       ansible-playbook healthcheck_net.yaml --tags system_info
 #
-# Tag Reference:
-#   system_info    Gather detailed system and environment info
-#   <test>         Run individual test (rdma, perftest, transferbench, osu, rccl)
+# Tags:
+#   system_info         : Gather detailed system and environment info
+#   ainic               : Check AI-NIC components
+#   perftest            : Run RDMA bandwidth test
+#   ucxmpi              : Check OpenMPI installation
+#   tb                  : Check TransferBench installation
+#   osu                 : Run OSU Microbenchmark
+#   rccl                : Check RCCL and run allreduce test
+#   anp                 : Check AMD ANP plugin
+#   check               : Verify installation and versions only
+#   all                 : Run all checks
 #
 # Requirements:
 #   - AMD ROCm-compatible GPU nodes

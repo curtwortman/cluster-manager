@@ -7,9 +7,9 @@
 # Usage:
 # Run the playbook with optional extra var model=<model_repo> (e.g. deepseek-ai/DeepSeek-R1)
 # to download that model before scanning the cache.
-# Use tags for selective execution:
-#   --tags download      : Run download and/or scan-cache on remote hosts.
-#   --tags scan : Fetch logs back to local controller.
+# Tags:
+#   download            : Run download and/or scan-cache on remote hosts.
+#   scan                : Fetch logs back to local controller.
 #
 # Variables:
 #   local_results_dir: Local controller directory for logs.

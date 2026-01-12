@@ -17,11 +17,18 @@
 #       ansible-playbook healthcheck_gpu.yaml --tags system_info
 #
 # Tags:
-#   - install        : Install ROCm stack, dev tools, MPI, and all prerequisites
-#   - build          : Clone, build, and assemble all test and validation binaries
-#   - system_info    : Gather detailed system and environment info
-#   - <test>         : Run a single test (e.g. babelstream, rvs, all_reduce, ...)
-#   - system_info    : Aggregate test output, summarize key metrics, and collect logs into one file
+#   install             : Install ROCm stack, dev tools, MPI, and all prerequisites
+#   build               : Clone, build, and assemble all test and validation binaries
+#   system_info         : Gather detailed system and environment info
+#   gpu_monitor         : Run background GPU monitoring
+#   gpu_info            : Collect GPU static information
+#   all_reduce          : Run RCCL all_reduce performance test
+#   gather              : Run RCCL gather performance test
+#   transferbench_p2p   : Run TransferBench P2P test
+#   transferbench_a2a   : Run TransferBench All-to-All test
+#   rvs                 : Run ROCm Validation Suite
+#   babelstream         : Run BabelStream benchmark
+#   always              : Mandatory setup steps
 #
 # Requirements:
 #   - Target node must have an AMD ROCm-compatible GPU
