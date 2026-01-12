@@ -1,0 +1,6 @@
+ansible
+requests
+jinja2
+pyyaml
+pandas
+matplotlib

@@ -405,6 +405,29 @@
       tags: detailed_json
 
   post_tasks:
+    - name: Build Switch Info Summary Data
+      set_fact:
+        node_info_summary:
+          hostname: "{{ ansible_hostname }}"
+          host: "{{ ansible_host | default(inventory_hostname) }}"
+          timestamp: "{{ datetime }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/switch_diag.{{ datetime }}.txt"
+          has_failures: false
+          has_warnings: false
+          failed_checks: []
+          warning_checks: []
+          all_checks: []
+          basic_summary: "{{ switch_info_summary | default([]) }}"
+          interface_matrix: []
+      tags: [detailed, detailed_json, basic, always]
+
+    - name: Write Switch Info Summary to File
+      copy:
+        content: "{{ node_info_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/switch_info_summary.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [detailed, detailed_json, basic, always]
+
     - name: Add Error Counters to Summary
       set_fact:
         switch_info_summary: "{{ switch_info_summary + [
@@ -431,3 +454,30 @@
       debug:
         msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/switch_diag.{{ datetime }}.txt"
       tags: [detailed]
+
+# Separate play to generate consolidated report after all nodes complete
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "switch_info"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first switch host
+      set_fact:
+        datetime: "{{ hostvars[groups['switch_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Generate Consolidated Info Summary Report
+      command: "{{ playbook_dir }}/../../scripts/networking/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }} switch_info"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Info Summary Report Location
+      debug:
+        msg:
+          - "Consolidated Summary Report: {{ summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+          - "Matrix Table:            {{ summary_report.stdout_lines[1] | regex_replace('^Matrix Table:   ', '') }}"
+      when: summary_report.rc == 0
+      tags: [always]

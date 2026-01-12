@@ -11,3 +11,4 @@ config/
 *.txt
 .agent
 __pycache__
+! requirements.txt

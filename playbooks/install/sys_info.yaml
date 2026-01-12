@@ -26,7 +26,7 @@
     playname: "sys_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
-    combined_log: "{{ remote_results_dir }}/sys_diag.{{ datetime }}.txt"
+    combined_log: "{{ remote_results_dir }}/sys_info.{{ datetime }}.log"
 
   pre_tasks:
     - name: Set dynamic facts for this run
@@ -67,7 +67,7 @@
           echo "Architecture: $(uname -m)"
           echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
           echo "Uptime: $(uptime -p)"
-          echo "Root Disk: $(df -h / | tail -1 | awk '{print $5 \" used (\" $4 \" free)\"}')"
+          echo "Root Disk: $(df -h / | awk 'NR==2 {print "Used: " $3 " (Free: " $4 ")"}' )"
         }
       register: basic_info
       changed_when: false
@@ -79,6 +79,18 @@
     - name: Run detailed system diagnostics
       shell: |
         {
+          echo "======= BASIC SYSTEM SUMMARY ======="
+          echo "Hostname: $(hostname)"
+          echo "OS: $(lsb_release -ds || grep PRETTY_NAME /etc/os-release | cut -d= -f2 | tr -d '\"')"
+          echo "Kernel: $(uname -r)"
+          echo "CPU Model: $(lscpu | awk -F: '/Model name/ {print $2; exit}' | xargs)"
+          echo "CPU Cores: $(nproc)"
+          echo "Architecture: $(uname -m)"
+          echo "Total Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "Uptime: $(uptime -p)"
+          echo "Root Disk: $(df -h / | awk 'NR==2 {print "Used: " $3 " (Free: " $4 ")"}' )"
+
+          echo ""
           echo "======= DETAILED SYSTEM INFORMATION ======="
           echo "Timestamp: $(date)"
           echo "Hostname: $(hostname)"
@@ -151,26 +163,51 @@
     - name: Save system info facts to JSON file on remote host
       copy:
         content: "{{ system_info_json.ansible_facts | to_nice_json }}"
-        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ combined_log | regex_replace('\\.log$', '.json') }}"
         mode: '0644'
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
     - name: Fetch remote JSON facts locally
       fetch:
-        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        src: "{{ combined_log | regex_replace('\\.log$', '.json') }}"
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
         flat: yes
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
   post_tasks:
-    - name: "========= SYSTEM SUMMARY: {{ inventory_hostname }} ========="
+    - name: Generate System Summary
       debug:
         msg: "{{ basic_info.stdout_lines }}"
       tags: [always]
 
     - name: "Summary Location"
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/sys_diag.{{ datetime }}.txt"
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/sys_info.{{ datetime }}.log"
       tags: [detailed]
+
+# Separate play to generate consolidated report (style only)
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "sys_info"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node results
+      set_fact:
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Generate Consolidated Summary Report
+      command: "{{ playbook_dir }}/../../scripts/install/sys_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
+      debug:
+        msg:
+          - "Summary Report: {{ summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+      tags: [always]

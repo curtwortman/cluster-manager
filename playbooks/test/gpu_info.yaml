@@ -21,7 +21,7 @@
     playname: "gpu_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
-    combined_log: "{{ remote_results_dir }}/gpu_diag.{{ datetime }}.txt"
+    combined_log: "{{ remote_results_dir }}/gpu_info.{{ datetime }}.log"
 
   pre_tasks:
     - name: Set dynamic facts for this run
@@ -77,6 +77,22 @@
     - name: Run detailed GPU diagnostics
       shell: |
         {
+          echo "===================== GPU INFO ====================="
+          echo "System Information:"
+          echo "  - OS: $(lsb_release -a 2>/dev/null | tr '\n' ' ')"
+          echo "  - Kernel: $(uname -r)"
+          echo "  - Boot: $(cat /proc/cmdline)"
+          echo "  - Product: $(sudo dmidecode --type system | grep 'Product Name' | head -1 | cut -d: -f2 | tr -d ' \t' || echo 'N/A')"
+          echo "  - CPU Model: $(lscpu | awk -F': *' '/Model name/ {print $2; exit}' | xargs)"
+          echo "# --------------------------"
+          echo "GPU Information:"
+          echo "  - GPU Model: $(lspci -d 1002: | grep -E 'Processing accelerators|VGA compatible controller' | head -1 | cut -d: -f3 | xargs || echo 'N/A')"
+          echo "  - ROCm Version: $(/opt/rocm/bin/amd-smi version | head -1 || echo 'N/A')"
+          echo ""
+          /opt/rocm/bin/amd-smi static -ab --csv | column -t -s, || echo "GPU Table N/A"
+          echo "=================== End of Summary =================="
+
+          echo ""
           echo "======= DETAILED GPU INFORMATION ======="
           echo "Timestamp: $(date)"
           echo "Hostname: $(hostname)"
@@ -157,14 +173,14 @@
     - name: Save system info facts to JSON file on remote host
       copy:
         content: "{{ system_info_json.ansible_facts | to_nice_json }}"
-        dest: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        dest: "{{ combined_log | regex_replace('\\.log$', '.json') }}"
         mode: '0644'
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
       tags: detailed_json
 
     - name: Fetch remote JSON facts locally
       fetch:
-        src: "{{ combined_log | regex_replace('\\.txt$', '.json') }}"
+        src: "{{ combined_log | regex_replace('\\.log$', '.json') }}"
         dest: "{{ local_results_dir }}/{{ ansible_hostname }}/facts.{{ datetime }}.json"
         flat: yes
       when: ansible_run_tags is defined and 'detailed_json' in ansible_run_tags
@@ -178,5 +194,30 @@
 
     - name: "Summary Location"
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/gpu_diag.{{ datetime }}.txt"
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/gpu_info.{{ datetime }}.log"
       tags: [detailed]
+
+# Separate play to generate consolidated report (style only)
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "gpu_info"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node results
+      set_fact:
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Generate Consolidated Summary Report
+      command: "{{ playbook_dir }}/../../scripts/install/sys_summary.py {{ local_results_dir | realpath }} {{ datetime }} gpu_info"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
+      debug:
+        msg:
+          - "Summary Report: {{ summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+      tags: [always]

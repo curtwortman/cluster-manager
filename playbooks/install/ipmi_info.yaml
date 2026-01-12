@@ -29,6 +29,29 @@
   connection: local
   gather_facts: no
 
+  vars:
+    playname: "ipmi_info"
+    # For ipmi_info, tasks run locally, so remote/local dirs are effectively usually the same context
+    # unless using a jump host. Here assuming local execution machine stores logs.
+    remote_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    local_results_dir: "{{ remote_results_dir }}"
+    combined_log: "{{ remote_results_dir }}/{{ inventory_hostname }}/ipmi_info.{{ datetime }}.log"
+
+  pre_tasks:
+    - name: Set dynamic facts for this run
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
+
+    - name: Ensure detailed results directory exists
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
   tasks:
     # LAN Configuration (required for bmc_mac)
     - name: Get Full BMC LAN Configuration
@@ -53,7 +76,7 @@
       register: chassis_status
       ignore_errors: true
       tags: [power]
-    
+
     - name: Chassis Power Summary
       debug:
         msg: |
@@ -144,5 +167,65 @@
     - name: Report Failed BMC
       debug:
         msg: "FAILED BMC {{ bmc_ip }}: {{ lan_print.stderr | default('Connection failed') }}"
-      when: lan_print.rc != 0
+      when: lan_print.rc | default(1) != 0
       tags: [summary, all]
+
+    - name: Write Detailed Log File
+      delegate_to: localhost
+      copy:
+        content: |
+          ======= IPMI INFO SUMMARY =======
+          Hostname: {{ inventory_hostname }}
+          BMC IP:   {{ bmc_ip }}
+          Timestamp: {{ datetime }}
+          ---------------------------------
+
+          === LAN Config ===
+          {{ lan_print.stdout | default('N/A') }}
+
+          === Chassis Status ===
+          {{ chassis_status.stdout | default('N/A') }}
+
+          === Sensor List ===
+          {{ sensor_list.stdout | default('N/A') }}
+
+          === SEL Events ===
+          {{ sel_events.stdout | default('N/A') }}
+
+          === FRU Info ===
+          {{ fru_info.stdout | default('N/A') }}
+
+          === BMC Info ===
+          {{ bmc_info.stdout | default('N/A') }}
+        dest: "{{ combined_log }}"
+        mode: '0644'
+      tags: [always]
+
+    - name: Display Detailed Log Location
+      debug:
+        msg: "Detailed logs saved to: {{ combined_log }}"
+      tags: [always]
+
+- name: Generate Consolidated Report
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "ipmi_info"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node results
+      set_fact:
+        datetime: "{{ hostvars[groups['bmc_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Generate Consolidated Summary Report
+      command: "{{ playbook_dir }}/../../scripts/install/sys_summary.py {{ local_results_dir | realpath }} {{ datetime }} ipmi_info"
+      register: summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
+      debug:
+        msg:
+          - "Summary Report: {{ summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+      tags: [always]
