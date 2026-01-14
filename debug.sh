@@ -1,17 +1,18 @@
 #!/bin/bash
+# Usage: ./debug.sh [gpu|net|switch|all] (default: all)
+MODE=${1:-all}
 
-# 1. Discovery & Information
-ansible-playbook playbooks/test/gpu_info.yaml
-ansible-playbook playbooks/test/net_info.yaml
-ansible-playbook playbooks/test/switch_info.yaml
-ansible-playbook playbooks/networking/fabric_discovery.yaml
+# Category definitions
+gpu="playbooks/install/gpu_debug.yaml"
+net="playbooks/networking/net_debug.yaml"
+switch="playbooks/networking/switch_debug.yaml"
 
-# 2. Configuration (Commented out by default to prevent accidental changes)
-# ansible-playbook playbooks/networking/switch_config.yaml
+LIST="gpu net switch"
 
-# 3. Metrics & Monitoring
-ansible-playbook playbooks/networking/switch_metrics.yaml
-
-# 4. Debugging (Commented out by default as they produce large output)
-ansible-playbook playbooks/networking/net_debug.yaml
-ansible-playbook playbooks/networking/switch_debug.yaml
+if [[ " $LIST all " =~ " $MODE " ]]; then
+    for r in $LIST; do
+        [[ $MODE == "all" || $MODE == "$r" ]] && ansible-playbook ${!r}
+    done
+else
+    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+fi

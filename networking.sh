@@ -1,16 +1,26 @@
 #!/bin/bash
+# Usage: ./networking.sh [info|discovery|config|metrics|debug|all] (default: all)
+MODE=${1:-all}
 
-# 1. Discovery & Information
-ansible-playbook playbooks/networking/net_info.yaml
-ansible-playbook playbooks/networking/switch_info.yaml
-ansible-playbook playbooks/networking/fabric_discovery.yaml
+# Category definitions
+info="playbooks/networking/net_info.yaml playbooks/networking/switch_info.yaml"
+discovery="playbooks/networking/fabric_discovery.yaml"
+config="playbooks/networking/switch_config.yaml"
+metrics="playbooks/networking/switch_metrics.yaml"
+debug="playbooks/networking/net_debug.yaml playbooks/networking/switch_debug.yaml"
 
-# 2. Configuration (Commented out by default to prevent accidental changes)
-# ansible-playbook playbooks/networking/switch_config.yaml
+LIST="info discovery metrics config debug"
 
-# 3. Metrics & Monitoring
-ansible-playbook playbooks/networking/switch_metrics.yaml
-
-# 4. Debugging (Commented out by default as they produce large output)
-# ansible-playbook playbooks/networking/net_debug.yaml
-# ansible-playbook playbooks/networking/switch_debug.yaml
+if [[ " $LIST all " =~ " $MODE " ]]; then
+    for r in $LIST; do
+        if [[ "$MODE" == "all" ]]; then
+            # In "all" mode, we skip config and debug by default for safety/brevity
+            [[ "$r" == "config" || "$r" == "debug" ]] && continue
+            for p in ${!r}; do ansible-playbook $p; done
+        elif [[ "$MODE" == "$r" ]]; then
+            for p in ${!r}; do ansible-playbook $p; done
+        fi
+    done
+else
+    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+fi

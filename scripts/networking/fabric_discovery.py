@@ -252,6 +252,10 @@ def analyze_fabric(hostvars):
                         identity['Link'] = matched_status.get('operational_status', 'Unknown')
                         identity['Speed'] = matched_status.get('port_speed', 'N/A')
 
+                        # Collect transceiver temperature (new requirement)
+                        temp = matched_status.get('transceiver_temperature', matched_status.get('temperature', 'N/A'))
+                        identity['Temperature'] = temp
+
                         # 3. Stats - Structure: {'nic': [{'id': 'uuid', 'port': [{'statistics': {...}}]}]}
                         stats_data = scaleout_net.get('port_stats', {})
                         matched_stats = {}
@@ -446,8 +450,15 @@ def analyze_fabric(hostvars):
                             port_stats['RX_UTIL'] = p.get('RX_UTIL', '0')
                             port_stats['TX_UTIL'] = p.get('TX_UTIL', '0')
 
-                            # Capture Alias
+                            # Capture Alias and Temperature
                             details['Alias'] = p.get('alias', '')
+                            # Pull from xcvr_data if possible for switches
+                            temp = p.get('Temperature', 'N/A')
+                            if temp == 'N/A' and xcvr_data and local_if in xcvr_data:
+                                 # New structure: Temperature is under MonitorData section
+                                 monitor_data = xcvr_data[local_if].get('MonitorData', {})
+                                 temp = monitor_data.get('Temperature', 'N/A')
+                            details['Temperature'] = temp
                             break
 
                     # Group LLDP info into Chassis Details

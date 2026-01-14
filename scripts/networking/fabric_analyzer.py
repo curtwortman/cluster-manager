@@ -117,6 +117,7 @@ class FabricDesignSpec:
         self.threshold_symbol_errors = thresholds.get('symbol_errors', 0)
         self.threshold_crc_errors = thresholds.get('crc_errors', 0)
         self.threshold_flaps = thresholds.get('flaps', 5)
+        self.threshold_temperature = thresholds.get('temperature', 65)
 
         # Rail Balance Rules
         balance = val_rules.get('rail_balance', {})
@@ -195,7 +196,8 @@ class FabricValidator:
                 'rx_sym': p.get('RX_SYM', '0'),
                 'rx_crc': p.get('RX_CRC', '0'),
                 'tx_err': p.get('TX_ERR', '0'),
-                'rx_err': p.get('RX_ERR', '0')
+                'rx_err': p.get('RX_ERR', '0'),
+                'temperature': p.get('Temperature', 'N/A')
             }
         return {
             'admin': 'Unknown', 'oper': 'Unknown', 'type': 'Unknown',
@@ -624,14 +626,27 @@ class FabricValidator:
 
             for label, val, threshold in [
                 ("Symbol Errors (BER Proxy)", "rx_sym", self.spec.threshold_symbol_errors),
-                ("CRC Errors (Frame Loss)",   "rx_crc", self.spec.threshold_crc_errors)
+                ("CRC Errors (Frame Loss)",   "rx_crc", self.spec.threshold_crc_errors),
+                ("High Transceiver Temp",     "temperature", self.spec.threshold_temperature)
             ]:
-                v_s = int(info_s.get(val, 0))
-                v_d = int(info_d.get(val, 0))
+                v_s_raw = info_s.get(val, 0)
+                v_d_raw = info_d.get(val, 0)
+
+                # Clean and parse numeric values safely
+                def to_num(v):
+                    if not v or v == 'N/A' or v == 'Unknown': return 0
+                    try:
+                        v_str = re.sub(r'[^\d\.]', '', str(v))
+                        return float(v_str) if '.' in v_str else int(v_str)
+                    except: return 0
+
+                v_s = to_num(v_s_raw)
+                v_d = to_num(v_d_raw)
+
                 if v_s > threshold:
-                     issues.append(f"{label} on {s} ({v_s})")
+                     issues.append(f"{label} on {s} ({v_s_raw})")
                 if v_d > threshold:
-                     issues.append(f"{label} on {d} ({v_d})")
+                     issues.append(f"{label} on {d} ({v_d_raw})")
 
             # Store result if issues found
             if issues:

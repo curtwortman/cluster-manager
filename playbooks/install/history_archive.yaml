@@ -1,0 +1,41 @@
+---
+# Playbook: History Archive Playbook
+#
+# Description:
+#   Archive .bash_history files from remote servers
+#
+# Usage:
+#   ansible-playbook history_archive.yaml --limit server1,server2
+#
+# Tags:
+
+- name: Archive Shell History
+  hosts: node_servers
+  become: no
+
+  vars:
+    playname: "history"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+
+  pre_tasks:
+    - name: Set dynamic facts for this run
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
+
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+  tasks:
+    - name: Fetch .bash_history
+      ansible.builtin.fetch:
+        src: ~/.bash_history
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/.bash_history.{{ datetime }}"
+        flat: yes
+        fail_on_missing: no

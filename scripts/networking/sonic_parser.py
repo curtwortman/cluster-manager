@@ -795,51 +795,49 @@ def parse_wred(input_file, output_file):
 
 def parse_text_xcvr(lines):
     """
-    Parse 'show interface transceiver detail' output.
-    Physical channel per lane data is critical for Pre-FEC BER.
+    Parse 'show interface transceiver eeprom --dom' output.
+    Captures all fields including MonitorData and ThresholdData.
     """
     interfaces = {}
     current_iface = None
-    current_lane = None
+    current_section = None  # Track sections like MonitorData, ThresholdData
 
     for line in lines:
         line_clean = line.strip()
         if not line_clean: continue
 
-        # New interface start ?
-        # "Ethernet0: SFP/SFP+/SFP28..." or "Ethernet0"
-        if line_clean.startswith("Ethernet"):
+        # New interface start: "Ethernet256: SFP EEPROM detected"
+        if line_clean.startswith("Ethernet") and ':' in line_clean:
             current_iface = line_clean.split(':')[0]
-            interfaces[current_iface] = {'lanes': {}}
-            current_lane = None
+            interfaces[current_iface] = {}
+            current_section = None
             continue
 
         if not current_iface: continue
 
-        # Lane section
-        # "Channel 1"
-        if line_clean.startswith("Channel"):
-            current_lane = line_clean
-            interfaces[current_iface]['lanes'][current_lane] = {}
+        # Detect section headers (no colon, ends with colon in actual format)
+        # MonitorData:, ThresholdData:, Application Advertisement:, etc.
+        if line_clean.endswith(':') and not line_clean.count(':') > 1:
+            # This is a section header
+            section_name = line_clean.rstrip(':').strip()
+            current_section = section_name
+            interfaces[current_iface][section_name] = {}
             continue
 
-        # Parse Key: Value
+        # Parse Key: Value pairs
         if ':' in line_clean:
             parts = line_clean.split(':', 1)
             key = parts[0].strip()
             val = parts[1].strip()
 
-            target = interfaces[current_iface]['lanes'][current_lane] if current_lane else interfaces[current_iface]
+            # Determine where to store the value
+            if current_section:
+                target = interfaces[current_iface][current_section]
+            else:
+                target = interfaces[current_iface]
 
-            # Sanitize Numeric
-            val_clean = val.split()[0] if ' ' in val else val # Remove units
-
-            # Store interesting fields
-            if key in ['Temperature', 'Voltage', 'Tx Bias', 'Tx Power', 'Rx Power']:
-                 target[key] = val_clean
-            # Pre-FEC BER is often vendor specific, but if standard "BER" appears:
-            if 'BER' in key:
-                 target[key] = val_clean
+            # Store the value (preserve original with unit)
+            target[key] = val
 
     return interfaces
 

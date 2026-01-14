@@ -97,14 +97,14 @@
         # IP Interfaces
         show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
 
-        # [v2.0] Buffer Profile
-        show buffer profile > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
+        # [v2.0] Buffer Configuration (Pools and Profiles)
+        show buffer configuration > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
 
-        # [v2.0] WRED Policy
-        show qos wred-policy > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
+        # [v2.0] ECN/WRED Policy
+        show ecn > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
 
         # [v2.0] Transceiver Details (Link Integrity)
-        show interface transceiver detail > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
+        show interface transceiver eeprom --dom > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
 
         # [v2.0] PFC Config (UEC/ROCE Validation)
         show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true

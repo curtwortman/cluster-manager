@@ -15,6 +15,7 @@ port_json=$(nicctl show port --json 2>/dev/null || echo '{}')
 fw_json=$(nicctl show version firmware --json --detail 2>/dev/null || echo '{}')
 host_sw_json=$(nicctl show version host-software --json 2>/dev/null || echo '{}')
 stats_json=$(nicctl show port statistics --json 2>/dev/null || echo '{}')
+xcvr_json=$(nicctl show transceiver --json 2>/dev/null || echo '{}')
 
 # Capture ethtool pause parameters for all interfaces
 # Output format: JSON map { "iface": "output_string" }
@@ -212,6 +213,11 @@ except:
     stats = {}
 
 try:
+    xcvr = json.loads('''$xcvr_json''')
+except:
+    xcvr = {}
+
+try:
     lshw = json.loads('''$lshw_lines''')
 except:
     lshw = []
@@ -240,6 +246,7 @@ fact = {
         'host_software': host_sw
     },
     'port_stats': stats,
+    'transceiver': xcvr,
     'lshw_businfo': lshw,
     'pause_params': pause_params,
     'interfaces': interfaces,

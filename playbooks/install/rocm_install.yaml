@@ -32,6 +32,7 @@
     amdgpu_version: "30.10.1"
     #rocm_version: "7.1.1"
     #amdgpu_version: "30.20.1"
+    multiple_version: true
     rocm_uninstall: false
     update_grub: false
     grub_cmdline_linux_default: "pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable"
@@ -116,20 +117,16 @@
     - name: Install ROCm package
       apt:
         name:
-          - rocm
-          #- rocm{{ rocm_version }}
+          - "rocm{{ rocm_version if multiple_version else '' }}"
         #state: latest
       tags: rocm
 
     - name: Install ROCm validation packages
       apt:
         name:
-          - rocm-validation-suite
-          - rocm-bandwidth-test
-          - rocm-dev
-          #- rocm-validation-suite{{ rocm_version }}
-          #- rocm-bandwidth-test{{ rocm_version }}
-          #- rocm-dev{{ rocm_version }}
+          - "rocm-validation-suite{{ rocm_version if multiple_version else '' }}"
+          - "rocm-bandwidth-test{{ rocm_version if multiple_version else '' }}"
+          - "rocm-dev{{ rocm_version if multiple_version else '' }}"
         #state: latest
       tags: rocm
 

@@ -1,29 +1,25 @@
 #!/bin/bash
+# Usage: ./install.sh [update|grub|packages|server|user|rocm|networking|ainic|metrics|perf|all] (default: all)
+MODE=${1:-all}
 
-# 1. System Updates & Essential Packages (Pre-requisites)
-ansible-playbook playbooks/install/update_upgrade.yaml
-ansible-playbook playbooks/install/packages_install.yaml
+# Category definitions (for "all" sequence and group selection)
+update="playbooks/install/update_upgrade.yaml"
+grub="playbooks/install/grub_update.yaml"
+packages="playbooks/install/packages_install.yaml"
+server="playbooks/install/server_setup.yaml"
+user="playbooks/install/user_setup.yaml"
+rocm="playbooks/install/rocm_install.yaml"
+networking="playbooks/install/networking_install.yaml"
+ainic="playbooks/install/ainic_upgrade.yaml"
+metrics="playbooks/install/metrics_install.yaml"
+perf="playbooks/install/perf_config.yaml"
 
-# 2. Server Configuration (Users, Docker, Storage)
-# Note: create_user.yaml is available but requires '-e user=...'
-# ansible-playbook playbooks/install/create_user.yaml -e user=amd
-ansible-playbook playbooks/install/server_setup.yaml
+LIST="update grub packages server user rocm networking ainic metrics perf"
 
-# 3. Hardware Stack (ROCm & AI-NIC)
-ansible-playbook playbooks/install/rocm_install.yaml
-# Note: ainic_upgrade.yaml handles AI-NIC Driver/Firmware installation/upgrade
-ansible-playbook playbooks/install/ainic_upgrade.yaml
-
-# 4. Networking Stack (UCX, OMPI, RCCL)
-# Note: networking_install.yaml supersedes the ad-hoc ainic_install.yaml
-ansible-playbook playbooks/install/networking_install.yaml
-# Note: networking_config.yaml configures IPs/Routes but requires manual inventory/vars configuration (e.g. host_a vs host_b)
-# ansible-playbook playbooks/install/networking_config.yaml
-
-# 5. Configuration & Tuning
-ansible-playbook playbooks/install/grub_update.yaml
-ansible-playbook playbooks/install/perf_config.yaml
-ansible-playbook playbooks/install/metrics_install.yaml
-
-# 6. Reboot (Recommended to perform manually or at end of full run)
-# ansible-playbook playbooks/install/reboot_shutdown.yaml
+if [[ " $LIST all " =~ " $MODE " ]]; then
+    for r in $LIST; do
+        [[ $MODE == "all" || $MODE == "$r" ]] && ansible-playbook ${!r}
+    done
+else
+    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+fi

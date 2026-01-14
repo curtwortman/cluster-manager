@@ -210,3 +210,89 @@
           - "Matrix Generation Complete: {{ results_dir }}/switch_metrics_matrix.{{ datetime }}.log"
           - "Comparison with {{ latest_debug_matrix.stdout | default('NONE') }}:"
           - "{{ comparison_result.stdout_lines | default(['No debug matrix found to compare.']) }}"
+# ---------------------------------------------------------
+# Global Health Check (Connectivity Audit)
+# ---------------------------------------------------------
+
+- name: Global Health Check (Connectivity Audit)
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  tags: [never, check]
+  vars:
+    node_port_node_exporter: 9100
+    node_port_gpu_exporter: 5000
+    node_port_nic_exporter: 5001
+    switch_port_sonic_exporter: 9101
+
+  tasks:
+    - name: Verify Node Exporters
+      uri:
+        url: "http://{{ hostvars[item]['ansible_host'] | default(item) }}:{{ node_port_node_exporter }}/metrics"
+        method: GET
+        status_code: 200
+        timeout: 5
+      loop: "{{ groups['node_servers'] | default([]) }}"
+      register: node_check
+      failed_when: false
+
+    - name: Verify GPU Exporters
+      uri:
+        url: "http://{{ hostvars[item]['ansible_host'] | default(item) }}:{{ node_port_gpu_exporter }}/metrics"
+        method: GET
+        status_code: 200
+        timeout: 5
+      loop: "{{ groups['node_servers'] | default([]) }}"
+      register: gpu_check
+      failed_when: false
+
+    - name: Verify NIC Exporters
+      uri:
+        url: "http://{{ hostvars[item]['ansible_host'] | default(item) }}:{{ node_port_nic_exporter }}/metrics"
+        method: GET
+        status_code: 200
+        timeout: 5
+      loop: "{{ groups['node_servers'] | default([]) }}"
+      register: nic_check
+      failed_when: false
+
+    - name: Verify SONiC Exporters
+      uri:
+        url: "http://{{ hostvars[item]['ansible_host'] | default(item) }}:{{ switch_port_sonic_exporter }}/metrics"
+        method: GET
+        status_code: 200
+        timeout: 5
+      loop: "{{ groups['switch_servers'] | default([]) }}"
+      register: sonic_check
+      failed_when: false
+
+    - name: Display Health Check Summary
+      vars:
+        node_status: "{{ 'PASS' if node_check.results | default([]) | selectattr('status', 'equalto', 200) | list | length == (groups['node_servers'] | default([]) | length) else 'FAIL' }}"
+        gpu_status: "{{ 'PASS' if gpu_check.results | default([]) | selectattr('status', 'equalto', 200) | list | length == (groups['node_servers'] | default([]) | length) else 'FAIL' }}"
+        nic_status: "{{ 'PASS' if nic_check.results | default([]) | selectattr('status', 'equalto', 200) | list | length == (groups['node_servers'] | default([]) | length) else 'FAIL' }}"
+        sonic_status: "{{ 'PASS' if sonic_check.results | default([]) | selectattr('status', 'equalto', 200) | list | length == (groups['switch_servers'] | default([]) | length) else 'FAIL' }}"
+      debug:
+        msg: |
+          ==================================================
+          GLOBAL CONNECTIVITY AUDIT SUMMARY
+          ==================================================
+          Node Exporters:  {{ node_status }}
+          GPU Exporters:   {{ gpu_status }}
+          NIC Exporters:   {{ nic_status }}
+          SONiC Exporters: {{ sonic_status }}
+          ==================================================
+          Individual Failures:
+          {% for r in node_check.results | default([]) if r.status != 200 %}
+          - NODE EXPORTER FAIL: {{ r.item }} (Status: {{ r.status | default('TIMEOUT/UNREACHABLE') }})
+          {% endfor %}
+          {% for r in gpu_check.results | default([]) if r.status != 200 %}
+          - GPU EXPORTER FAIL:  {{ r.item }} (Status: {{ r.status | default('TIMEOUT/UNREACHABLE') }})
+          {% endfor %}
+          {% for r in nic_check.results | default([]) if r.status != 200 %}
+          - NIC EXPORTER FAIL:  {{ r.item }} (Status: {{ r.status | default('TIMEOUT/UNREACHABLE') }})
+          {% endfor %}
+          {% for r in sonic_check.results | default([]) if r.status != 200 %}
+          - SONiC EXPORTER FAIL: {{ r.item }} (Status: {{ r.status | default('TIMEOUT/UNREACHABLE') }})
+          {% endfor %}
+          ==================================================

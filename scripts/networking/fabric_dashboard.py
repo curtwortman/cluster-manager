@@ -75,6 +75,22 @@ def calculate_link_status_color(link, rules=None):
              return 'red'
          if status != 'unknown': return 'red'
 
+    # Temperature Check
+    temp_threshold = 65
+    if rules:
+        temp_threshold = rules.get('validation_rules', {}).get('error_thresholds', {}).get('temperature', 65)
+
+    def is_hot(d):
+        t = d.get('Temperature', d.get('temperature', 'N/A'))
+        if not t or t == 'N/A' or t == 'Unknown': return False
+        try:
+            val = float(re.sub(r'[^\d\.]', '', str(t)))
+            return val > temp_threshold
+        except: return False
+
+    if is_hot(details.get('Host Interface', {})) or is_hot(details.get('Switch Port', {})) or is_hot(details):
+        return 'red'
+
     # 2. Check YELLOW Conditions
     # Pause Frames
     if get_int(host_stats, 'TxPause') > 0 or get_int(host_stats, 'RxPause') > 0: return 'yellow'
@@ -277,11 +293,13 @@ def _build_breakdown_data(devices, links, rules):
                      port_item['remote'] = c['remote']
                      port_item['rdma'] = h_details.get('RDMA Dev', 'N/A')
                      port_item['ip'] = h_details.get('IP Address', 'N/A')
+                     port_item['temperature'] = h_details.get('Temperature', 'N/A')
                      port_item['label'] = f"{c['local']}"
                  else:
                      port_item['type'] = 'switch'
                      port_item['local'] = c['local']
                      port_item['remote'] = c['remote']
+                     port_item['temperature'] = c['details'].get('Temperature', 'N/A')
                      port_item['label'] = f"{dev} : {c['local']} &harr; {neighbor} : {c['remote']}"
 
                  # Calculate Status Color

@@ -106,7 +106,7 @@ source .scaleout-utils-venv/bin/activate
 ```
 
 ### Inventory Groups
-- `[node_servers]`: Your compute/AI nodes (was `ubuntu_servers`).
+- `[node_servers]`: Your compute/AI nodes (was `node_servers`).
 - `[switch_servers]`: Managed switches (if applicable).
 - `[amd_servers]`: Alias often utilized for GPU monitoring tasks.
 

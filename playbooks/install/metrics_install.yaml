@@ -83,8 +83,8 @@
       install_gpu_exporter: true
       install_nic_exporter: true
       install_node_exporter: true
-      install_prometheus: true
-      install_grafana: true
+      install_prometheus: false
+      install_grafana: false
       configure_firewall: false
 
     prerequisites:
@@ -107,8 +107,6 @@
       loop:
         - amd-metrics-exporter
         - amd-nic-metrics-exporter
-        - prometheus
-        - grafana-server
         - node_exporter
       ignore_errors: yes
 
@@ -342,182 +340,6 @@
       when: install_options.install_node_exporter
       tags: node_exporter
 
-    # ----------------------------------
-    # Prometheus Installation
-    # ----------------------------------
-    - name: Install and Configure Prometheus
-      block:
-        - name: Install Prometheus package
-          apt:
-            name: prometheus
-            state: present
-
-        - name: Configure Prometheus
-          copy:
-            dest: "{{ prometheus_config.config_file }}"
-            content: |
-              global:
-                scrape_interval: {{ prometheus_config.scrape_interval }}
-                evaluation_interval: {{ prometheus_config.evaluation_interval }}
-              scrape_configs:
-                - job_name: 'amd-gpu'
-                  static_configs:
-                    - targets: ['localhost:{{ gpu_exporter_config.port }}']
-                  scrape_interval: {{ prometheus_config.scrape_interval }}
-                  metrics_path: '/metrics'
-
-                - job_name: 'amd-nic'
-                  static_configs:
-                    - targets: ['localhost:{{ nic_exporter_config.port }}']
-                  scrape_interval: {{ prometheus_config.scrape_interval }}
-                  metrics_path: '/metrics'
-
-                - job_name: 'node'
-                  static_configs:
-                    - targets: ['localhost:{{ node_exporter_config.port }}']
-                  scrape_interval: {{ prometheus_config.scrape_interval }}
-                  metrics_path: '/metrics'
-            mode: "0644"
-          notify: restart monitoring services
-
-        - name: Ensure Prometheus service is started and enabled
-          systemd:
-            name: prometheus
-            enabled: yes
-            state: started
-
-        - name: Verify Prometheus status
-          systemd:
-            name: prometheus
-          register: prometheus_status
-
-        - name: Show Prometheus status
-          debug:
-            msg: |
-              Prometheus Service: {{ prometheus_status.status.ActiveState }}
-              Port: {{ prometheus_config.port }}
-              Config: {{ prometheus_config.config_file }}
-      when: install_options.install_prometheus
-      tags: prometheus
-
-    # ----------------------------------
-    # Grafana Installation & Dashboards
-    # ----------------------------------
-    - name: Install and Configure Grafana
-      block:
-        - name: Create apt trusted.gpg.d directory
-          file:
-            path: /etc/apt/trusted.gpg.d
-            state: directory
-            mode: "0755"
-
-        - name: Download Grafana GPG key file
-          get_url:
-            url: https://packages.grafana.com/gpg.key
-            dest: /tmp/grafana.key
-            mode: "0644"
-
-        - name: Convert Grafana key and store in trusted.gpg.d
-          shell: cat /tmp/grafana.key | gpg --dearmor | tee /etc/apt/trusted.gpg.d/grafana.gpg > /dev/null
-          args:
-            creates: /etc/apt/trusted.gpg.d/grafana.gpg
-
-        - name: Add Grafana apt repository with signed-by
-          copy:
-            dest: /etc/apt/sources.list.d/grafana.list
-            content: "deb [signed-by=/etc/apt/trusted.gpg.d/grafana.gpg] https://packages.grafana.com/oss/deb stable main"
-            mode: "0644"
-          notify: update apt cache
-
-        - name: Update apt cache immediately after repo addition
-          apt:
-            update_cache: yes
-
-        - name: Install Grafana package
-          apt:
-            name: grafana
-            state: present
-
-        - name: Create Grafana provisioning dirs
-          file:
-            path: "{{ item }}"
-            state: directory
-            mode: "0755"
-          loop:
-            - "{{ grafana_config.provisioning_path }}"
-            - "{{ grafana_config.dashboards_path }}"
-            - "{{ grafana_config.datasources_path }}"
-
-        - name: Configure Prometheus data source in Grafana
-          copy:
-            dest: "{{ grafana_config.datasources_path }}/prometheus.yaml"
-            content: |
-              apiVersion: 1
-              datasources:
-                - name: Prometheus
-                  type: prometheus
-                  access: proxy
-                  url: http://localhost:{{ prometheus_config.port }}
-                  isDefault: true
-            mode: "0644"
-
-        - name: Configure System and GPU Dashboards in Grafana
-          copy:
-            dest: "{{ grafana_config.dashboards_path }}/provision.yaml"
-            content: |
-              apiVersion: 1
-              providers:
-                - name: 'System Monitoring'
-                  orgId: 1
-                  folder: 'System'
-                  type: file
-                  disableDeletion: false
-                  updateIntervalSeconds: 10
-                  allowUiUpdates: true
-                  options:
-                    path: /etc/grafana/provisioning/dashboards
-
-                - name: 'GPU Monitoring'
-                  orgId: 1
-                  folder: 'GPU'
-                  type: file
-                  disableDeletion: false
-                  updateIntervalSeconds: 10
-                  allowUiUpdates: true
-                  options:
-                    path: /etc/grafana/provisioning/dashboards
-            mode: "0644"
-
-        - name: Download Node Exporter dashboard (Grafana ID 1860)
-          get_url:
-            url: "https://grafana.com/api/dashboards/1860/revisions/32/download"
-            dest: "{{ grafana_config.dashboards_path }}/node-exporter-dashboard.json"
-            mode: "0644"
-
-        - name: Download AMD GPU dashboards
-          get_url:
-            url: "https://grafana.com/api/dashboards/19719/revisions/1/download"
-            dest: "{{ grafana_config.dashboards_path }}/amd-gpu-dashboard.json"
-            mode: "0644"
-
-        - name: Start and enable Grafana service
-          systemd:
-            name: grafana-server
-            enabled: yes
-            state: started
-
-        - name: Verify Grafana status
-          systemd:
-            name: grafana-server
-          register: grafana_status
-
-        - name: Show Grafana status
-          debug:
-            msg: |
-              Grafana Service: {{ grafana_status.status.ActiveState }}
-              Port: {{ grafana_config.port }}
-              User: {{ grafana_config.admin_user }}
-              Password: {{ grafana_config.admin_password }}
       when: install_options.install_grafana
       tags: grafana
 
@@ -715,6 +537,193 @@
       debug:
         msg: "{{ msg_text.splitlines() }}"
       tags: summary
+
+# ----------------------------------
+# Central Monitoring Installation
+# ----------------------------------
+- name: Install Central Monitoring Stack (Prometheus & Grafana)
+  hosts: "{{ groups['node_servers'][0] if groups['node_servers'] | default([]) | length > 0 else 'localhost' }}"
+  become: yes
+  vars:
+    gpu_exporter_config:
+      port: 5000
+    nic_exporter_config:
+      port: 5001
+    node_exporter_config:
+      port: 9100
+    prometheus_config:
+      port: 9090
+      config_file: "/etc/prometheus/prometheus.yml" # Match default paths
+      scrape_interval: "15s"
+      evaluation_interval: "15s"
+    grafana_config:
+      port: 3000
+      admin_user: "admin"
+      admin_password: "admin"
+      provisioning_path: "/etc/grafana/provisioning"
+      dashboards_path: "/etc/grafana/provisioning/dashboards"
+      datasources_path: "/etc/grafana/provisioning/datasources"
+    sonic_exporter_port: 9101
+    install_options:
+      install_prometheus: true
+      install_grafana: true
+
+  handlers:
+    - name: restart prometheus
+      systemd:
+        name: prometheus
+        state: restarted
+
+    - name: restart grafana
+      systemd:
+        name: grafana-server
+        state: restarted
+
+    - name: update apt cache
+      apt:
+        update_cache: yes
+
+  tasks:
+    - name: Install Prometheus and Grafana
+      block:
+        - name: Add Grafana GPG key
+          shell: wget -qO- https://packages.grafana.com/gpg.key | gpg --dearmor > /etc/apt/trusted.gpg.d/grafana.gpg
+          args:
+            creates: /etc/apt/trusted.gpg.d/grafana.gpg
+
+        - name: Add Grafana repo
+          copy:
+            dest: /etc/apt/sources.list.d/grafana.list
+            content: "deb [signed-by=/etc/apt/trusted.gpg.d/grafana.gpg] https://packages.grafana.com/oss/deb stable main"
+
+        - name: Update apt cache
+          apt:
+            update_cache: yes
+
+        - name: Install monitoring packages
+          apt:
+            name:
+              - prometheus
+              - grafana
+            state: latest
+
+        - name: Configure Prometheus
+          copy:
+            dest: "{{ prometheus_config.config_file }}"
+            content: |
+              global:
+                scrape_interval: {{ prometheus_config.scrape_interval }}
+                evaluation_interval: {{ prometheus_config.evaluation_interval }}
+                external_labels:
+                  cluster: 'amd-cluster'
+
+              rule_files:
+                - "/etc/prometheus/rules/*.yml"
+
+              scrape_configs:
+                - job_name: 'amd-gpu'
+                  static_configs:
+                    - targets:
+                      {% for host in groups['node_servers'] | default([]) %}
+                      - "{{ hostvars[host]['ansible_host'] | default(host) }}:{{ gpu_exporter_config.port }}"
+                      {% endfor %}
+                  relabel_configs:
+                    - source_labels: [__address__]
+                      regex: '(.*):.*'
+                      target_label: instance
+                      replacement: '${1}'
+
+                - job_name: 'amd-nic'
+                  static_configs:
+                    - targets:
+                      {% for host in groups['node_servers'] | default([]) %}
+                      - "{{ hostvars[host]['ansible_host'] | default(host) }}:{{ nic_exporter_config.port }}"
+                      {% endfor %}
+
+                - job_name: 'node'
+                  static_configs:
+                    - targets:
+                      {% for host in groups['node_servers'] | default([]) %}
+                      - "{{ hostvars[host]['ansible_host'] | default(host) }}:{{ node_exporter_config.port }}"
+                      {% endfor %}
+
+                - job_name: 'sonic'
+                  static_configs:
+                    - targets:
+                      {% for host in groups['switch_servers'] | default([]) %}
+                      - "{{ hostvars[host]['ansible_host'] | default(host) }}:{{ sonic_exporter_port }}"
+                      {% endfor %}
+            mode: "0644"
+          notify: restart prometheus
+
+        - name: Create Grafana provisioning dirs
+          file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - "{{ grafana_config.provisioning_path }}"
+            - "{{ grafana_config.dashboards_path }}"
+            - "{{ grafana_config.datasources_path }}"
+
+        - name: Create Prometheus rules directory
+          file:
+            path: /etc/prometheus/rules
+            state: directory
+            mode: "0755"
+
+        - name: Copy Recording Rules
+          copy:
+            src: dashboards/prometheus/recording_rules.yml
+            dest: /etc/prometheus/rules/recording_rules.yml
+            mode: "0644"
+          notify: restart prometheus
+
+        - name: Configure Prometheus data source
+          copy:
+            dest: "{{ grafana_config.datasources_path }}/prometheus.yaml"
+            content: |
+              apiVersion: 1
+              datasources:
+                - name: Prometheus
+                  type: prometheus
+                  url: http://localhost:{{ prometheus_config.port }}
+                  isDefault: true
+            mode: "0644"
+          notify: restart grafana
+
+        - name: Configure Dashboard provisioning
+          copy:
+            dest: "{{ grafana_config.provisioning_path }}/dashboards/telemetry.yaml"
+            content: |
+              apiVersion: 1
+              providers:
+                - name: 'Telemetry Dashboards'
+                  orgId: 1
+                  folder: 'Networking'
+                  type: file
+                  options:
+                    path: {{ grafana_config.dashboards_path }}
+            mode: "0644"
+          notify: restart grafana
+
+        - name: Copy Dashboard JSON files
+          copy:
+            src: dashboards/grafana/
+            dest: "{{ grafana_config.dashboards_path }}/"
+            mode: "0644"
+          notify: restart grafana
+
+        - name: Start services
+          systemd:
+            name: "{{ item }}"
+            enabled: yes
+            state: started
+          loop:
+            - prometheus
+            - grafana-server
+      when: install_options.install_prometheus and install_options.install_grafana
+      tags: [prometheus, grafana]
 
 # ----------------------------------
 # Global Summary

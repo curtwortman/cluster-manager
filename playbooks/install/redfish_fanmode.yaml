@@ -1,0 +1,165 @@
+---
+# Playbook: Server Fan Mode Management using Redfish APIs
+#
+# Description:
+#   This playbook manages server fan modes (Full, Optimal, Standard, etc.) via Redfish.
+#   It supports querying current thermal status and setting fan modes.
+#
+# Variables Required:
+#   - bmc_ip: IP address of the BMC
+#   - bmc_user: BMC username
+#   - bmc_passwd: BMC password
+#
+# Optional Variables:
+#   - fan_mode: The desired fan mode (e.g., "Full", "Optimal", "Standard")
+#   - manager_id: Redfish Manager ID (default: "1")
+#   - chassis_id: Redfish Chassis ID (default: "1")
+#
+# Usage Examples:
+#   - Show current fan/thermal status:
+#       ansible-playbook redfish_fanmode.yaml --tags get
+#   - Set fan mode to Full:
+#       ansible-playbook redfish_fanmode.yaml --tags full
+#   - Set fan mode to Optimal:
+#       ansible-playbook redfish_fanmode.yaml --tags optimal
+#   - Set custom fan mode:
+#       ansible-playbook redfish_fanmode.yaml -e fan_mode=Standard --tags set
+#
+# Tags:
+#   - validation: Validate required BMC variables
+#   - get: Query and display current thermal and fan status
+#   - set: Set fan mode based on fan_mode variable
+#   - full: Shortcut for fan_mode=Full
+#   - optimal: Shortcut for fan_mode=Optimal
+#   - standard: Shortcut for fan_mode=Standard
+
+- name: Server Fan Mode Management using Redfish
+  hosts: bmc_servers
+  connection: local
+  gather_facts: false
+  collections:
+    - community.general
+
+  vars:
+    manager_id: "1"
+    chassis_id: "1"
+    max_timeout: 30
+
+  tasks:
+    - name: Validate BMC credentials
+      assert:
+        that:
+          - bmc_ip is defined
+          - bmc_user is defined
+          - bmc_passwd is defined
+        fail_msg: "Required variables bmc_ip, bmc_user, and bmc_passwd must be defined"
+      tags: [always, validation]
+
+    - name: Get Thermal and Fan Status
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Chassis/{{ chassis_id }}/Thermal"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: "{{ max_timeout }}"
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: thermal_status
+      tags: [get]
+
+    - name: Display Thermal Summary
+      debug:
+        msg:
+          - "Chassis Thermal Status: {{ thermal_status.json.Status.State | default('Unknown') }}"
+          - "Fans Count: {{ (thermal_status.json.Fans | length) if thermal_status.json.Fans is defined else 0 }}"
+      tags: [get]
+
+    - name: Display Detailed Fan Status
+      debug:
+        msg: >-
+          {% for fan in thermal_status.json.Fans | default([]) %}
+          Fan: {{ fan.Name }} | Status: {{ fan.Status.State }} | Speed: {{ fan.Reading | default('N/A') }} {{ fan.ReadingUnits | default('') }}
+          {% endfor %}
+      tags: [get]
+
+    - name: Set fan_mode based on shortcut tags
+      set_fact:
+        fan_mode: "{{ 'FullSpeed' if 'full' in ansible_run_tags else ('Optimal' if 'optimal' in ansible_run_tags else ('HeavyIO' if 'heavyio' in ansible_run_tags else fan_mode)) }}"
+      when: "'full' in ansible_run_tags or 'optimal' in ansible_run_tags or 'heavyio' in ansible_run_tags or fan_mode is defined"
+      tags: [full, optimal, heavyio, set]
+
+    - name: "[Supermicro OEM] Update Fan Mode"
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/{{ manager_id }}/Oem/Supermicro/FanMode"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body:
+          Mode: "{{ fan_mode }}"
+        body_format: json
+        status_code: [200, 204]
+      register: fan_update_supermicro
+      ignore_errors: true
+      when: fan_mode is defined
+      tags: [full, optimal, heavyio, set]
+
+    - name: "[Standard] Update Fan Mode via Manager Attributes (Fallback)"
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/{{ manager_id }}/Attributes"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body:
+          FanMode: "{{ fan_mode }}"
+        body_format: json
+        status_code: [200, 204]
+      register: fan_update_manager
+      ignore_errors: true
+      when:
+        - fan_mode is defined
+        - fan_update_supermicro is failed or fan_update_supermicro is skipped
+      tags: [full, optimal, heavyio, set]
+
+    - name: "[Standard] Update Fan Mode via Chassis Thermal (Fallback)"
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Chassis/{{ chassis_id }}/Thermal"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body:
+          FanMode: "{{ fan_mode }}"
+        body_format: json
+        status_code: [200, 204]
+      register: fan_update_chassis
+      ignore_errors: true
+      when:
+        - fan_mode is defined
+        - fan_update_supermicro is failed or fan_update_supermicro is skipped
+        - fan_update_manager is failed or fan_update_manager is skipped
+      tags: [full, optimal, heavyio, set]
+
+    - name: Display Update Results
+      debug:
+        msg:
+          - "Target Fan Mode: {{ fan_mode | default('Not Set') }}"
+          - "Supermicro OEM Update: {{ 'Success' if (fan_update_supermicro is success and fan_update_supermicro is not skipped) else ('Skipped' if fan_update_supermicro is skipped else 'Failed') }}"
+          - "Manager Attributes Update: {{ 'Success' if (fan_update_manager is success and fan_update_manager is not skipped) else ('Skipped' if fan_update_manager is skipped else 'Failed') }}"
+          - "Chassis Thermal Update: {{ 'Success' if (fan_update_chassis is success and fan_update_chassis is not skipped) else ('Skipped' if fan_update_chassis is skipped else 'Failed') }}"
+      when: fan_mode is defined
+      tags: [full, optimal, heavyio, set]
