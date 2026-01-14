@@ -401,7 +401,7 @@
 
     - name: "[Phase 3] Copy Unified Parser Script"
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [phase3, congestion]
@@ -487,7 +487,7 @@
     # ==========================================
     - name: Copy Parser Script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [phase4, si]
@@ -1522,7 +1522,7 @@
 
     - name: "[Matrix] Ensure Unified Parser Script is Available"
       copy:
-        src: ../scripts/networking/sonic_parser.py
+        src: ../scripts/network/sonic_parser.py
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
       tags: [always]
@@ -1640,7 +1640,7 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Summary Report
-      command: "{{ playbook_dir }}/../../scripts/networking/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      command: "{{ playbook_dir }}/../../scripts/network/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
       register: switch_summary_report
       changed_when: false
       tags: [always]

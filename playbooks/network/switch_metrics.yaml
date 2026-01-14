@@ -82,7 +82,7 @@
 
     - name: Copy Parser Script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: '0755'
 
@@ -189,7 +189,7 @@
         datetime: "{{ hostvars[groups['switch_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
 
     - name: Generate Consolidated Summary Report (creates matrix log)
-      command: "{{ playbook_dir }}/../../scripts/networking/switch_summary.py {{ results_dir | realpath }} {{ datetime }} switch_metrics"
+      command: "{{ playbook_dir }}/../../scripts/network/switch_summary.py {{ results_dir | realpath }} {{ datetime }} switch_metrics"
       register: switch_summary_report
       changed_when: false
 
@@ -199,7 +199,7 @@
       ignore_errors: true
 
     - name: Compare Switch Metrics Matrix with Latest Debug Matrix
-      command: "{{ playbook_dir }}/../../scripts/networking/compare_matrices.py {{ results_dir }}/switch_metrics_matrix.{{ datetime }}.log {{ latest_debug_matrix.stdout }}"
+      command: "{{ playbook_dir }}/../../scripts/network/compare_matrices.py {{ results_dir }}/switch_metrics_matrix.{{ datetime }}.log {{ latest_debug_matrix.stdout }}"
       when: latest_debug_matrix.stdout != ""
       register: comparison_result
       ignore_errors: true

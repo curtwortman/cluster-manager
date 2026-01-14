@@ -297,7 +297,7 @@
 
     - name: Copy Parser Script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: '0755'
 
@@ -314,7 +314,7 @@
 
     - name: Parse Counters Log
       delegate_to: localhost
-      shell: "python3 {{ playbook_dir }}/../../scripts/networking/sonic_parser.py counters {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
+      shell: "python3 {{ playbook_dir }}/../../scripts/network/sonic_parser.py counters {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ counters_log }}) {{ counters_json }}"
       changed_when: false
 
     - name: Read generated counters JSON (Local)
@@ -326,7 +326,7 @@
 
     - name: Convert PFC counters text to JSON locally
       delegate_to: localhost
-      shell: "python3 {{ playbook_dir }}/../../scripts/networking/sonic_parser.py pfc {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ pfc_log }}) {{ pfc_json }}"
+      shell: "python3 {{ playbook_dir }}/../../scripts/network/sonic_parser.py pfc {{ local_results_dir }}/{{ ansible_hostname }}/$(basename {{ pfc_log }}) {{ pfc_json }}"
       tags: [detailed, basic]
 
     - name: Read generated PFC JSON (Local)
@@ -469,7 +469,7 @@
       tags: [always]
 
     - name: Generate Consolidated Info Summary Report
-      command: "{{ playbook_dir }}/../../scripts/networking/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }} switch_info"
+      command: "{{ playbook_dir }}/../../scripts/network/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }} switch_info"
       register: summary_report
       changed_when: false
       tags: [always]

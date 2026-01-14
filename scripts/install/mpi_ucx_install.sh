@@ -1,6 +1,7 @@
-## Script version 1.0 
-## RUN THIS FROM THE FOLDER YOU WANT ALL THE TOOLS INSTALLED 
-## Script takes current working directory, set the install/target directory to what you want 
+#!/bin/bash
+## Script version 1.0
+## RUN THIS FROM THE FOLDER YOU WANT ALL THE TOOLS INSTALLED
+## Script takes current working directory, set the install/target directory to what you want
 WORKDIR=$PWD
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 LOG_FILE="install_log_${TIMESTAMP}.log"
@@ -53,8 +54,8 @@ if [ "$TRANSFERBENCH_INSTALL_ONLY" = "n" ] && [ "$TRANSFERBENCH_INSTALL" = "y" ]
 fi
 
 exec >"${LOG_FILE}" 2>&1
-# We want detailed logging only for the log file from now on, till the end 
-# For terminal log use /dev/tty and for log file use exec > 
+# We want detailed logging only for the log file from now on, till the end
+# For terminal log use /dev/tty and for log file use exec >
 set -x
 echo "========================="
 echo "Starting build script at ${TIMESTAMP}"
@@ -70,7 +71,7 @@ echo "WORKDIR: ${WORKDIR}"
 echo "========================="
 echo "========================="
 
-#Check if this is TB only installation 
+#Check if this is TB only installation
 if [ "${TRANSFERBENCH_INSTALL_ONLY}" != "y" ]; then
     cd "${WORKDIR}" || { echo "ERROR: Could not change to WORKDIR. Exiting."; echo "ERROR: Exiting due to failure." > /dev/tty; exit 1; }
     echo "Attempting to download + build + install UCX..." > /dev/tty
@@ -116,7 +117,7 @@ if [ "${TRANSFERBENCH_INSTALL_ONLY}" != "y" ]; then
         echo "OpenMPI source directory '${MPI_DIR}' already exists. Skipping OpenMPI download and build."
         printf "\tOpenMPI source directory '${MPI_DIR}' already exists. Skipping OpenMPI download and build." > /dev/tty
     fi
-    #Check if TB should also be installed 
+    #Check if TB should also be installed
     if [ "${TRANSFERBENCH_INSTALL}" = "y" ]; then
         echo "Attempting to clone + build TransferBench..." > /dev/tty
         echo "Attempting to build TransferBench..."
@@ -135,7 +136,7 @@ if [ "${TRANSFERBENCH_INSTALL_ONLY}" != "y" ]; then
             echo "TransferBench directory 'TransferBench' already exists. Skipping cloning and build."
         fi
     fi
-#Install only TB 
+#Install only TB
 else
     cd "${WORKDIR}" || { echo "ERROR: Could not return to WORKDIR for TransferBench. Exiting."; echo "ERROR: Exiting due to failure." > /dev/tty; exit 1; }
     echo "Attempting to clone and install TransferBench......" > /dev/tty

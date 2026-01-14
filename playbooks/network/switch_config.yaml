@@ -130,7 +130,7 @@
     - name: Generate configurations from switch_config_spec.yaml
       connection: local
       become: no
-      command: "python3 {{ playbook_dir }}/../../scripts/networking/switch_config.py --design {{ lookup('env', 'CONFIG_DIR') | default(playbook_dir ~ '/../../config', true) }}/switch_config_spec.yaml"
+      command: "python3 {{ playbook_dir }}/../../scripts/network/switch_config.py --design {{ lookup('env', 'CONFIG_DIR') | default(playbook_dir ~ '/../../config', true) }}/switch_config_spec.yaml"
       args:
         chdir: "{{ playbook_dir }}/.."
       run_once: true

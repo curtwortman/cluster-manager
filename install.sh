@@ -7,14 +7,15 @@ update="playbooks/install/update_upgrade.yaml"
 grub="playbooks/install/grub_update.yaml"
 packages="playbooks/install/packages_install.yaml"
 server="playbooks/install/server_setup.yaml"
+nvme="playbooks/install/nvme_config.yaml"
 user="playbooks/install/user_setup.yaml"
 rocm="playbooks/install/rocm_install.yaml"
-networking="playbooks/install/networking_install.yaml"
+networking="playbooks/network/networking_install.yaml"
 ainic="playbooks/install/ainic_upgrade.yaml"
 metrics="playbooks/install/metrics_install.yaml"
 perf="playbooks/install/perf_config.yaml"
 
-LIST="update grub packages server user rocm networking ainic metrics perf"
+LIST="update grub packages server nvme user rocm networking ainic metrics perf"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do

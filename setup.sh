@@ -21,6 +21,11 @@ if [ ! -d "$VENV" ]; then
 fi
 source $VENV/bin/activate
 
+# Add project alias to venv activation
+if ! grep -q "source .project_rc" $VENV/bin/activate; then
+    echo "source \"$WORKDIR/.project_rc\"" >> $VENV/bin/activate
+fi
+
 export WORKSPACE=${WORKSPACE:-"$HOME/workspace"}
 export WORKDIR="$PWD"
 
@@ -79,16 +84,12 @@ if [ ! -f config/local-inventory.ini ]; then
 [local_server]
 localhost ansible_connection=local
 
-# Group for Ubuntu servers
+# Group for gpu compute servers
 [node_servers]
 localhost ansible_connection=local
 
 [node_servers:vars]
 ansible_user=${USER}
-
-# Group for AMD GPU monitoring servers
-[amd_servers:children]
-node_servers
 EOF
 fi
 

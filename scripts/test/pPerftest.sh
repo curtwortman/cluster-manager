@@ -1,4 +1,4 @@
-#!/usr/bin/bash
+#!/bin/bash
 
 set -x
 
@@ -48,21 +48,21 @@ startingport=18501
 for i in $(seq 1 $ITERATIONS); do
 
 :'
-# bandwidth tests unidirectional 
+# bandwidth tests unidirectional
 for benchmark in ib_read_bw ib_write_bw ib_send_bw; do
   sleep 30
   ssh ${username}@${server} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
   ssh ${username}@${client} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
     for i in $(seq 0 $((num_dev - 1))); do
-  printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n port: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]} ${remote_ipaddr[i]} ${port[i]} 
-  
-  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i} 
+  printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n port: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]} ${remote_ipaddr[i]} ${port[i]}
+
+  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i}
 
         # H2H bandwidth
         ssh ${username}@${server} "${perftest_path}/${benchmark} -d ${rdmadev[i]} -x 3 -q 2 --report_gbits -F -a -p ${port[i]}" &
   sleep 2
   ssh ${username}@${client} "${perftest_path}/${benchmark} -d ${rdmadev[i]} -x 3 -q 2 --report_gbits -F -a ${server} -p ${port[i]}" 2>&1 | tee ${tag}_h2h_unidi.log &
-  sleep 2 
+  sleep 2
     done
   printf "sleeping 30 seconds between tests";    sleep 30
 done
@@ -75,21 +75,21 @@ for benchmark in ib_write_bw; do
   sleep 30
   #ssh ${username}@${server} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
   #ssh ${username}@${client} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
-      
-  for j in $(seq 0 $((num_hosts /2))); do 
+
+  for j in $(seq 0 $((num_hosts /2))); do
     server=${HOSTLIST[j]}
-    client=${HOSTLIST[$((num_hosts - j - 1))]}  
+    client=${HOSTLIST[$((num_hosts - j - 1))]}
     for i in $(seq 0 $((num_dev - 1))); do
 
-  printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n port: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]} ${remote_ipaddr[i]} ${port[i]} 
-  
-  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i} 
+  printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n port: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]} ${remote_ipaddr[i]} ${port[i]}
+
+  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i}
 
         # D2D bandwidth
         ssh ${username}@${server} "${perftest_path}${benchmark} -d ${rdmadev[i]} -x 3 -q 2 --report_gbits --use_rocm=${rocm_dev[i]} -F -a -p ${startingport}" &
         sleep 1
   ssh ${username}@${client} "${perftest_path}${benchmark} -d ${rdmadev[i]} -x 3 -q 2 --report_gbits --use_rocm=${rocm_dev[i]} -F -a ${server} -p ${startingport}" 2>&1 | tee ${tag}_d2d_unidi.log &
-  sleep 1 
+  sleep 1
   startingport=$(($startingport+1))
     done
 done
@@ -104,8 +104,8 @@ for benchmark in ib_read_bw ib_write_bw ib_send_bw; do
   ssh ${username}@${client} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
     for i in $(seq 0 $((num_dev - 1))); do
         printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]}
-   
-  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i} 
+
+  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i}
         # H2H bandwidth
         ssh ${username}@${server} "${perftest_path}${benchmark} -d ${rdmadev[i]} -x 3 -q 2 --report_gbits -F -a -b" &
   sleep 2
@@ -149,8 +149,8 @@ for benchmark in ib_read_lat ib_write_lat ib_send_lat; do
   ssh ${username}@${client} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
     for i in $(seq 0 $((num_dev - 1))); do
         printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]}
- 
-  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i} 
+
+  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i}
 
         # H2H latency
         ssh ${username}@${server} "${perftest_path}/${benchmark} -d ${rdmadev[i]} -x 3 -F -a" &
@@ -170,8 +170,8 @@ for benchmark in ib_write_lat; do
   ssh ${username}@${client} "killall ib_send_lat ib_read_lat ib_write_lat ib_send_bw ib_read_bw ib_write_bw; sleep 3"
     for i in $(seq 0 $((num_dev - 1))); do
         printf "deviceinfo -- rdmadev: %s,\tlocal_ipaddr: %s,\trocm_dev: %s\n" ${rdmadev[i]} ${server} ${rocm_dev[i]}
- 
-  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i} 
+
+  tag=${benchmark}-${rdmadev[i]}-${server}-${client}-${rocm_dev[i]}-$(date +%Y%m%d-%H%M%S)-${i}
 
         # D2D latency
         ssh ${username}@${server} "${perftest_path}/${benchmark} -d ${rdmadev[i]} -x 3 --use_rocm=${rocm_dev[i]} -F -a" &

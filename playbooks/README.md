@@ -6,15 +6,19 @@ This directory groups Ansible playbooks by their primary function: Networking, I
 
 | Directory | Description |
 |-----------|-------------|
-| **[`networking`](networking/README.md)** | Fabric discovery, switch management, and network diagnostics. |
-| **[`install`](install/README.md)** | System installation, software upgrades, and user management. |
-| **[`test`](test/README.md)** | Performance benchmarking and health checks. |
-| **[`ops`](ops/README.md)** | Operational tasks (reboots, maintenance) - *if applicable*. |
-
-## Common Usage
+| **[`install`](install/README.md)** | OS provisioning, software stacks (ROCm/RCCL), and driver installation. |
+| **[`network`](network/README.md)** | Fabric management, switch configuration, and RDMA tuning. |
+| **[`test`](test/README.md)** | Validation suites and high-performance benchmarks. |
+| **[`monitor`](monitor/README.md)** | Status tracking, inventory discovery, and metrics gathering. |
+| **[`debug`](debug/README.md)** | Deep-dive hardware and network diagnostics. |
+| **[`ops`](ops/README.md)** | General maintenance tasks (syncing, shell commands, reboots). |
 
 Run a playbook with:
 ```bash
+# Using the smart alias (recommended)
+ap playbooks/<category>/<playbook_name>.yaml
+
+# Or standard ansible (must run from root)
 ansible-playbook playbooks/<category>/<playbook_name>.yaml
 ```
 

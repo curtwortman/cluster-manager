@@ -1,4 +1,4 @@
-# !/bin/bash
+#!/bin/bash
 
 TOKEN_BUCKET_SIZE=800000
 AI_RATE=160

@@ -1,0 +1,31 @@
+#!/bin/bash
+# .project_rc - Project-specific shell enhancements for Scaleout Utilities
+
+# "ap" = smart ansible-playbook
+# Automatically finds the project root and pivots there to run the playbook.
+# This ensures ansible.cfg is found and relative paths work from anywhere.
+ap() {
+    # Find the nearest directory containing 'ansible.cfg' (moving upwards)
+    local root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+
+    if [ -f "$root/ansible.cfg" ]; then
+        # Check if the first argument is a file path that exists relative to current dir
+        if [[ -f "$1" ]]; then
+            # Convert to absolute path so it works after we cd to root
+            local playbook_path=$(realpath "$1")
+            shift
+            (cd "$root" && ansible-playbook "$playbook_path" "$@")
+        else
+            # Otherwise just run normally from root
+            (cd "$root" && ansible-playbook "$@")
+        fi
+    else
+        echo "Error: No ansible.cfg found in git root. Falling back to standard ansible-playbook."
+        ansible-playbook "$@"
+    fi
+}
+
+# Export the function so subshells can use it
+export -f ap
+
+echo "Smart Alias 'ap' loaded. (Runs ansible-playbook from project root)"

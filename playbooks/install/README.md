@@ -14,8 +14,7 @@ Playbooks for managing software installation, updates, and system configuration 
 | `rocm_install.yaml` | Installs the AMD ROCm stack. |
 | `metrics_install.yaml` | Deploys monitoring agents (Prometheus, Grafana exporters). |
 | `server_setup.yaml` | Baseline server configuration (users, packages, tuning). |
-| `networking_install.yaml` | Builds and installs network stack (UCX, OMPI, RCCL). |
-| `networking_config.yaml` | IP address and route configuration (requires manual vars). |
+| `nvme_config.yaml` | Configuration and management for NVMe drives. |
 
 ## Usage & Tags
 

@@ -1,13 +1,13 @@
 #!/bin/bash
-# Usage: ./networking.sh [info|discovery|config|metrics|debug|all] (default: all)
+# Usage: ./network.sh [info|discovery|config|metrics|debug|all] (default: all)
 MODE=${1:-all}
 
 # Category definitions
-info="playbooks/networking/net_info.yaml playbooks/networking/switch_info.yaml"
-discovery="playbooks/networking/fabric_discovery.yaml"
-config="playbooks/networking/switch_config.yaml"
-metrics="playbooks/networking/switch_metrics.yaml"
-debug="playbooks/networking/net_debug.yaml playbooks/networking/switch_debug.yaml"
+info="playbooks/network/net_info.yaml playbooks/network/switch_info.yaml"
+discovery="playbooks/network/fabric_discovery.yaml"
+config="playbooks/network/switch_config.yaml"
+metrics="playbooks/network/switch_metrics.yaml"
+debug="playbooks/debug/net_debug.yaml playbooks/debug/switch_debug.yaml"
 
 LIST="info discovery metrics config debug"
 

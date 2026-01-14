@@ -31,7 +31,7 @@
 
     - name: Deploy scaleout network fact script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/scaleout_net.fact"
+        src: "{{ playbook_dir }}/../../scripts/network/scaleout_net.fact"
         dest: /etc/ansible/facts.d/scaleout_net.fact
         mode: '0755'
       become: yes
@@ -79,7 +79,7 @@
 
     - name: Copy Parser Script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/networking/sonic_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
 
@@ -207,7 +207,7 @@
 
     - name: Execute Fabric Discovery
       command: >
-        python3 {{ playbook_dir }}/../../scripts/networking/fabric_discovery.py
+        python3 {{ playbook_dir }}/../../scripts/network/fabric_discovery.py
         --input {{ local_results_dir }}/raw_data/hostvars_dump.json
         --output-dir {{ local_results_dir }}
       register: discovery_out
@@ -218,7 +218,7 @@
 
     - name: Execute Deep Dive Validation
       command: >
-        python3 {{ playbook_dir }}/../../scripts/networking/fabric_analyzer.py
+        python3 {{ playbook_dir }}/../../scripts/network/fabric_analyzer.py
         --features {{ local_results_dir }}/fabric_topology.json
         --output-dir {{ local_results_dir }}
       register: analyzer_out
@@ -229,7 +229,7 @@
 
     - name: Run Fabric Report Generator
       command: >
-        python3 {{ playbook_dir }}/../../scripts/networking/fabric_report.py
+        python3 {{ playbook_dir }}/../../scripts/network/fabric_report.py
         --topology {{ local_results_dir }}/fabric_topology.json
         --validation {{ local_results_dir }}/fabric_validation.json
         --output-dir {{ local_results_dir }}
@@ -241,7 +241,7 @@
 
     - name: Regenerate Dashboard with Validation Report
       command: >
-        python3 {{ playbook_dir }}/../../scripts/networking/fabric_dashboard.py
+        python3 {{ playbook_dir }}/../../scripts/network/fabric_dashboard.py
         --input {{ local_results_dir }}/fabric_topology.json
         --output-dir {{ local_results_dir }}
       register: dashboard_out
@@ -252,7 +252,7 @@
 
     - name: Generate Connection Details
       command: >
-        python3 {{ playbook_dir }}/../../scripts/networking/connection_breakdown.py
+        python3 {{ playbook_dir }}/../../scripts/network/connection_breakdown.py
         --input {{ local_results_dir }}/fabric_topology.json
       register: conn_breakdown_out
 

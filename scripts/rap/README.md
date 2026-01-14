@@ -7,8 +7,7 @@ This service automatically configures RDMA settings (DCQCN, ACS, and QoS) at sys
 Run the installation script:
 
 ```bash
-cd /path/to/XAI/POC/node_scripts
-sudo ./scripts/networking/rap/install-service.sh
+sudo ./scripts/rap/install-service.sh
 ```
 
 This will:
@@ -83,9 +82,9 @@ If the service fails:
 
 3. Test individual scripts manually:
    ```bash
-   sudo ./scripts/networking/rap/disable_acs.sh
-   sudo ./scripts/networking/rap/qos_config_pfc.sh
-   sudo ./scripts/networking/rap/dcqcn_config.sh
+   sudo ./scripts/rap/disable_acs.sh
+   sudo ./scripts/rap/qos_config_pfc.sh
+   sudo ./scripts/rap/dcqcn_config.sh
    ```
 
 4. Verify script permissions:

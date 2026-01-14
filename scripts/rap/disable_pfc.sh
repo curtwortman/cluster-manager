@@ -1,3 +1,4 @@
+#!/bin/bash
 ports=$(nicctl show port --brief | grep eth | awk '{print $1}')
 echo $ports
 for port in $ports

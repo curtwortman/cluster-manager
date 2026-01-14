@@ -3,15 +3,17 @@
 MODE=${1:-all}
 
 # Category definitions
-gpu="playbooks/install/gpu_debug.yaml"
-net="playbooks/networking/net_debug.yaml"
-switch="playbooks/networking/switch_debug.yaml"
+gpu="playbooks/debug/gpu_debug.yaml"
+net="playbooks/debug/net_debug.yaml"
+switch="playbooks/debug/switch_debug.yaml"
 
 LIST="gpu net switch"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do
-        [[ $MODE == "all" || $MODE == "$r" ]] && ansible-playbook ${!r}
+        if [[ "$MODE" == "all" || "$MODE" == "$r" ]]; then
+            for p in ${!r}; do ansible-playbook $p; done
+        fi
     done
 else
     echo "Usage: $0 [${LIST// /|}|all]"; exit 1

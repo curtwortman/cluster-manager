@@ -1,31 +1,33 @@
-# Test & Benchmark Scripts
+# Test & Benchmarking Scripts
 
-This directory contains scripts for benchmarking RDMA network performance, RCCL collective performance, and general InfiniBand verification.
+Scripts for running performance tests and validating cluster health.
 
-## Scripts
+## Available Scripts
 
-### Benchmark Orchestration
+### Benchmarks
 | Script | Description |
 |--------|-------------|
-| `run-rccl.sh` | Primary wrapper for running RCCL collective benchmarks (all_reduce, etc.). |
-| `test-rccl.sh` | Comprehensive suite runner for multiple RCCL tests. |
-| `run-ib.sh` | Wrapper for running InfiniBand/RDMA bandwidth/latency tests. |
-| `test-ib.sh` | Suite runner for IB verification tests. |
-| `run_rccl_test.sh` | Alternative wrapper for RCCL testing. |
+| `run-rccl.sh` | Run RCCL benchmarks (all_reduce, etc.). |
+| `test-rccl.sh` | Orchestrate comprehensive RCCL benchmark suites. |
+| `run-ib.sh` | Run InfiniBand bandwidth and latency tests. |
+| `test-ib.sh` | Orchestrate multiple IB verification tests. |
+| `run-rdma.sh` | Run RDMA performance matrix tests. |
+| `run-mpi.sh` | Generic wrapper for MPI jobs. |
+| `run_rccl_test.sh` | Alternative RCCL test wrapper. |
+| `pPerftest.sh` | Performance test wrapper with structured logging. |
+| `arp-rccl-test.sh` | ARP-specific RCCL test configuration. |
 
-### Configuration & Setup
+### Functional Validation
 | Script | Description |
 |--------|-------------|
-| `setup_env.sh` | Exports necessary environment variables (MPI, ROCm, RCCL paths). Source this script before running tests manually. |
-| `config-perf.sh` | Applies system-level performance tunings (CPU governor, memory settings). |
+| `agfhc_test.sh` | Run AMD GPU Fabric Health Check (AGFHC) functional test. |
+| `client.sh` | Simple RDMA client test script. |
+| `server.sh` | Simple RDMA server test script. |
 
-### Diagnostics & Validation
+### Utilities
 | Script | Description |
 |--------|-------------|
-| `rccl_diag.sh` | Collects deep system diagnostics (PCIe, NUMA, GPU state) relevant to RCCL performance. |
-| [`rccl_minimal.sh`](rccl_minimal.sh) | Minimal RCCL validation runner |
-| [`plot-rccl.py`](plot-rccl.py) | Generates plots from RCCL benchmark JSON output. |
-
-## Documentation
-
-- **Testing Guide**: [`AINIC_TEST.md`](../../docs/AINIC_TEST.md)
+| `setup_env.sh` | Set environment variables for benchmarks. |
+| `config-perf.sh` | Apply runtime performance optimizations. |
+| `plot-rccl.py` | Generate performance plots from benchmark data. |
+| `rccl_exec.sh` | Execute RCCL tests with environment preparation. |

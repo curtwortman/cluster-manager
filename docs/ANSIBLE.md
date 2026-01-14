@@ -14,7 +14,7 @@ This repository relies heavily on Ansible for infrastructure-as-code automation.
 The inventory defines *where* Ansible runs.
 - **Source**: `config/inventory.ini` (symlinked from `local-inventory.ini`).
 - **Main Group**: `[node_servers]` targets your compute/AI nodes.
-- **Helper Groups**: `[switch_servers]` for network switches, `[amd_servers]` as an alias for GPU tasks.
+- **Helper Groups**: `[switch_servers]` for network switches, `[bmc_servers]` for BMC management access.
 
 ### Playbooks
 Playbooks define *what* Ansible does.

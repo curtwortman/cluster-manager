@@ -1,3 +1,4 @@
+#!/bin/bash
 #export HPCX_HOME=/root/hpcx-v2.23-gcc-inbox-ubuntu22.04-cuda12-x86_64
 #source $HPCX_HOME/hpcx-init.sh
 #hpcx_load
