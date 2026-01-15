@@ -33,4 +33,4 @@ For detailed guides, refer to [`docs/README.md`](../docs/README.md).
 
 - **Switch Guide**: [`SWITCH_GUIDE.md`](../docs/SWITCH_GUIDE.md)
 - **Fabric Discovery**: [`FABRIC_DISCOVERY.md`](../docs/FABRIC_DISCOVERY.md)
-- **Host Networking**: [`NET_DEBUG.md`](../docs/NET_DEBUG.md)
+- **Host Networking**: [`NIC_DEBUG.md`](../docs/NIC_DEBUG.md)

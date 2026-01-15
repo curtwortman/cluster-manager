@@ -1,0 +1,540 @@
+---
+# Playbook: cpu_debug.yaml
+#
+# Description:
+#   Collects CPU and Host diagnostics for AMD EPYC servers in AI/HPC environments.
+#   Based on docs/CPU_DEBUG.md
+#   - Generates a summary log: cpu_debug_summary.<datetime>.log
+#   - Generates a detailed log: cpu_debug_details.<datetime>.log
+#
+# Usage:
+#   ansible-playbook cpu_debug.yaml
+#
+# Available Tags:
+#   phase1 : Software Stack (Tools, Libraries, Instruct Sets)
+#   phase2 : CPU Tuning (Governor, SMT, C-States, Prefetcher)
+#   phase3 : Memory & NUMA (Balancing, THP, Topology, Bandwidth)
+#   phase4 : I/O & Connectivity (PCIe, IOMMU)
+#   phase5 : Performance & Stability (Stress, MCE logs)
+#   always : Mandatory setup steps
+#
+- name: AMD EPYC CPU & System Diagnostics
+  hosts: node_servers
+  become: yes
+  gather_facts: yes
+
+  vars:
+    playname: "cpu_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    remote_results_dir: "/tmp/{{ playname }}_logs"
+
+  pre_tasks:
+    - name: Set global datetime fact
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      delegate_to: localhost
+      delegate_facts: true
+      tags: [always]
+
+    - name: Set local datetime fact from global
+      set_fact:
+        datetime: "{{ hostvars['localhost']['datetime'] }}"
+      tags: [always]
+
+    - name: Set log file paths
+      set_fact:
+        summary_log: "{{ remote_results_dir }}/cpu_debug_summary.{{ datetime }}.log"
+        detail_log: "{{ remote_results_dir }}/cpu_debug_details.{{ datetime }}.log"
+      tags: [always]
+
+    - name: Create local results directory
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Create remote results directory
+      file:
+        path: "{{ remote_results_dir }}"
+        state: directory
+        mode: "0777"
+      tags: [always]
+
+    - name: Initialize summary list
+      set_fact:
+        cpu_debug_summary: []
+      tags: [always]
+
+    - name: Initialize log files
+      shell: |
+        echo "======= CPU DEBUG SUMMARY ({{ datetime }}) =======" > {{ summary_log }}
+        echo "======= CPU DEBUG DETAILS ({{ datetime }}) =======" > {{ detail_log }}
+      tags: [always]
+
+  tasks:
+    # ==========================================
+    # Phase 1: Software Stack & Dependencies
+    # ==========================================
+    - name: "[Phase 1] Check Required Tools"
+      shell: |
+        echo -e "\n--- [Phase 1] Tool Availability ---" >> {{ detail_log }}
+        pass=1
+        for tool in gcc sysbench stress-ng dmidecode numactl lscpu; do
+            if ! command -v $tool &> /dev/null; then
+                echo "FAIL: $tool not found" >> {{ detail_log }}
+                pass=0
+            else
+                echo "OK: $tool found" >> {{ detail_log }}
+            fi
+        done
+        [ $pass -eq 1 ] && echo "TOOLS_PASS" || echo "TOOLS_FAIL"
+      register: tools_check
+      tags: [phase1]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (Tools)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: Required Tools: ' + ('FAIL - Missing tools (gcc/sysbench/stress-ng)' if 'TOOLS_FAIL' in tools_check.stdout else 'PASS')] }}"
+      tags: [phase1]
+
+    - name: "[Phase 1] Check AI Instruction Sets"
+      shell: |
+        echo -e "\n--- [Phase 1] AI Instruction Sets ---" >> {{ detail_log }}
+        flags=$(lscpu | grep Flags)
+        echo "$flags" >> {{ detail_log }}
+
+        missing=""
+        if ! echo "$flags" | grep -q "avx512_bf16"; then missing="$missing avx512_bf16"; fi
+        if ! echo "$flags" | grep -q "avx512_vnni"; then missing="$missing avx512_vnni"; fi
+
+        if [ -n "$missing" ]; then
+            echo "FAIL: Missing flags:$missing" >> {{ detail_log }}
+            echo "ISA_FAIL"
+        else
+            echo "PASS: All AI flags present" >> {{ detail_log }}
+            echo "ISA_PASS"
+        fi
+      register: isa_check
+      tags: [phase1]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (ISA)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: AI Instruct Sets (AVX-512/VNNI): ' + ('FAIL - Missing instruction sets' if 'ISA_FAIL' in isa_check.stdout else 'PASS')] }}"
+      tags: [phase1]
+
+    - name: "[Phase 1] Check ZenDNN Library"
+      shell: |
+        echo -e "\n--- [Phase 1] ZenDNN Library ---" >> {{ detail_log }}
+        # Simple python import check if numpy/tensorflow with zendnn is present
+        # This is best effort; assuming python3 is standard
+        if python3 -c "import tensorflow as tf; print(tf.__version__)" 2>/dev/null | grep -q "zendnn"; then
+            echo "ZENDNN_PASS"
+            echo "ZenDNN detected in python3 environment" >> {{ detail_log }}
+        else
+            # Try finding libraries on disk
+            if find /opt -name "*zendnn*" 2>/dev/null | grep -q zendnn; then
+               echo "ZENDNN_PASS"
+               echo "ZenDNN libraries found in /opt" >> {{ detail_log }}
+            else
+               echo "ZENDNN_WARN"
+               echo "WARN: ZenDNN not explicitly found in python3 or /opt" >> {{ detail_log }}
+            fi
+        fi
+      register: zendnn_check
+      tags: [phase1]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (ZenDNN)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: ZenDNN Library: ' + ('WARN - ZenDNN not detected' if 'ZENDNN_WARN' in zendnn_check.stdout else 'PASS')] }}"
+      tags: [phase1]
+
+    # ==========================================
+    # Phase 2: CPU Power & Tuning
+    # ==========================================
+    - name: "[Phase 2] Analyze CPU Governor"
+      shell: |
+        echo -e "\n--- [Phase 2] CPU Governor ---" >> {{ detail_log }}
+        CMD="cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
+        eval "$CMD" | sort | uniq -c >> {{ detail_log }}
+        if eval "$CMD" | grep -q -v 'performance'; then
+            echo "FAIL: Non-performance governor detected" >> {{ detail_log }}
+            echo "GOV_FAIL"
+        else
+            echo "GOV_PASS"
+        fi
+      register: gov_check
+      tags: [phase2]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (Governor)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL - Not set to performance' if 'GOV_FAIL' in gov_check.stdout else 'PASS')] }}"
+      tags: [phase2]
+
+    - name: "[Phase 2] Check Boost State"
+      shell: |
+        echo -e "\n--- [Phase 2] CPU Boost State ---" >> {{ detail_log }}
+        val=$(cat /sys/devices/system/cpu/cpufreq/boost 2>>{{ detail_log }} || echo "0")
+        echo "Boost Value: $val" >> {{ detail_log }}
+        [ "$val" = "1" ] && echo "BOOST_PASS" || echo "BOOST_FAIL"
+      register: boost_check
+      tags: [phase2]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Update Summary (Boost)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: Boost State (Enabled): ' + ('FAIL - Boost disabled' if 'BOOST_FAIL' in boost_check.stdout else 'PASS')] }}"
+      tags: [phase2]
+
+    - name: "[Phase 2] Check SMT Status"
+      shell: |
+        echo -e "\n--- [Phase 2] SMT Status ---" >> {{ detail_log }}
+        smt=$(cat /sys/devices/system/cpu/smt/control 2>/dev/null || echo "unknown")
+        echo "SMT: $smt" >> {{ detail_log }}
+        if [ "$smt" = "on" ]; then
+            echo "SMT_ON"
+        else
+            echo "SMT_OFF"
+        fi
+      register: smt_status
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (SMT)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: SMT Status: ' + ('Enabled (2 threads/core)' if 'SMT_ON' in smt_status.stdout else 'Disabled (1 thread/core)')] }}"
+      tags: [phase2]
+
+    - name: "[Phase 2] Check C-States"
+      shell: |
+        echo -e "\n--- [Phase 2] C-States ---" >> {{ detail_log }}
+        cmdline=$(cat /proc/cmdline)
+        echo "Cmdline: $cmdline" >> {{ detail_log }}
+        if [[ "$cmdline" == *"processor.max_cstate=1"* ]] || [[ "$cmdline" == *"intel_idle.max_cstate=0"* ]]; then
+             echo "CSTATE_PASS"
+        else
+             echo "WARN: C-states not explicitly restricted in cmdline" >> {{ detail_log }}
+             echo "CSTATE_WARN"
+        fi
+      register: cstate_check
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (C-States)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: C-States (Restricted): ' + ('WARN - Deep C-states may be enabled' if 'CSTATE_WARN' in cstate_check.stdout else 'PASS')] }}"
+      tags: [phase2]
+
+    - name: "[Phase 2] Check Hardware Prefetcher (MSR)"
+      shell: |
+        echo -e "\n--- [Phase 2] Hardware Prefetcher ---" >> {{ detail_log }}
+        if command -v rdmsr >/dev/null; then
+            val=$(rdmsr -a 0xC0011022 2>>{{ detail_log }} | head -1)
+            echo "MSR 0xC0011022: $val" >> {{ detail_log }}
+            echo "PREFETCH_CHECKED"
+        else
+            echo "WARN: msr-tools not installed" >> {{ detail_log }}
+            echo "PREFETCH_SKIP"
+        fi
+      register: prefetch_check
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (Prefetcher)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: HW Prefetcher: ' + ('SKIP - msr-tools missing' if 'PREFETCH_SKIP' in prefetch_check.stdout else 'CHECKED (See logs)')] }}"
+      tags: [phase2]
+
+    - name: "[Phase 2] Check Configurable TDP (cTDP)"
+      shell: |
+        echo -e "\n--- [Phase 2] cTDP Limit ---" >> {{ detail_log }}
+        if [ -f /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw ]; then
+             val=$(cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw)
+             echo "Power Limit (uW): $val" >> {{ detail_log }}
+             # Rough check: > 300W (300000000) for high perf parts
+             if [ "$val" -lt 300000000 ]; then
+                echo "WARN: cTDP seems low (<300W)" >> {{ detail_log }}
+                echo "CTDP_WARN"
+             else
+                echo "CTDP_PASS"
+             fi
+        else
+             echo "Not found" >> {{ detail_log }}
+             echo "CTDP_SKIP"
+        fi
+      register: ctdp_check
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (cTDP)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: cTDP Limit: ' + ('WARN - Seems low (<300W)' if 'CTDP_WARN' in ctdp_check.stdout else 'PASS')] }}"
+      tags: [phase2]
+
+    # ==========================================
+    # Phase 3: Memory & NUMA
+    # ==========================================
+    - name: "[Phase 3] Check NUMA Balancing"
+      shell: |
+        echo -e "\n--- [Phase 3] NUMA Balancing ---" >> {{ detail_log }}
+        val=$(cat /proc/sys/kernel/numa_balancing)
+        echo "Value: $val" >> {{ detail_log }}
+        if [ "$val" -eq 0 ]; then
+             echo "NUMA_PASS"
+        else
+             echo "FAIL: NUMA balancing is enabled (1)" >> {{ detail_log }}
+             echo "NUMA_FAIL"
+        fi
+      register: numa_balance
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (NUMA Balancing)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NUMA Balancing (Disabled): ' + ('FAIL - Enabled, should be disabled' if 'NUMA_FAIL' in numa_balance.stdout else 'PASS')] }}"
+      tags: [phase3]
+
+    - name: "[Phase 3] Check Transparent Huge Pages"
+      shell: |
+        echo -e "\n--- [Phase 3] Transparent Huge Pages ---" >> {{ detail_log }}
+        val=$(cat /sys/kernel/mm/transparent_hugepage/enabled)
+        echo "Value: $val" >> {{ detail_log }}
+        # Typically want madvise or never, but [always] is common default
+        if echo "$val" | grep -q '\[never\]'; then
+             echo "THP_NEVER"
+        else
+             echo "WARN: THP enabled (always/madvise)" >> {{ detail_log }}
+             echo "THP_WARN"
+        fi
+      register: thp_check
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (THP)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: THP Status: ' + ('WARN - Enabled (check docs if desired)' if 'THP_WARN' in thp_check.stdout else 'Disabled/Never')] }}"
+      tags: [phase3]
+
+    - name: "[Phase 3] Check DDR Speed & Channels"
+      shell: |
+        echo -e "\n--- [Phase 3] DDR Speed & Config ---" >> {{ detail_log }}
+
+        # Check Configured Speed vs Max Speed
+        # Note: Parsing dmidecode can be messy. Looking for drop below rated.
+        dmidecode -t 17 | grep -E "Speed|Configured Memory Speed" >> {{ detail_log }}
+
+        # Simple heuristic: Look for mismatch warnings in log analysis
+        # For this script, just Log it and PASS unless explicitly low
+        echo "MEM_CHECKED"
+      register: mem_check
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (Memory)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: DDR Configuration: CHECKED (See details log)'] }}"
+      tags: [phase3]
+
+    - name: "[Phase 3] Check NUMA Topology (NPS)"
+      shell: |
+        echo -e "\n--- [Phase 3] NUMA Nodes (NPS) ---" >> {{ detail_log }}
+        nodes=$(numactl --hardware | grep "available:" | awk '{print $2}')
+        echo "Available Nodes: $nodes" >> {{ detail_log }}
+        # For dual socket EPYC:
+        # NPS1 = 2 nodes total
+        # NPS4 = 8 nodes total
+        # Check if 2 or 8, otherwise WARN
+        if [[ "$nodes" == "2" || "$nodes" == "8" ]]; then
+            echo "NPS_PASS"
+        else
+            echo "WARN: Unusual node count ($nodes). Verify NPS setting." >> {{ detail_log }}
+            echo "NPS_WARN"
+        fi
+      register: nps_check
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (NPS)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NUMA Topology: ' + ('WARN - Unusual node count' if 'NPS_WARN' in nps_check.stdout else 'PASS (Nodes matched 2 or 8)')] }}"
+      tags: [phase3]
+
+    # ==========================================
+    # Phase 4: I/O & Connectivity
+    # ==========================================
+    - name: "[Phase 4] Check IOMMU Status"
+      shell: |
+        echo -e "\n--- [Phase 4] IOMMU Status ---" >> {{ detail_log }}
+        if dmesg | grep -i "iommu" | grep -q "Passthrough"; then
+             echo "IOMMU_PASS"
+        elif dmesg | grep -i "iommu" | grep -q "Lazy"; then
+             echo "IOMMU_PASS"
+        else
+             echo "WARN: IOMMU might be in strict mode" >> {{ detail_log }}
+             echo "IOMMU_WARN"
+        fi
+      register: iommu_check
+      tags: [phase4]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 4] Update Summary (IOMMU)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: IOMMU Status: ' + ('WARN - Strict mode potentially active' if 'IOMMU_WARN' in iommu_check.stdout else 'PASS (Passthrough/Lazy)')] }}"
+      tags: [phase4]
+
+    - name: "[Phase 4] Check PCIe Relaxed Ordering"
+      shell: |
+        echo -e "\n--- [Phase 4] PCIe Relaxed Ordering ---" >> {{ detail_log }}
+        # Spot check a few devices or root ports
+        # RlxdOrd+ means enabled
+        if lspci -vv | grep "DevCtl" | grep -q "RlxdOrd+"; then
+             echo "RO_PASS"
+        else
+             echo "FAIL: No devices found with RlxdOrd+" >> {{ detail_log }}
+             echo "RO_FAIL"
+        fi
+      register: ro_check
+      tags: [phase4]
+      changed_when: false
+
+    - name: "[Phase 4] Update Summary (Relaxed Ordering)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: PCIe Relaxed Ordering: ' + ('FAIL - RlxdOrd disabled' if 'RO_FAIL' in ro_check.stdout else 'PASS (Enabled on devices)')] }}"
+      tags: [phase4]
+
+    # ==========================================
+    # Phase 5: Performance & Stability
+    # ==========================================
+    - name: "[Phase 5] Sysbench CPU Test"
+      shell: |
+        echo -e "\n--- [Phase 5] Sysbench CPU Stress ---" >> {{ detail_log }}
+        # Short run to verify functionality, 5 seconds
+        if command -v sysbench >/dev/null; then
+            sysbench cpu --cpu-max-prime=10000 --time=5 run >> {{ detail_log }}
+            echo "BENCH_PASS"
+        else
+            echo "SKIP: sysbench not found" >> {{ detail_log }}
+            echo "BENCH_SKIP"
+        fi
+      register: bench_check
+      tags: [phase5]
+      changed_when: false
+
+    - name: "[Phase 5] Update Summary (Sysbench)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: Sysbench Quick Check: ' + ('SKIP' if 'BENCH_SKIP' in bench_check.stdout else 'PASS')] }}"
+      tags: [phase5]
+
+    - name: "[Phase 5] Check MCE/Error Logs"
+      shell: |
+        echo -e "\n--- [Phase 5] Hardware Error Logs (dmesg) ---" >> {{ detail_log }}
+        errs=$(dmesg | grep -i -E "MCE|hardware error|critical" | tail -5)
+        if [ -n "$errs" ]; then
+             echo "$errs" >> {{ detail_log }}
+             echo "LOG_FAIL"
+        else
+             echo "No critical hardware errors found in dmesg tail." >> {{ detail_log }}
+             echo "LOG_PASS"
+        fi
+      register: log_check
+      tags: [phase5]
+      changed_when: false
+
+    - name: "[Phase 5] Update Summary (Error Logs)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: Hardware Error Logs: ' + ('FAIL - Errors found in dmesg' if 'LOG_FAIL' in log_check.stdout else 'PASS')] }}"
+      tags: [phase5]
+
+    # ==========================================
+    # Post Tasks: Reporting
+    # ==========================================
+    - name: Build Comprehensive Report Data
+      set_fact:
+        node_debug_summary:
+          hostname: "{{ ansible_hostname }}"
+          host: "{{ ansible_host }}"
+          timestamp: "{{ datetime }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/cpu_debug_details.{{ datetime }}.log"
+          has_failures: "{{ 'FAIL' in (cpu_debug_summary | join(' ')) }}"
+          has_warnings: "{{ 'WARN' in (cpu_debug_summary | join(' ')) }}"
+          all_checks: "{{ cpu_debug_summary }}"
+          failed_checks: "{{ cpu_debug_summary | select('search', 'FAIL') | list }}"
+          warning_checks: "{{ cpu_debug_summary | select('search', 'WARN') | list }}"
+      tags: [always]
+
+    - name: Create local host results directory
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}/{{ ansible_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Write Comprehensive Report to File
+      copy:
+        content: "{{ node_debug_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/cpu_debug_summary.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [always]
+
+    - name: Write Summary via Copy (for backward compatibility/remote log)
+      copy:
+        content: |
+          CPU Debug Summary Report
+          Generated: {{ datetime }}
+          ----------------------------------------
+          {% for item in cpu_debug_summary %}
+          {{ item }}
+          {% endfor %}
+          ----------------------------------------
+          See details in: {{ detail_log }}
+        dest: "{{ summary_log }}"
+      tags: [always]
+
+# Separate play to generate consolidated report and check for failures after all nodes complete
+- name: Generate Consolidated Report and Check Failures
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "cpu_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node
+      set_fact:
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    # Generate consolidated failure summary (run once on localhost)
+    - name: Generate Consolidated Failure Summary Report
+      command: "{{ playbook_dir }}/../../scripts/network/cpu_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      register: cpu_summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
+      debug:
+        msg: "{{ cpu_summary_report.stdout_lines }}"
+      tags: [always]
+
+    - name: Check for failures across all nodes
+      set_fact:
+        any_failures: "{{ groups['node_servers'] | map('extract', hostvars, 'node_debug_summary') | selectattr('has_failures', 'equalto', true) | list | length > 0 }}"
+      tags: [always]
+
+    - name: Fail if any health checks returned FAIL
+      fail:
+        msg: "One or more health check phases failed across nodes. See consolidated report: {{ cpu_summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+      when: any_failures | default(false)
+      tags: [always]

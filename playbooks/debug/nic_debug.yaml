@@ -1,5 +1,5 @@
 ---
-# Playbook: net_debug.yaml
+# Playbook: nic_debug.yaml
 #
 # Description:
 #   Collects networking info for AMD Pollara NIC RDMA clusters.
@@ -8,8 +8,8 @@
 #   - Dumps full command outputs to a log file in results/.
 #
 # Usage:
-#   ansible-playbook net_debug.yaml                     # Run all checks
-#   ansible-playbook net_debug.yaml --tags clear        # Reset NIC statistics
+#   ansible-playbook nic_debug.yaml                     # Run all checks
+#   ansible-playbook nic_debug.yaml --tags clear        # Reset NIC statistics
 #
 # Available Tags:
 #   clear             : Reset NIC port statistics (counters)
@@ -27,7 +27,7 @@
   gather_facts: yes
 
   vars:
-    playname: "net_debug"
+    playname: "nic_debug"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
     remote_results_dir: "/tmp/{{ playname }}_logs"
     expected_speed: "400G"
@@ -48,7 +48,7 @@
 
     - name: Set log file paths
       set_fact:
-        detail_log: "{{ remote_results_dir }}/net_debug_details.{{ datetime }}.log"
+        detail_log: "{{ remote_results_dir }}/nic_debug_details.{{ datetime }}.log"
       tags: [always]
 
     - name: Create local results directory
@@ -89,7 +89,7 @@
 
     - name: Initialize summary fact
       set_fact:
-        net_debug_summary: []
+        nic_debug_summary: []
       tags: [always]
 
     - name: Initialize detail log
@@ -138,7 +138,7 @@
 
     - name: "[Phase 1] Update Summary (Stack)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + ('FAIL - RCCL missing, install ROCm/RCCL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + ('FAIL - RCCL missing, install ROCm/RCCL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
       tags: [phase1, env]
       when: stack_check.stdout is defined
 
@@ -183,7 +183,7 @@
 
     - name: "[Phase 1] Update Summary (Ionic)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + ('FAIL - driver not loaded, check installation' if 'IONIC_FAIL' in ionic_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + ('FAIL - driver not loaded, check installation' if 'IONIC_FAIL' in ionic_check.stdout else 'PASS')] }}"
       tags: [phase1, modules]
       when: ionic_check.stdout is defined
 
@@ -229,7 +229,7 @@
 
     - name: "[Phase 1] Update Summary (TAWK-IPC)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + ('FAIL - DKMS not installed, check tawk-ipc package' if 'TAWK_FAIL' in tawk_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + ('FAIL - DKMS not installed, check tawk-ipc package' if 'TAWK_FAIL' in tawk_check.stdout else 'PASS')] }}"
       tags: [phase1, modules]
       when: tawk_check.stdout is defined
 
@@ -315,7 +315,7 @@
 
     - name: "[Phase 1] Update Summary (Ulimits)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL - incorrect limits, check /etc/security/limits.conf' if ulimit_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL - incorrect limits, check /etc/security/limits.conf' if ulimit_check.rc != 0 else 'PASS')] }}"
       tags: [phase1, system]
       when: ulimit_check.rc is defined
 
@@ -378,7 +378,7 @@
 
     - name: "[Phase 1] Update Summary (NIC Profile)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 1: NIC Profile Mode: ' + nic_profile] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: NIC Profile Mode: ' + nic_profile] }}"
       tags: [phase1, profile]
       when: nic_profile_check.stdout is defined
 
@@ -404,7 +404,7 @@
         CMD="lspci -d 1dd8: -vvv"
         echo "CMD: $CMD" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep -E "LnkSta.*Speed [^1]6GT/s|LnkSta.*Width [^x]16"
+        eval "$CMD" | grep "LnkSta:" | grep -v "Speed 16GT/s, Width x16"
       register: pcie_check
       tags: [phase2, pcie]
       changed_when: false
@@ -435,7 +435,7 @@
 
     - name: "[Phase 2] Update Summary (PCIe)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Link (Gen4 x16): ' + ('FAIL - not Gen4 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Link (Gen4 x16): ' + ('FAIL - not Gen4 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
       tags: [phase2, pcie]
       when: pcie_check.stdout is defined
 
@@ -476,7 +476,7 @@
 
     - name: "[Phase 2] Update Summary (NUMA)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled, disable in kernel params' if 'NUMA_FAIL' in numa_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled, disable in kernel params' if 'NUMA_FAIL' in numa_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
       when: numa_check.stdout is defined
 
@@ -521,7 +521,7 @@
 
     - name: "[Phase 2] Update Summary (ACS)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + ('FAIL - ACS enabled, disable with kernel param' if acs_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + ('FAIL - ACS enabled, disable with kernel param' if acs_check.rc != 0 else 'PASS')] }}"
       tags: [phase2, pcie]
       when: acs_check.rc is defined
 
@@ -565,7 +565,7 @@
 
     - name: "[Phase 2] Update Summary (Governor)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL - not performance mode, set governor=performance' if governor_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL - not performance mode, set governor=performance' if governor_check.stdout != '' else 'PASS')] }}"
       tags: [phase2, system]
       when: governor_check.stdout is defined
 
@@ -605,7 +605,7 @@
 
     - name: "[Phase 2] Update Summary (THP)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + ('WARN - THP enabled, recommend disabling for RDMA' if 'THP_WARN' in thp_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + ('WARN - THP enabled, recommend disabling for RDMA' if 'THP_WARN' in thp_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
       when: thp_check.stdout is defined
 
@@ -685,7 +685,7 @@
 
     - name: "[Phase 2] Update Summary (PCIe Advanced)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' ~ ('FAIL - relaxed ordering disabled, check BIOS' if pcie_adv_check.rc != 0 else ('WARN - MPS/MRRS suboptimal, check PCIe tuning' if 'PCIE_WARN' in pcie_adv_check.stdout else 'PASS'))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' ~ ('FAIL - relaxed ordering disabled, check BIOS' if pcie_adv_check.rc != 0 else ('WARN - MPS/MRRS suboptimal, check PCIe tuning' if 'PCIE_WARN' in pcie_adv_check.stdout else 'PASS'))] }}"
       tags: [phase2, pcie]
       when: pcie_adv_check.rc is defined
 
@@ -777,13 +777,13 @@
 
     - name: "[Phase 2] Update Summary (ASPM)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + ('FAIL - ASPM enabled, causes latency, disable' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + ('FAIL - ASPM enabled, causes latency, disable' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] }}"
       tags: [phase2, pcie]
       when: aspm_check.stdout is defined
 
     - name: "[Phase 2] Update Summary (SMT)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + ('WARN - SMT enabled, disable for HPC workloads' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + ('WARN - SMT enabled, disable for HPC workloads' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
       tags: [phase2, system]
       when: smt_check.stdout is defined
 
@@ -829,7 +829,7 @@
 
     - name: "[Phase 3] Update Summary (NIC Link)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Links (UP): ' + ('FAIL - ports down, check cables/transceivers' if port_status.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Links (UP): ' + ('FAIL - ports down, check cables/transceivers' if port_status.stdout != '' else 'PASS')] }}"
       tags: [phase3, nic]
       when: port_status.stdout is defined
 
@@ -876,7 +876,7 @@
 
     - name: "[Phase 3] Update Summary (NIC Speed)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL - speed mismatch, check link negotiation' if speed_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL - speed mismatch, check link negotiation' if speed_check.stdout != '' else 'PASS')] }}"
       tags: [phase3, nic]
       when: speed_check.stdout is defined
 
@@ -929,7 +929,7 @@
 
     - name: "[Phase 3] Update Summary (Ethernet MTU)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ ('FAIL - MTU < 9000, set jumbo frames' if eth_mtu_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ ('FAIL - MTU < 9000, set jumbo frames' if eth_mtu_check.rc != 0 else 'PASS')] }}"
       tags: [phase3, nic]
       when: eth_mtu_check.rc is defined
 
@@ -1020,7 +1020,7 @@
 
     - name: "[Phase 3] Update Summary (MTU)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' ~ ('FAIL - active_mtu < 4096, check RDMA config' if mtu_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' ~ ('FAIL - active_mtu < 4096, check RDMA config' if mtu_check.rc != 0 else 'PASS')] }}"
       tags: [phase3, nic]
       when: mtu_check.rc is defined
 
@@ -1081,7 +1081,7 @@
 
     - name: "[Phase 3] Update Summary (Auto-Negotiation)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' ~ ('WARN - autoneg enabled, disable for stability' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' ~ ('WARN - autoneg enabled, disable for stability' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
       tags: [phase3, nic]
       when: an_check.stdout is defined
 
@@ -1122,7 +1122,7 @@
 
     - name: "[Phase 3] Update Summary (RDMA Status)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: RDMA Device State (Active): ' + ('FAIL - RDMA not active, check ibstat/drivers' if rdma_status.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Device State (Active): ' + ('FAIL - RDMA not active, check ibstat/drivers' if rdma_status.stdout != '' else 'PASS')] }}"
       tags: [phase3, rdma]
       when: rdma_status.stdout is defined
 
@@ -1162,7 +1162,7 @@
 
     - name: "[Phase 3] Update Summary (Firmware)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Firmware Consistency: ' + ('FAIL - firmware mismatch, upgrade all NICs' if fw_count.stdout != '1' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Firmware Consistency: ' + ('FAIL - firmware mismatch, upgrade all NICs' if fw_count.stdout != '1' else 'PASS')] }}"
       tags: [phase3, nic]
       when: fw_count.stdout is defined
 
@@ -1235,7 +1235,7 @@
 
     - name: "[Phase 3] Update Summary (Policy Routing)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Policy Routing (SBR): ' + ('INFO - ' + (sbr_check.stdout.split(':')[1] if ':' in sbr_check.stdout else '0') + ' custom rules configured' if 'SBR_CONFIGURED' in sbr_check.stdout else 'INFO - no SBR, using standard routing')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Policy Routing (SBR): ' + ('INFO - ' + (sbr_check.stdout.split(':')[1] if ':' in sbr_check.stdout else '0') + ' custom rules configured' if 'SBR_CONFIGURED' in sbr_check.stdout else 'INFO - no SBR, using standard routing')] }}"
       tags: [phase3, routing]
       when: sbr_check.stdout is defined
 
@@ -1332,7 +1332,7 @@
 
     - name: "[Phase 3] Update Summary (Transceiver Temperature)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 3: Transceiver Temperature (Exp: <60C | Cur: ' ~ (temp_check.stdout | regex_findall('MAX_TEMP:(\\d+)') | first | default('unknown')) ~ 'C): ' ~ (('FAIL - >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - 60-64C range' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Transceiver Temperature (Exp: <60C | Cur: ' ~ (temp_check.stdout | regex_findall('MAX_TEMP:(\\d+)') | first | default('unknown')) ~ 'C): ' ~ (('FAIL - >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - 60-64C range' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
       tags: [phase3, nic]
       when: temp_check.stdout is defined
 
@@ -1461,7 +1461,7 @@
 
     - name: "[Phase 4] Update Summary (Port Errors - Mode-Aware)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Port Errors/Drops/PFC (' + nic_profile + '): ' + (('FAIL - drops in RDMA mode' if 'RDMA_DROPS_FAIL' in port_errors.stdout else 'PASS') if port_errors.rc != 0 else (('WARN - PFC activity in ' + ('UEC mode' if 'UEC_PFC_WARN' in port_errors.stdout else 'RDMA mode')) if ('UEC_PFC_WARN' in port_errors.stdout or 'RDMA_PFC_WARN' in port_errors.stdout) else ('INFO - drops tolerated in UEC' if 'UEC_DROPS_INFO' in port_errors.stdout else 'PASS')))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Port Errors/Drops/PFC (' + nic_profile + '): ' + (('FAIL - drops in RDMA mode' if 'RDMA_DROPS_FAIL' in port_errors.stdout else 'PASS') if port_errors.rc != 0 else (('WARN - PFC activity in ' + ('UEC mode' if 'UEC_PFC_WARN' in port_errors.stdout else 'RDMA mode')) if ('UEC_PFC_WARN' in port_errors.stdout or 'RDMA_PFC_WARN' in port_errors.stdout) else ('INFO - drops tolerated in UEC' if 'UEC_DROPS_INFO' in port_errors.stdout else 'PASS')))] }}"
       tags: [phase4, performance]
       when: port_errors.rc is defined
 
@@ -1517,7 +1517,7 @@
 
     - name: "[Phase 4] Update Summary (Signal Integrity)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL - uncorrectable FEC errors, check cables' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL - uncorrectable FEC errors, check cables' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
       tags: [phase4, signal]
       when: fec_check.stdout is defined
 
@@ -1616,7 +1616,7 @@
 
     - name: "[Phase 4] Update Summary (Bad/Truncated Frames)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: Bad/Truncated Frames (BAD/TRUNCATED): ' ~ ('FAIL - bad/truncated frames detected, check cables/transceivers' if bad_frames_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Bad/Truncated Frames (BAD/TRUNCATED): ' ~ ('FAIL - bad/truncated frames detected, check cables/transceivers' if bad_frames_check.rc != 0 else 'PASS')] }}"
       tags: [phase4, signal]
       when: bad_frames_check.rc is defined
 
@@ -1708,13 +1708,13 @@
 
     - name: "[Phase 4] Update Summary (dmesg)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN - PCIe errors in dmesg, check hardware' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN - PCIe errors in dmesg, check hardware' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] }}"
       tags: [phase4, pcie]
       when: dmesg_check.stdout is defined
 
     - name: "[Phase 4] Update Summary (ECN)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 4: ECN Activity (Active QPs): ' ~ ('WARN - ECN marks detected, check congestion' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: ECN Activity (Active QPs): ' ~ ('WARN - ECN marks detected, check congestion' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
       tags: [phase4, performance]
       when: ecn_check.stdout is defined
 
@@ -1823,7 +1823,7 @@
 
     - name: "[Phase 5] Update Summary (Resource Health)"
       set_fact:
-        net_debug_summary: "{{ net_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL - high QPs or orphaned procs, clean up' if resource_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL - high QPs or orphaned procs, clean up' if resource_check.rc != 0 else 'PASS')] }}"
       tags: [phase5, health]
       when: resource_check.rc is defined
 
@@ -1862,14 +1862,14 @@
 
     - name: "[Matrix] Copy Matrix Parser Script"
       copy:
-        src: "{{ playbook_dir }}/../../scripts/network/net_matrix_parser.py"
-        dest: "{{ remote_results_dir }}/net_matrix_parser.py"
+        src: "{{ playbook_dir }}/../../scripts/network/nic_matrix_parser.py"
+        dest: "{{ remote_results_dir }}/nic_matrix_parser.py"
         mode: "0755"
       tags: [always]
 
     - name: "[Matrix] Run Matrix Parser"
       shell: |
-        python3 {{ remote_results_dir }}/net_matrix_parser.py \
+        python3 {{ remote_results_dir }}/nic_matrix_parser.py \
           {{ remote_results_dir }}/matrix_port.json \
           {{ remote_results_dir }}/matrix_stats.json \
           {{ remote_results_dir }}/matrix_interfaces.json \
@@ -1908,31 +1908,31 @@
     - name: Save system info facts to JSON file on remote host
       copy:
         content: "{{ system_info_json.ansible_facts | to_nice_json }}"
-        dest: "{{ remote_results_dir }}/net_debug_facts.{{ datetime }}.json"
+        dest: "{{ remote_results_dir }}/nic_debug_facts.{{ datetime }}.json"
         mode: '0644'
       tags: [always]
 
     - name: Fetch remote JSON facts locally
       fetch:
-        src: "{{ remote_results_dir }}/net_debug_facts.{{ datetime }}.json"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_debug_facts.{{ datetime }}.json"
+        src: "{{ remote_results_dir }}/nic_debug_facts.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/nic_debug_facts.{{ datetime }}.json"
         flat: yes
       tags: [always]
 
     - name: Calculate Summary Counts
       set_fact:
-        pass_count: "{{ (net_debug_summary | join(' ') | regex_findall('PASS') | length) }}"
-        warn_count: "{{ (net_debug_summary | join(' ') | regex_findall('WARN') | length) }}"
-        fail_count: "{{ (net_debug_summary | join(' ') | regex_findall('FAIL') | length) }}"
+        pass_count: "{{ (nic_debug_summary | join(' ') | regex_findall('PASS') | length) }}"
+        warn_count: "{{ (nic_debug_summary | join(' ') | regex_findall('WARN') | length) }}"
+        fail_count: "{{ (nic_debug_summary | join(' ') | regex_findall('FAIL') | length) }}"
       tags: [always]
 
     - name: "========= NET DEBUG SUMMARY: {{ inventory_hostname }} ========="
       debug:
         msg:
-          - "{{ net_debug_summary }}"
+          - "{{ nic_debug_summary }}"
           - ""
           - "Results: PASS={{ pass_count }} | WARN={{ warn_count }} | FAIL={{ fail_count }}"
-          - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
+          - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/nic_debug_details.{{ datetime }}.log"
       tags: [always]
 
     - name: "Read Captured LLDP Neighbors JSON"
@@ -1949,12 +1949,12 @@
           hostname: "{{ ansible_hostname }}"
           host: "{{ ansible_host }}"
           timestamp: "{{ datetime }}"
-          detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/net_debug_details.{{ datetime }}.log"
-          has_failures: "{{ 'FAIL' in (net_debug_summary | join(' ')) }}"
-          has_warnings: "{{ 'WARN' in (net_debug_summary | join(' ')) }}"
-          all_checks: "{{ net_debug_summary }}"
-          failed_checks: "{{ net_debug_summary | select('search', 'FAIL') | list }}"
-          warning_checks: "{{ net_debug_summary | select('search', 'WARN') | list }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ ansible_hostname }}/nic_debug_details.{{ datetime }}.log"
+          has_failures: "{{ 'FAIL' in (nic_debug_summary | join(' ')) }}"
+          has_warnings: "{{ 'WARN' in (nic_debug_summary | join(' ')) }}"
+          all_checks: "{{ nic_debug_summary }}"
+          failed_checks: "{{ nic_debug_summary | select('search', 'FAIL') | list }}"
+          warning_checks: "{{ nic_debug_summary | select('search', 'WARN') | list }}"
           interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
           port: "{{ ansible_local.scaleout_net.port | default({}) }}"
           port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
@@ -1966,7 +1966,7 @@
     - name: Write Comprehensive Report to File
       copy:
         content: "{{ node_debug_summary | to_nice_json }}"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_debug_summary.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/nic_debug_summary.{{ datetime }}.json"
       delegate_to: localhost
       tags: [always]
 
@@ -1975,7 +1975,7 @@
   hosts: localhost
   gather_facts: no
   vars:
-    playname: "net_debug"
+    playname: "nic_debug"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
   tasks:
     - name: Get datetime from localhost fact
@@ -1985,14 +1985,14 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Failure Summary Report
-      command: "{{ playbook_dir }}/../../scripts/network/net_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
-      register: net_summary_report
+      command: "{{ playbook_dir }}/../../scripts/network/nic_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      register: nic_summary_report
       changed_when: false
       tags: [always]
 
     - name: Display Consolidated Summary
       debug:
-        msg: "{{ net_summary_report.stdout_lines }}"
+        msg: "{{ nic_summary_report.stdout_lines }}"
       tags: [always]
 
     - name: Check for failures across all nodes
@@ -2002,6 +2002,6 @@
 
     - name: Fail if any health checks returned FAIL
       fail:
-        msg: "One or more health check phases failed across nodes. See consolidated report: {{ net_summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+        msg: "One or more health check phases failed across nodes. See consolidated report: {{ nic_summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
       when: any_failures | default(false)
       tags: [always]

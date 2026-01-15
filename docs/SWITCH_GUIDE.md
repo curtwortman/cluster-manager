@@ -629,7 +629,7 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 | **Congestion** | `switch_debug.yaml` | PFC counters, queue drops | `phase3`, `congestion` |
 | **Signal Integrity** | `switch_debug.yaml` | FEC, transceiver DOM, errors | `phase4`, `si` |
 | **Optimization** | `switch_debug.yaml` | WRED, PFC, ARS validation | `phase5`, `optimization` |
-| **Host Diagnostics** | `net_debug.yaml` | PCIe, RDMA state, ECN | All |
+| **Host Diagnostics** | `nic_debug.yaml` | PCIe, RDMA state, ECN | All |
 | **Config Backup** | `switch_config.yaml` | Save running config to JSON | Default |
 | **Config Restore** | `switch_config.yaml` | Load configs (merge/replace) | `--tags load` |
 

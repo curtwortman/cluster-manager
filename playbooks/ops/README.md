@@ -14,6 +14,7 @@ Playbooks for day-to-day maintenance tasks.
 | `ipmi_power.yaml` | Out-of-band power management via IPMI. |
 | `ping_hostname.yaml` | Functional check for host reachability and resolution. |
 | `history_archive.yaml` | Archive and manage result/log history. |
+| `change_password.yaml` | Change user password for existing accounts. |
 
 ## Usage
 These playbooks help automate common tasks like file distribution or cluster-wide command execution.

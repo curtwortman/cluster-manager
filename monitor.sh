@@ -6,7 +6,7 @@ MODE=${1:-all}
 sys="playbooks/monitor/sys_info.yaml"
 gpu="playbooks/monitor/gpu_info.yaml"
 ipmi="playbooks/monitor/ipmi_info.yaml"
-net="playbooks/network/net_info.yaml"
+net="playbooks/network/nic_info.yaml"
 switch="playbooks/network/switch_info.yaml"
 logs="playbooks/monitor/redfish_all_logs.yaml"
 

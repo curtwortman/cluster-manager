@@ -1,13 +1,14 @@
 #!/bin/bash
-# Usage: ./debug.sh [gpu|net|switch|all] (default: all)
+# Usage: ./debug.sh [cpu|gpu|nic|switch|all] (default: all)
 MODE=${1:-all}
 
 # Category definitions
+cpu="playbooks/debug/cpu_debug.yaml"
 gpu="playbooks/debug/gpu_debug.yaml"
-net="playbooks/debug/net_debug.yaml"
+nic="playbooks/debug/nic_debug.yaml"
 switch="playbooks/debug/switch_debug.yaml"
 
-LIST="gpu net switch"
+LIST="cpu gpu nic switch"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do

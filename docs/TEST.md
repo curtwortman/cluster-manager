@@ -45,12 +45,12 @@ When health checks fail or performance is suboptimal, use `debug.sh`. It runs a 
 ### Phases
 1.  **Discovery**:
     - Collects GPU info (`playbooks/test/gpu_info.yaml`).
-    - Collects Network info (`playbooks/test/net_info.yaml`).
+    - Collects Network info (`playbooks/test/nic_info.yaml`).
     - Discovers Fabric Topology (`fabric_discovery.yaml`).
 2.  **Metrics**:
     - Captures switch and interface metrics (`switch_metrics.yaml`).
 3.  **Detailed Debugging**:
-    - **`net_debug.yaml`**: Deep dive into NIC configurations, PCIe errors, link flaps, and RDMA settings.
+    - **`nic_debug.yaml`**: Deep dive into NIC configurations, PCIe errors, link flaps, and RDMA settings.
     - **`switch_debug.yaml`**: Detailed diagnostics from the switch perspective.
 
 ---

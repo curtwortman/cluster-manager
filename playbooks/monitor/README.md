@@ -14,7 +14,7 @@ Playbooks for gathering cluster state, inventory information, and health status 
 | `redfish_fanmode.yaml` | Checks or sets fan control modes via Redfish. |
 | `hf_scan.yaml` | Scans for HuggingFace model cache and local weights. |
 
-Note: Networking-related information playbooks (`net_info.yaml`, `switch_info.yaml`) have been moved to `playbooks/network/`.
+Note: Networking-related information playbooks (`nic_info.yaml`, `switch_info.yaml`) have been moved to `playbooks/network/`.
 
 ## Usage
 These playbooks are primarily informational and do not modify the system state (except for the Redfish control playbooks).

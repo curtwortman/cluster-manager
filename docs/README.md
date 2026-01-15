@@ -9,7 +9,7 @@ This directory contains detailed guides, architecture documents, and reference m
 *   **[`AINIC_UPGRADE.md`](AINIC_UPGRADE.md)**: Procedures for upgrading AI-NIC firmware and drivers.
 *   **[`AINIC_TEST.md`](AINIC_TEST.md)**: Validation and testing procedures for host networking.
 *   **[`AINIC_DEBUG.md`](AINIC_DEBUG.md)**: Troubleshooting guide for common AI-NIC issues.
-*   **[`NET_DEBUG.md`](NET_DEBUG.md)**: Handbook for the `net_debug` host diagnostic tool.
+*   **[`NIC_DEBUG.md`](NIC_DEBUG.md)**: Handbook for the `nic_debug` host diagnostic tool.
 
 ### Switch & Fabric
 *   **[`SWITCH_GUIDE.md`](SWITCH_GUIDE.md)**: Comprehensive guide to Switch configuration, design, and optimization.

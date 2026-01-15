@@ -24,9 +24,9 @@ def extract_port_number(ifname):
     nums = re.findall(r'\d+', ifname)
     return int(nums[-1]) if nums else 0
 
-def port_to_logical(ethernet_name):
+def port_to_logical(ethernic_name):
     """Convert Ethernet256 -> port 33 (assuming 4-wide breakout: port = eth/4 + 1)"""
-    num = extract_port_number(ethernet_name)
+    num = extract_port_number(ethernic_name)
     return (num // 4) + 1 if num >= 0 else 0
 
 def extract_port_from_alias(alias):

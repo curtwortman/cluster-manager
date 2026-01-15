@@ -23,7 +23,7 @@ Collects baseline configuration and status to ensure all components are visible 
 - **`playbooks/test/gpu_info.yaml`**:
     - **Purpose**: Validates AMD GPU presence, driver status, and VRAM health.
     - **Key Checks**: `amd-smi` output, ROCm version, GPU count.
-- **`playbooks/test/net_info.yaml`**:
+- **`playbooks/test/nic_info.yaml`**:
     - **Purpose**: Gathers host networking details.
     - **Key Checks**: interface status (`ip link`), IP addresses, RDMA device presence (`ibv_devinfo`).
 - **`playbooks/test/switch_info.yaml`**:
@@ -41,8 +41,8 @@ Captures real-time performance indicators to identify degradation or errors.
 
 ### Phase 3: Detailed Debugging
 Performs deep-dive diagnostics when issues are identified in the discovery or metrics phases.
-- **`net_debug.yaml`**:
-    - **Reference**: See [`NET_DEBUG.md`](NET_DEBUG.md) for an in-depth guide.
+- **`nic_debug.yaml`**:
+    - **Reference**: See [`NIC_DEBUG.md`](NIC_DEBUG.md) for an in-depth guide.
     - **Purpose**: Comprehensive host networking debug.
     - **Key Checks**: PCIe link errors, NUMA affinity, RDMA transport errors, PFC/ECN configuration mismatches.
 - **`switch_debug.yaml`**:
@@ -61,9 +61,9 @@ For specific subsystems, refer to these dedicated handbooks:
 *   **Topics**: Firmware version validation, driver loading issues (`ionic`, `tawk-ipc`), and RDMA connection troubleshooting.
 
 ### Network Debugging
-**Guide**: [`NET_DEBUG.md`](NET_DEBUG.md)
+**Guide**: [`NIC_DEBUG.md`](NIC_DEBUG.md)
 *   **Focus**: Host-side network stack.
-*   **Topics**: Interpreting `net_debug.yaml` output, identifying "soft" failures (performance degradation), and common RDMA misconfigurations (MTU, Queue Pairs).
+*   **Topics**: Interpreting `nic_debug.yaml` output, identifying "soft" failures (performance degradation), and common RDMA misconfigurations (MTU, Queue Pairs).
 
 ### Switch Debugging
 **Guide**: [`SWITCH_DEBUG.md`](SWITCH_DEBUG.md)
@@ -80,6 +80,6 @@ For specific subsystems, refer to these dedicated handbooks:
 - **Log Location**: Checks `results/<hostname>/` for detailed logs from each run.
 - **Consolidated Summary**: `debug.sh` outputs a summary table at the end of execution. Look for `FAIL` or `WARN` indicators.
 - **Common Failures**:
-    - **PCIe Link Degradation**: Check `net_debug.yaml` logs for link width/speed downgrades (e.g., x8 instead of x16).
+    - **PCIe Link Degradation**: Check `nic_debug.yaml` logs for link width/speed downgrades (e.g., x8 instead of x16).
     - **RDMA Connection Issues**: Check `ainic_debug.yaml` output for `GID` table errors or QP state issues.
     - **Packet Loss**: Correlate `switch_metrics.yaml` drop counters with application performance drops.

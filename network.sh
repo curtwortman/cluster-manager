@@ -3,11 +3,11 @@
 MODE=${1:-all}
 
 # Category definitions
-info="playbooks/network/net_info.yaml playbooks/network/switch_info.yaml"
+info="playbooks/network/nic_info.yaml playbooks/network/switch_info.yaml"
 discovery="playbooks/network/fabric_discovery.yaml"
 config="playbooks/network/switch_config.yaml"
 metrics="playbooks/network/switch_metrics.yaml"
-debug="playbooks/debug/net_debug.yaml playbooks/debug/switch_debug.yaml"
+debug="playbooks/debug/nic_debug.yaml playbooks/debug/switch_debug.yaml"
 
 LIST="info discovery metrics config debug"
 

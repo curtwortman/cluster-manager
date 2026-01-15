@@ -299,7 +299,7 @@ echo "========================================="
 | **Host Software** | nicctl & IPC driver: `${NEW_VERSION}` | Re-run host software install |
 | **Card Profile** | `pf1_puec` (UEC) or `rdma` (RDMA) | Re-apply profile, power cycle again |
 | **PCIe Enumeration** | All NICs detected | Check PCIe errors in `dmesg`, reseat cards |
-| **RDMA State** | All devices `Active`, Rate `400` | Check cables, run `net_debug.yaml` |
+| **RDMA State** | All devices `Active`, Rate `400` | Check cables, run `nic_debug.yaml` |
 | **Port Link Status** | All ports `UP` | Check transceivers, cables, switch config |
 
 **Common Issues After Power Cycle:**

@@ -1,5 +1,5 @@
 ---
-# Playbook: net_info.yaml
+# Playbook: nic_info.yaml
 #
 # Description:
 #   Collects basic or detailed networking info.
@@ -8,9 +8,9 @@
 #   - detailed_json: detailed JSON facts from Ansible setup
 #
 # Usage:
-#   ansible-playbook net_info.yaml --tags basic
-#   ansible-playbook net_info.yaml --tags detailed
-#   ansible-playbook net_info.yaml --tags detailed_json
+#   ansible-playbook nic_info.yaml --tags basic
+#   ansible-playbook nic_info.yaml --tags detailed
+#   ansible-playbook nic_info.yaml --tags detailed_json
 #
 # Tags:
 #   basic          Basic system info summary (text)
@@ -76,10 +76,10 @@
 
 
   vars:
-    playname: "net_info"
+    playname: "nic_info"
     remote_results_dir: "/data/results/{{ playname }}"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
-    combined_log: "{{ remote_results_dir }}/net_info.{{ datetime }}.log"
+    combined_log: "{{ remote_results_dir }}/nic_info.{{ datetime }}.log"
     local_netplan_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/netplan"
 
   tasks:
@@ -302,7 +302,7 @@
       tags: detailed
 
     # ==========================================
-    # JSON Summary (net_info_summary)
+    # JSON Summary (nic_info_summary)
     # ==========================================
     - name: Build Net Info Summary Data
       set_fact:
@@ -328,7 +328,7 @@
     - name: Write Net Info Summary to File
       copy:
         content: "{{ node_info_summary | to_nice_json }}"
-        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/net_info_summary.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/nic_info_summary.{{ datetime }}.json"
       delegate_to: localhost
       tags: [detailed, detailed_json, basic, always]
 
@@ -439,7 +439,7 @@
 
     - name: "Summary Location"
       debug:
-        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/net_info.{{ datetime }}.log"
+        msg: "Detailed logs fetched to: {{ local_results_dir }}/{{ ansible_hostname }}/nic_info.{{ datetime }}.log"
       tags: [detailed]
 
     - name: "========= NET INFO SUMMARY: {{ inventory_hostname }} ========="
@@ -452,7 +452,7 @@
   hosts: localhost
   gather_facts: no
   vars:
-    playname: "net_info"
+    playname: "nic_info"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
   tasks:
     - name: Get datetime from first node results
@@ -461,7 +461,7 @@
       tags: [always]
 
     - name: Generate Consolidated Info Summary Report
-      command: "{{ playbook_dir }}/../../scripts/network/net_summary.py {{ local_results_dir | realpath }} {{ datetime }} net_info"
+      command: "{{ playbook_dir }}/../../scripts/network/nic_summary.py {{ local_results_dir | realpath }} {{ datetime }} nic_info"
       register: summary_report
       changed_when: false
       tags: [always]

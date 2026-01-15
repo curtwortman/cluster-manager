@@ -58,6 +58,7 @@ Deep-dive diagnostics for troubleshooting:
 General maintenance tasks:
 - **Management**: Shell commands, file syncing (`rsync`/`scp`), and reboots.
 - **Utilities**: Hostname ping tests and IPMI power management.
+- **User Management**: Change passwords for existing user accounts.
 
 ---
 
@@ -89,7 +90,7 @@ Detailed guides and specifications can be found in the [**`docs/`**](docs/README
 *   **[Switch Guide](docs/SWITCH_GUIDE.md)**: Multi-rail fabric design and configuration.
 *   **[Fabric Discovery](docs/FABRIC_DISCOVERY.md)**: How to map and validate your topology.
 *   **[Switch Config Spec](docs/SWITCH_CONFIG_SPEC.md)**: YAML schema for switch configuration.
-*   **[Net Debug Handbook](docs/NET_DEBUG.md)**: Deep-dive host networking diagnostics.
+*   **[Net Debug Handbook](docs/NIC_DEBUG.md)**: Deep-dive host networking diagnostics.
 
 ### Hardware Specifics
 *   **[AI-NIC Manual](docs/AINIC_INSTALL.md)**: Dedicated setup for Pollara NICs.

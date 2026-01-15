@@ -45,7 +45,7 @@ Tools for fabric discovery, switch management, and network troubleshooting.
 | [`fabric_check.py`](network/fabric_check.py) | Validates fabric consistency |
 | [`fabric_report.py`](network/fabric_report.py) | Generates summary reports from fabric analysis |
 | [`fabric_dashboard.py`](network/fabric_dashboard.py) | Visualization dashboard generator |
-| [`net_summary.py`](network/net_summary.py) | Summarize host network health |
+| [`nic_summary.py`](network/nic_summary.py) | Summarize host network health |
 | [`check_nic_speed.sh`](network/check_nic_speed.sh) | Verify NIC link speed and status |
 | [`sonic_parser.py`](network/sonic_parser.py) | Parse SONiC switch output |
 | [`switch_config.py`](network/switch_config.py) | Generate switch configurations |

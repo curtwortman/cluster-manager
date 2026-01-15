@@ -201,37 +201,37 @@ def analyze_fabric(hostvars):
 
             # Extract custom network facts if available
             scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
-            net_interfaces = scaleout_net.get('interfaces', [])
+            nic_interfaces = scaleout_net.get('interfaces', [])
 
             # Helper to find metrics for an interface
             def get_iface_metrics(if_name):
                 # Basic info from sysfs scan
-                net_info = next((i for i in net_interfaces if i.get('iface') == if_name), None)
+                nic_info = next((i for i in nic_interfaces if i.get('iface') == if_name), None)
                 identity = {}
                 stats = {}
 
-                if net_info:
-                    bdf = net_info.get('pci', '').lower() # e.g. 0000:41:00.0
+                if nic_info:
+                    bdf = nic_info.get('pci', '').lower() # e.g. 0000:41:00.0
 
                     identity.update({
                         'Hostname': hostname,
                         'Interface': if_name,
                         'BDF': bdf,
-                        'MAC Address': net_info.get('mac', 'N/A'),
-                        'RDMA Dev': net_info.get('rdma_dev', 'N/A'),
-                        'IP Address': net_info.get('ip', 'N/A'),
+                        'MAC Address': nic_info.get('mac', 'N/A'),
+                        'RDMA Dev': nic_info.get('rdma_dev', 'N/A'),
+                        'IP Address': nic_info.get('ip', 'N/A'),
                         'Status': 'Active',
-                        'NUMA Node': net_info.get('numa_node', 'N/A'),
-                        'PCIe Link': net_info.get('pcie_link', 'N/A')
+                        'NUMA Node': nic_info.get('numa_node', 'N/A'),
+                        'PCIe Link': nic_info.get('pcie_link', 'N/A')
                     })
 
-                    # 2. Find Port UUID via properties matching (mirrors net_summary.py)
+                    # 2. Find Port UUID via properties matching (mirrors nic_summary.py)
                     # nicctl output structure: {'nic': [{'id': 'uuid', 'port': [{'status': {'mac_address': '...', ...}}]}]}
                     port_data = scaleout_net.get('port', {})
                     matched_uuid = None
                     matched_status = {}
 
-                    target_mac = net_info.get('mac', '').strip().lower()
+                    target_mac = nic_info.get('mac', '').strip().lower()
 
                     for nic in port_data.get('nic', []):
                         pid = nic.get('id')
@@ -680,21 +680,21 @@ def generate_dynamic_rules(model, output_dir):
 
     # Also populate discovered_rdma_subnets for validation (mapping RDMA -> Subnet)
     # This is still useful for consistency checks, separate from Rail Alignment
-    rdma_subnet_count = defaultdict(lambda: defaultdict(int))
+    rdma_subnic_count = defaultdict(lambda: defaultdict(int))
     for r_dev, ips in rdma_ips.items():
          for ip in ips:
              try:
                  parts = ip.split('.')
                  if len(parts) > rail_octet_idx:
                      subnet = int(parts[rail_octet_idx])
-                     rdma_subnet_count[r_dev][subnet] += 1
+                     rdma_subnic_count[r_dev][subnet] += 1
              except: pass
 
     # Determine primary subnet for each RDMA device
     discovered_rdma_subnets = {}
-    for rdma, subnet_counts in rdma_subnet_count.items():
-        if subnet_counts:
-            primary_subnet = max(subnet_counts.items(), key=lambda x: x[1])[0]
+    for rdma, subnic_counts in rdma_subnic_count.items():
+        if subnic_counts:
+            primary_subnet = max(subnic_counts.items(), key=lambda x: x[1])[0]
             discovered_rdma_subnets[rdma] = primary_subnet
 
 
@@ -1035,7 +1035,7 @@ def _load_validation_rules(model=None, output_dir=None):
     """Load and return validation rules and mappings."""
     val_rules = {}
     loaded_rail_map = {}
-    rdma_subnet_map = {}
+    rdma_subnic_map = {}
     host_exceptions = {}
 
     if output_dir is None:
@@ -1051,7 +1051,7 @@ def _load_validation_rules(model=None, output_dir=None):
                  val_rules = rules.get('validation_rules', {})
 
                  # Extract Maps
-                 rdma_subnet_map = val_rules.get('rdma_subnets', {})
+                 rdma_subnic_map = val_rules.get('rdma_subnets', {})
                  rail_config = val_rules.get('rail_alignment', {})
                  host_exceptions = val_rules.get('host_exceptions', {})
 
@@ -1063,7 +1063,7 @@ def _load_validation_rules(model=None, output_dir=None):
     except Exception as e:
         print(f"Warning: Failed to load fabric_rules.yaml: {e}")
 
-    return val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions
+    return val_rules, loaded_rail_map, rdma_subnic_map, host_exceptions
 
 def validate_fabric(model, output_dir=None):
     summary = {
@@ -1077,7 +1077,7 @@ def validate_fabric(model, output_dir=None):
     }
 
     # Load Validation Rules
-    val_rules, loaded_rail_map, rdma_subnet_map, host_exceptions = _load_validation_rules(model, output_dir)
+    val_rules, loaded_rail_map, rdma_subnic_map, host_exceptions = _load_validation_rules(model, output_dir)
 
     # Initialize Defaults
     expected_speed = '400G'
@@ -1329,8 +1329,8 @@ def validate_fabric(model, output_dir=None):
 
 
     # Fallback Defaults if file missing or empty
-    if not rdma_subnet_map:
-        rdma_subnet_map = {
+    if not rdma_subnic_map:
+        rdma_subnic_map = {
             'ionic_8': 65,
             'ionic_7': 33,
             'ionic_5': 97,
@@ -1358,7 +1358,7 @@ def validate_fabric(model, output_dir=None):
                  iface_rdma_map[iface].add(rdma)
 
                  # Check RDMA -> IP Subnet Mapping
-                 expected_subnet = rdma_subnet_map.get(rdma)
+                 expected_subnet = rdma_subnic_map.get(rdma)
                  if expected_subnet:
                      parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
                      if parsed:

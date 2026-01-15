@@ -25,13 +25,13 @@ Tools for fabric configuration, discovery, and network-specific monitoring.
 ### Monitoring & Status
 | Script | Description |
 |--------|-------------|
-| `net_summary.py` | Summarize host network health. |
+| `nic_summary.py` | Summarize host network health. |
 | `check_nic_speed.sh` | Verify NIC link speed and status. |
 | `switch_summary.py` | Aggregate switch health metrics. |
 | `switch_port_info.py` | Extract detailed switch port counters/errors. |
 | `sonic_parser.py` | Parse SONiC switch throughput and register data. |
 | `connection_breakdown.py` | Analyze heavy connections and errors. |
 | `count_connections.py` | Count active RDMA/TCP connections. |
-| `net_matrix_parser.py` | Parse latency and bandwidth matrix results. |
+| `nic_matrix_parser.py` | Parse latency and bandwidth matrix results. |
 
 Note: RDMA Auto-Provisioning (RAP) scripts have been moved to `scripts/rap/`.

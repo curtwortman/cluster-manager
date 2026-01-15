@@ -25,7 +25,7 @@
 #   ansible-playbook redfish_firmware.yaml --tags boot
 #   ansible-playbook redfish_firmware.yaml --tags set_boot_order -e desired_boot_order='["Pxe", "Hdd", "Usb"]'
 #   ansible-playbook redfish_firmware.yaml --tags manager_nic
-#   ansible-playbook redfish_firmware.yaml --tags set_manager_nic -e manager_nic_id=eth0 -e new_ip_address=1.2.3.4 -e new_subnet_mask=255.255.255.0 -e new_gateway=1.2.3.1
+#   ansible-playbook redfish_firmware.yaml --tags set_manager_nic -e manager_nic_id=eth0 -e new_ip_address=1.2.3.4 -e new_subnic_mask=255.255.255.0 -e new_gateway=1.2.3.1
 #
 # Tags:
 #   - all: Runs firmware checks, BIOS save, get BMC time
@@ -459,7 +459,7 @@
             "IPv4Addresses": [
               {
                 "Address": "{{ new_ip_address }}",
-                "SubnetMask": "{{ new_subnet_mask }}",
+                "SubnetMask": "{{ new_subnic_mask }}",
                 "Gateway": "{{ new_gateway }}"
               }
             ]

@@ -119,6 +119,16 @@
 
   tasks:
     # ==========================================
+    # Global Setup: Helper Scripts
+    # ==========================================
+    - name: "[Setup] Copy Unified Parser Script"
+      copy:
+        src: "../../scripts/network/sonic_parser.py"
+        dest: "{{ remote_results_dir }}/sonic_parser.py"
+        mode: "0755"
+      tags: [always]
+
+    # ==========================================
     # Phase 1: Physical & Data Link Health
     # ==========================================
     - name: "[Phase 1] Analyze Interface Status"
@@ -399,12 +409,7 @@
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Errors/Drops: ' + ('FAIL - packet errors/drops detected, check signal integrity' if int_errors.stdout != '' else 'PASS')] }}"
       tags: [phase3, congestion]
 
-    - name: "[Phase 3] Copy Unified Parser Script"
-      copy:
-        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
-        dest: "{{ remote_results_dir }}/sonic_parser.py"
-        mode: "0755"
-      tags: [phase3, congestion]
+
 
     - name: "[Phase 3] Collect PFC Counters (JSON)"
       shell: |
@@ -1520,12 +1525,7 @@
           show interfaces counters > {{ remote_results_dir }}/matrix_counters.txt
       tags: [always]
 
-    - name: "[Matrix] Ensure Unified Parser Script is Available"
-      copy:
-        src: ../scripts/network/sonic_parser.py
-        dest: "{{ remote_results_dir }}/sonic_parser.py"
-        mode: "0755"
-      tags: [always]
+
 
     - name: "[Matrix] Run Matrix Parser"
       shell: |

@@ -162,7 +162,7 @@ def main():
     data = scan_results(args.results)
 
     if not data['nodes']:
-        print("No node data found. Did you run net_info and net_debug playbooks?")
+        print("No node data found. Did you run nic_info and nic_debug playbooks?")
         return
 
     print(f"Discovered {len(data['nodes'])} Nodes and {len(data['ports'])} Ports.")

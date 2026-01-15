@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Parse nicctl outputs to generate a consolidated network matrix for net_debug.
+Parse nicctl outputs to generate a consolidated network matrix for nic_debug.
 """
 import sys
 import json
@@ -84,7 +84,7 @@ def parse_interfaces(file_path):
 
 def main():
     if len(sys.argv) < 5:
-        print("Usage: net_matrix_parser.py <port_json> <stats_json> <interfaces_json> <output_json>")
+        print("Usage: nic_matrix_parser.py <port_json> <stats_json> <interfaces_json> <output_json>")
         sys.exit(1)
 
     port_file = sys.argv[1]

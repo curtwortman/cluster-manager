@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate consolidated net_debug summary report from individual node JSON files.
+Generate consolidated nic_debug summary report from individual node JSON files.
 Displays all nodes in a unified table format with NIC hardware details.
 """
 import json
@@ -149,7 +149,7 @@ def write_check_details(f, report, status_code):
                 f.write(f"      ⚠️ {check}\n")
 
 
-def generate_matrix_report(results_dir, timestamp, reports, report_type='net_debug'):
+def generate_matrix_report(results_dir, timestamp, reports, report_type='nic_debug'):
     """Generate a separate matrix log file with interface details."""
     matrix_file = f"{results_dir}/{report_type}_matrix.{timestamp}.log"
 
@@ -201,7 +201,7 @@ def generate_matrix_report(results_dir, timestamp, reports, report_type='net_deb
 
 
 
-def generate_report(results_dir, timestamp, report_type='net_debug'):
+def generate_report(results_dir, timestamp, report_type='nic_debug'):
     """Generate the consolidated summary report."""
     report_file = f"{results_dir}/{report_type}_summary.{timestamp}.log"
     reports = load_reports(results_dir, timestamp, report_type)
@@ -215,7 +215,7 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
 
     # Calculate statistics (only for debug type)
     total_nodes = len(reports)
-    is_debug = (report_type == 'net_debug')
+    is_debug = (report_type == 'nic_debug')
 
     if is_debug:
         failed_nodes = sum(1 for r in reports if r.get('has_failures'))
@@ -286,12 +286,12 @@ def generate_report(results_dir, timestamp, report_type='net_debug'):
 def main():
     """Main entry point."""
     if len(sys.argv) < 3:
-        print("Usage: net_summary.py <results_dir> <timestamp> [report_type]")
+        print("Usage: nic_summary.py <results_dir> <timestamp> [report_type]")
         sys.exit(1)
 
     results_dir = sys.argv[1]
     timestamp = sys.argv[2]
-    report_type = sys.argv[3] if len(sys.argv) > 3 else 'net_debug'
+    report_type = sys.argv[3] if len(sys.argv) > 3 else 'nic_debug'
 
     report_file, matrix_file = generate_report(results_dir, timestamp, report_type)
 
