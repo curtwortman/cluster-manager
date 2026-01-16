@@ -1,0 +1,289 @@
+---
+# Playbook: BMC Firmware Update via Redfish
+#
+# Description:
+#   This Ansible playbook automates the update of BMC firmware using Redfish APIs.
+#   It covers:
+#   - Authentication to BMC Redfish interface
+#   - Validation of power supply status
+#   - Upload and installation of BMC firmware file
+#   - BMC reset with configurable wait times
+#   - Verification of BMC firmware version update completion
+#
+# Usage:
+#   Run the full update workflow (will prompt for required variables):
+#     ansible-playbook redfish_bmc_update.yaml
+#
+#   Run only specific tasks via tags:
+#     Check BMC version only:
+#       ansible-playbook redfish_bmc_update.yaml --tags bmc_version
+#
+#     Perform BMC firmware upload and update steps only:
+#       ansible-playbook redfish_bmc_update.yaml --tags bmc_update
+#
+#     Perform only BMC reset:
+#       ansible-playbook redfish_bmc_update.yaml --tags bmc_reset
+#
+# Tags:
+#   bmc_version      - Check and display BMC firmware version
+#   bmc_update       - Tasks that upload and verify BMC firmware update
+#   bmc_reset        - BMC reset tasks
+#   power_check      - Validate power supply health status
+#
+# Requirements:
+#   - Python 3 and requests library on control node
+#   - Valid BMC IP address and credentials with appropriate Redfish access
+#   - BMC firmware file accessible to the control node
+#
+# Notes:
+#   - Wait times for BMC reset are configurable via variables
+#   - BMC-specific Redfish API paths are parameterized for flexibility
+
+- name: Update BMC Firmware via Redfish
+  hosts: smci_bmc_servers
+  connection: local
+  gather_facts: no
+
+  vars:
+    redfish_base_url: "https://{{ bmc_ip }}:443"
+    retry_delay: 5
+    retry_attempts: 5
+    bmc_reset_wait: 60
+    bmc_online_wait: 60
+
+    # BMC firmware configuration
+    # Note: bmc_firmware_file must be accessible on the Ansible CONTROLLER node,
+    #       not on the target BMC or host system.
+    # The file path can be:
+    #   - Absolute path: /data/firmware/BMC_01.03.10.bin
+    #   - Relative to playbook: ../../firmware/BMC_01.03.10.bin
+    #   - Relative to current directory: ./BMC_01.03.10.bin
+    # Example firmware configurations:
+    #bmc_target_version: "01.03.08"
+    #bmc_firmware_file: "/data/firmware/BMC_01.03.08.bin"
+    bmc_target_version: "01.06.00.02"
+    bmc_firmware_file: "../../firmware/BMC_H14AST2600-ROT20-D601MS_20251219_01.06.00.02_STDsp.bin"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/bmc_update"
+    system_id: "1"
+
+  tasks:
+
+    ### ----------------------------------------------------------
+    ### PRE-CHECKS
+    ### ----------------------------------------------------------
+
+    # Verify BMC firmware file exists on the Ansible controller node
+    # This file will be read and uploaded to the BMC via Redfish API
+    # The file must exist locally before the playbook can proceed
+    - name: Check if BMC firmware file exists on controller
+      stat:
+        path: "{{ bmc_firmware_file }}"
+      register: bmc_file_stat
+      failed_when: not bmc_file_stat.stat.exists
+      tags: always
+
+    - name: Authenticate to BMC Redfish Manager
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: auth_response
+      retries: "{{ retry_attempts }}"
+      delay: "{{ retry_delay }}"
+      until: auth_response.status == 200
+      failed_when: auth_response.status != 200
+      tags: always
+
+    ### ----------------------------------------------------------
+    ### SYSTEM VALIDATION
+    ### ----------------------------------------------------------
+
+    - name: Get current BMC Firmware Version
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/BMC"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bmc_version_response
+      tags: bmc_version
+
+    - name: Display current BMC Version
+      debug:
+        msg: "Current BMC Version: {{ bmc_version_response.json.Version | default('unknown') }}"
+      tags: bmc_version
+
+    - name: Check if BMC version matches target
+      debug:
+        msg: "BMC already at target version {{ bmc_target_version }}"
+      when: bmc_version_response.json.Version == bmc_target_version
+      tags: bmc_version
+
+    - name: Check Power Supplies status
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Chassis/1/Power"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: power_response
+      tags: power_check
+
+    - name: Fail if more than half of power supplies are failing
+      fail:
+        msg: "More than half of the power supplies are failing or missing."
+      when: >
+        (power_response.json.PowerSupplies | selectattr('Status.Health', '!=', 'OK') | list | length) >
+        (power_response.json.PowerSupplies | length / 2)
+      tags: power_check
+
+    ### ----------------------------------------------------------
+    ### BMC FIRMWARE UPDATE
+    ### ----------------------------------------------------------
+
+    # Upload BMC firmware with "Immediate" apply time
+    # This targets /redfish/v1/Managers/1 (BMC endpoint) and will cause
+    # the BMC to automatically reset and apply the firmware immediately
+    # after the upload completes successfully
+    # Note: Using curl directly because Ansible's form-multipart doesn't properly
+    # format the UpdateParameters field for Supermicro BMC
+
+    - name: Notify user about firmware upload duration
+      debug:
+        msg:
+          - "Starting BMC firmware upload..."
+          - "-> This process may take up to 10 minutes"
+          - "-> Please wait for the upload to complete"
+      tags: bmc_update
+
+    # Use curl directly since Ansible's form-multipart doesn't format UpdateParameters correctly for this BMC
+    - name: Upload BMC firmware file via curl
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          --max-time 600 \
+          --connect-timeout 30 \
+          -X POST "{{ redfish_base_url }}/redfish/v1/UpdateService/upload" \
+          -F 'UpdateParameters={"Targets":["/redfish/v1/Managers/1"],"@Redfish.OperationApplyTime":"Immediate"};type=application/json' \
+          -F "UpdateFile=@{{ bmc_firmware_file }};type=application/octet-stream" \
+          -w '\n%{http_code}' \
+          -o /tmp/bmc_upload_response_{{ inventory_hostname }}.json
+      register: curl_result
+      tags: bmc_update
+
+    - name: Get HTTP status code from curl output
+      set_fact:
+        upload_status_code: "{{ curl_result.stdout_lines[-1] }}"
+      tags: bmc_update
+
+    - name: Show upload HTTP status
+      debug:
+        msg: "Upload HTTP Status: {{ upload_status_code }}"
+      tags: bmc_update
+
+    - name: Fail if upload was not successful
+      fail:
+        msg: "BMC firmware upload failed with HTTP status {{ upload_status_code }}"
+      when: upload_status_code not in ['200', '202']
+      tags: bmc_update
+
+    - name: Read upload response
+      set_fact:
+        upload_response: "{{ lookup('file', '/tmp/bmc_upload_response_' + inventory_hostname + '.json') | from_json }}"
+      ignore_errors: yes
+      tags: bmc_update
+
+    - name: Show upload response JSON
+      debug:
+        var: upload_response
+      tags: bmc_update
+
+    # Note: With "Immediate" apply time, there is no job to monitor
+    # The BMC will automatically start applying the firmware and reset itself
+    # We just need to wait for it to come back online
+
+    - name: Wait for BMC to start firmware update - 3 minutes
+      pause:
+        seconds: 180
+      tags: bmc_update
+
+    ### ----------------------------------------------------------
+    ### BMC RESET (if needed)
+    ### ----------------------------------------------------------
+    # Note: With "Immediate" apply time, the BMC should reset automatically
+    # This explicit reset step is included as a fallback option
+
+    - name: Reset BMC to apply firmware update (if not auto-reset)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1/Actions/Manager.Reset"
+        method: POST
+        body: '{"Action":"Reset","ResetType":"ForceRestart"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202, 204]
+      tags: bmc_reset
+      ignore_errors: yes  # BMC may drop connection during reset or may have already reset
+
+    - name: Wait for BMC to reset
+      pause:
+        seconds: "{{ bmc_reset_wait | int }}"
+      tags: bmc_reset
+
+    ### ----------------------------------------------------------
+    ### VERIFICATION
+    ### ----------------------------------------------------------
+
+    - name: Wait for BMC to come back online - allow up to 10 minutes
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bmc_online_check
+      retries: 60  # BMC firmware update can take 3-5 minutes, allow up to 10 minutes
+      delay: 10
+      until: bmc_online_check.status == 200
+      tags:
+        - bmc_reset
+        - bmc_update
+
+    - name: Wait for BMC services to stabilize
+      pause:
+        seconds: "{{ bmc_online_wait | int }}"
+      tags:
+        - bmc_reset
+        - bmc_update
+
+    - name: Verify BMC firmware version was updated
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/BMC"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bmc_final_version_check
+      retries: "{{ retry_attempts }}"
+      delay: 10
+      until: bmc_final_version_check.json.Version == bmc_target_version
+      failed_when: bmc_final_version_check.json.Version != bmc_target_version
+      tags: bmc_update
+
+    - name: Display final BMC version
+      debug:
+        msg: "BMC firmware successfully updated to version {{ bmc_final_version_check.json.Version }}"
+      tags: bmc_update
+
+    - name: Log completion
+      debug:
+        msg: "BMC firmware update completed successfully."
+      tags: always
+

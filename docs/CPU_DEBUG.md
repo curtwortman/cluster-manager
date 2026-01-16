@@ -8,30 +8,30 @@ For both NVIDIA and AMD Instinct GPU servers, CPU and host-OS tuning must ensure
 
 ## Diagnostic Checks
 
-| # | Check | Category | Command | Pass/Warn/Fail Criteria |
-|---|---|---|---|---|
-| 1 | [Dependencies](#dependencies-software-stack) | Software Stack | `gcc --version`; `sysbench --version` | PASS: Tools Installed<br>FAIL: Command not found |
-| 2 | [CPU Governor](#cpu-governor-latency) | Power Management | `cpupower frequency-info` | PASS: performance/userspace<br>WARN: schedutil<br>FAIL: ondemand/powersave |
-| 3 | [Boost State](#boost-state-disabled) | Power Management | `cat /sys/devices/system/cpu/cpufreq/boost` | PASS: 1 (Enabled)<br>FAIL: 0 (Disabled) |
-| 4 | [NUMA Balancing](#os-jitter-numa-balancing) | OS Scheduler | `cat /proc/sys/kernel/numa_balancing` | PASS: 0 (Disabled)<br>WARN: 1 (Enabled - check workload)<br>FAIL: N/A |
-| 5 | [Transparent Huge Pages](#transparent-huge-pages-thp) | Memory Management | `cat /sys/kernel/mm/transparent_hugepage/enabled` | PASS: [always] (AI) or [madvise]<br>WARN: [never]<br>FAIL: N/A |
-| 6 | [SMT Status](#smt-status-mismatch) | CPU Topology | `lscpu \| grep Thread` | PASS: 2 (AI/Throughput) or 1 (Latency)<br>FAIL: Mismatch with policy |
-| 7 | [Memory Channels](#memory-bandwidth-issues) | Hardware Config | `dmidecode -t 17 \| grep "Configured Memory Speed" \| wc -l` | PASS: Matches CPU Cap (e.g. 12/24)<br>FAIL: Mismatch (e.g. 10/24) |
-| 8 | [DDR Speed](#memory-bandwidth-issues) | Hardware Config | `dmidecode -t 17 \| grep -E "Speed|Configured"` | PASS: Configured == Max Cap (e.g. 4800)<br>FAIL: < Max Cap (e.g. 3600) |
-| 9 | [NUMA Topology](#numa-node-mismatch-nps) | Hardware Config | `numactl --hardware` | PASS: Node count == BIOS NPS (e.g. 1, 4)<br>FAIL: Mismatch |
-| 10 | [Sysbench CPU](#sysbench-cpu-performance) | Compute Performance | `sysbench cpu --cpu-max-prime=20000 run` | PASS: Events/s > 95% Baseline<br>FAIL: Events/s < 90% Baseline |
-| 11 | [STREAM Bandwidth](#memory-bandwidth-issues) | Memory Bandwidth | `./stream` (pinned per NUMA) | PASS: > 80% Theoretical Peak<br>WARN: 70-80%<br>FAIL: < 70% |
-| 12 | [Stress Test](#thermal-throttling) | System Stability | `stress-ng --cpu 0 --timeout 300` | PASS: 0 Failures, <85°C<br>FAIL: Failures or Throttling |
-| 13 | [PCIe Locality](#pcienuma-misalignment) | I/O Topology | `cat /sys/bus/pci/devices/*/numa_node` | PASS: Local NUMA node aligned<br>FAIL: Remote node (-1 or mismatch) |
-| 14 | [Error Logs](#machine-check-exceptions-mce) | Reliability | `dmesg \| grep -i "MCE\|hardware error"` | PASS: Empty output<br>FAIL: MCE/Hardware Errors found |
-| 15 | [Core C-States](#frequency-jitter-power-management) | Latency | `cpupower idle-info` | PASS: Deep C-states disabled<br>WARN: C2 enabled<br>FAIL: C6 enabled |
-| 16 | [AI Instruct Sets](#ai-instruction-sets-avx-512vnni) | Hardware Config | `lscpu \| grep -E "avx512|vnni|bf16"` | PASS: All flags present<br>FAIL: Missing flags (BIOS/Hypervisor) |
-| 17 | [ZenDNN Library](#zendnn-library) | AI Software | `python3 -c "..." 2>/dev/null \| grep zendnn` | PASS: ZenDNN found<br>WARN: Standard TensorFlow<br>FAIL: Import Error |
-| 18 | [PCIe Relaxed Ordering](#pcie-relaxed-ordering) | I/O Config | `lspci -vv \| grep DevCtl \| grep "RlxdOrd+"` | PASS: Enabled (RlxdOrd+)<br>FAIL: Disabled (RlxdOrd-) |
-| 19 | [IOMMU Status](#iommu-status) | I/O Config | `dmesg \| grep -i iommu` | PASS: Passthrough/Lazy<br>FAIL: Strict Translation (slow I/O) |
-| 20 | [L3 Cache NUMA (ACPI)](#l3-cache-numa-acpi-srat) | BIOS/ACPI | `dmesg \| grep -i "ACPI: SRAT: Node"` | PASS: L3 Cache exposed as NUMA nodes (if NPS > 1)<br>FAIL: Flat topology when NPS4 expected |
-| 21 | [Hardware Prefetcher](#hardware-prefetcher-configuration) | CPU Config | `rdmsr -a 0xC0011022` (requires msr-tools) | PASS: Check against workload guide (typically Enabled)<br>FAIL: Mismatch |
-| 22 | [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap) | Power Mgmt | `cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw` | PASS: Matches Max cTDP (e.g. 400000000)<br>FAIL: Capped at default/lower TDP |
+| Check | Category | Command | Pass/Warn/Fail Criteria |
+|---|---|---|---|
+| [Dependencies](#dependencies-software-stack) | Software Stack | `gcc --version`; `sysbench --version` | PASS: Tools Installed<br>FAIL: Command not found |
+| [CPU Governor](#cpu-governor-latency) | Power Management | `cpupower frequency-info` | PASS: performance/userspace<br>WARN: schedutil<br>FAIL: ondemand/powersave |
+| [Boost State](#boost-state-disabled) | Power Management | `cat /sys/devices/system/cpu/cpufreq/boost` | PASS: 1 (Enabled)<br>FAIL: 0 (Disabled) |
+| [NUMA Balancing](#os-jitter-numa-balancing) | OS Scheduler | `cat /proc/sys/kernel/numa_balancing` | PASS: 0 (Disabled)<br>WARN: 1 (Enabled - check workload)<br>FAIL: N/A |
+| [Transparent Huge Pages](#transparent-huge-pages-thp) | Memory Management | `cat /sys/kernel/mm/transparent_hugepage/enabled` | PASS: [always] (AI) or [madvise]<br>WARN: [never]<br>FAIL: N/A |
+| [SMT Status](#smt-status-mismatch) | CPU Topology | `lscpu \| grep Thread` | PASS: 2 (AI/Throughput) or 1 (Latency)<br>FAIL: Mismatch with policy |
+| [Memory Channels](#memory-bandwidth-issues) | Hardware Config | `dmidecode -t 17 \| grep "Configured Memory Speed" \| wc -l` | PASS: Matches CPU Cap (e.g. 12/24)<br>FAIL: Mismatch (e.g. 10/24) |
+| [DDR Speed](#memory-bandwidth-issues) | Hardware Config | `dmidecode -t 17 \| grep -E "Speed|Configured"` | PASS: Configured == Max Cap (e.g. 4800)<br>FAIL: < Max Cap (e.g. 3600) |
+| [NUMA Topology](#numa-node-mismatch-nps) | Hardware Config | `numactl --hardware` | PASS: Node count == BIOS NPS (e.g. 1, 4)<br>FAIL: Mismatch |
+| [Sysbench CPU](#sysbench-cpu-performance) | Compute Performance | `sysbench cpu --cpu-max-prime=20000 run` | PASS: Events/s > 95% Baseline<br>FAIL: Events/s < 90% Baseline |
+| [STREAM Bandwidth](#memory-bandwidth-issues) | Memory Bandwidth | `./stream` (pinned per NUMA) | PASS: > 80% Theoretical Peak<br>WARN: 70-80%<br>FAIL: < 70% |
+| [Stress Test](#thermal-throttling) | System Stability | `stress-ng --cpu 0 --timeout 300` | PASS: 0 Failures, <85°C<br>FAIL: Failures or Throttling |
+| [PCIe Locality](#pcienuma-misalignment) | I/O Topology | `cat /sys/bus/pci/devices/*/numa_node` | PASS: Local NUMA node aligned<br>FAIL: Remote node (-1 or mismatch) |
+| [Error Logs](#machine-check-exceptions-mce) | Reliability | `dmesg \| grep -i "MCE\|hardware error"` | PASS: Empty output<br>FAIL: MCE/Hardware Errors found |
+| [Core C-States](#frequency-jitter-power-management) | Latency | `cpupower idle-info` | PASS: Deep C-states disabled<br>WARN: C2 enabled<br>FAIL: C6 enabled |
+| [AI Instruct Sets](#ai-instruction-sets-avx-512vnni) | Hardware Config | `lscpu \| grep -E "avx512|vnni|bf16"` | PASS: All flags present<br>FAIL: Missing flags (BIOS/Hypervisor) |
+| [ZenDNN Library](#zendnn-library) | AI Software | `python3 -c "..." 2>/dev/null \| grep zendnn` | PASS: ZenDNN found<br>WARN: Standard TensorFlow<br>FAIL: Import Error |
+| [PCIe Relaxed Ordering](#pcie-relaxed-ordering) | I/O Config | `lspci -vv \| grep DevCtl \| grep "RlxdOrd+"` | PASS: Enabled (RlxdOrd+)<br>FAIL: Disabled (RlxdOrd-) |
+| [IOMMU Status](#iommu-status) | I/O Config | `dmesg \| grep -i iommu` | PASS: Passthrough/Lazy<br>FAIL: Strict Translation (slow I/O) |
+| [L3 Cache NUMA (ACPI)](#l3-cache-numa-acpi-srat) | BIOS/ACPI | `dmesg \| grep -i "ACPI: SRAT: Node"` | PASS: L3 Cache exposed as NUMA nodes (if NPS > 1)<br>FAIL: Flat topology when NPS4 expected |
+| [Hardware Prefetcher](#hardware-prefetcher-configuration) | CPU Config | `rdmsr -a 0xC0011022` (requires msr-tools) | PASS: Check against workload guide (typically Enabled)<br>FAIL: Mismatch |
+| [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap) | Power Mgmt | `cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw` | PASS: Matches Max cTDP (e.g. 400000000)<br>FAIL: Capped at default/lower TDP |
 
 ---
 

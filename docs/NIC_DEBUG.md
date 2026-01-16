@@ -23,37 +23,37 @@ This toolset provides a comprehensive solution for discovering, diagnosing, and 
 
 This table documents all health checks performed by `nic_debug.yaml`, showing mode applicability, commands, validation logic, and pass/warn/fail criteria.
 
-| # | Check | Category | Mode | Description | Command | Pass/Warn/Fail Criteria |
-|---|---|---|---|---|---|---|
-| 1 | [Software Stack](#software-stack-rcclucx) | Software & Env | Both | Verify required RCCL/UCX shared libraries are present in the search path | `strings /opt/rocm/lib/librccl.so \| grep RCCL` | PASS: Library found<br>FAIL: Library missing |
-| 2 | [Ionic Driver](#ionic-driver) | Software & Env | Both | Verify the `ionic` kernel module is loaded and functioning | `lsmod \| grep ionic` | PASS: Module loaded<br>FAIL: Not loaded |
-| 3 | [TAWK-IPC DKMS](#tawk-ipc-dkms) | Software & Env | Both | Confirm TAWK-IPC kernel module is active for shared memory IPC | `dkms status \| grep tawk-ipc` | PASS: Installed<br>FAIL: Not installed |
-| 4 | [System Ulimits](#system-ulimits) | Software & Env | Both | Ensure `nofile` (descriptors) and `memlock` (DMA memory) user limits are maximized | `ulimit -Sn/-Hn/-Sl/-Hl` | PASS: All correct<br>FAIL: Any incorrect |
-| 5 | [NIC Profile](#verifying-nic-profile-configuration) | Software & Env | Both | Detect active NIC profile (UEC vs RDMA) to validate against switch config | `nicctl show card profile` | PASS: Detected<br>INFO: Mode reported |
-| 6 | [PCIe Link](#pcie-link-health) | Host & PCIe | Both | Validate PCIe negotiation matches card capabilities (Gen4 x16 @ 16GT/s) | `lspci -d 1dd8: -vvv` | PASS: All Gen4 x16<br>FAIL: Not Gen4 x16 |
-| 7 | [NUMA Balancing](#numa-balancing) | Host & PCIe | Both | Ensure automatic page migration is disabled to prevent latency spikes | `cat /proc/sys/kernel/numa_balancing` | PASS: Disabled<br>FAIL: Enabled |
-| 8 | [PCIe ACS](#pcie-acs-access-control-services) | Host & PCIe | Both | Verify Access Control Services are disabled to allow direct P2P access | `lspci -vvv -d 1dd8: \| grep ACSctl` | PASS: No '+' flags<br>FAIL: ACS enabled |
-| 9 | [CPU Governor](#cpu-frequency-governor) | Host & PCIe | Both | Confirm CPU frequency scaling is set to 'performance' (min latency) | `cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` | PASS: All performance<br>FAIL: Not performance |
-| 10 | [THP](#transparent-huge-pages-thp) | Host & PCIe | Both | Check Transparent Huge Pages are disabled to prevent compaction stalls | `cat /sys/kernel/mm/transparent_hugepage/enabled` | PASS: Never<br>WARN: Enabled |
-| 11 | PCIe RO/MPS/MRRS | Host & PCIe | Both | Validate PCIe tuning: Relaxed Ordering enabled, MPS >= 256B, MRRS >= 512B | `lspci -vvv -d 1dd8: \| grep -E "RlxdOrd\|MaxPayload"` | PASS: All optimal<br>WARN: Suboptimal |
-| 12 | PCIe ASPM | Host & PCIe | Both | Ensure Active State Power Management is disabled (latency/instability risk) | `lspci -vvv \| grep ASPM` | PASS: Disabled<br>FAIL: Enabled |
-| 13 | CPU SMT | Host & PCIe | Both | Verify Simultaneous Multi-Threading is disabled (standard for HPC throughput) | `cat /sys/devices/system/cpu/smt/control` | PASS: Off<br>WARN: On |
-| 14 | [NIC Port Links](#nic-port-links) | RDMA & NIC | Both | Confirm physical link status is UP on all ports | `nicctl show port \| grep "Link status"` | PASS: All UP<br>FAIL: Any DOWN |
-| 15 | [NIC Port Speed](#nic-port-speed) | RDMA & NIC | Both | Verify negotiated link speed matches capability (e.g., 400Gbps) | `nicctl show port \| grep Speed` | PASS: All 400G<br>FAIL: Mismatch |
-| 16 | [Ethernet MTU](#ethernet-mtu-jumbo-frames) | RDMA & NIC | Both | Check OS interface MTU is set to Jumbo Frames (9000+) for efficiency | `cat /sys/class/net/*/mtu` | PASS: All ≥9000<br>FAIL: <9000 |
-| 17 | [RDMA Active MTU](#rdma-active-mtu) | RDMA & NIC | Both | Verify RDMA-level MTU matches fabric configuration (typically 4096) | `ibv_devinfo \| grep active_mtu` | PASS: All ≥4096<br>FAIL: <4096 |
-| 18 | [Auto-Negotiation](#auto-negotiation) | RDMA & NIC | Both | Ensure autoneg is disabled to enforce fixed speed/duplex (prevents flapping) | `ethtool <iface> \| grep Auto-negotiation` | PASS: Off<br>WARN: On |
-| 19 | [RDMA Device State](#rdma-device-state) | RDMA & NIC | Both | Confirm InfiniBand/RDMA verbs layer reports device state as Active | `ibstat \| grep State` | PASS: All Active<br>FAIL: Not Active |
-| 20 | [Firmware Consistency](#firmware-consistency) | RDMA & NIC | Both | Check that all installed NICs are running the same, latest firmware version | `nicctl show version firmware` | PASS: 1 version<br>FAIL: Multiple versions |
-| 21 | [Transceiver Temperature](#transceiver-temperature) | RDMA & NIC | Both | Monitor optical module temperature (must be <65°C to avoid signal degradation) | `nicctl show port \| grep -i temperature` | PASS: < 60°C<br>WARN: 60-64°C<br>FAIL: ≥ 65°C |
-| 22 | [PFC Activity (PAUSE)](#pfc-activity-priority-flow-control) | Perf & Signal | Both | Monitor Priority Flow Control frames; high counts indicate congestion spreading | `nicctl show port statistics \| grep PAUSE` | PASS: RX=0, TX=0<br>WARN: Any PFC detected |
-| 23 | [Packet Drops (UEC Mode)](#packet-drops-mode-specific) | Perf & Signal | UEC | In UEC mode, check for drops (tolerable) vs errors (intolerable) | `nicctl show port statistics \| grep DROP` | PASS/INFO: Drops OK<br>WARN: Excessive |
-| 24 | [Packet Drops (RDMA Mode)](#packet-drops-mode-specific) | Perf & Signal | RDMA | In RDMA/RoCE mode, verify zero interrupts/drops (lossless requirement) | `nicctl show port statistics \| grep DROP` | PASS: Zero drops<br>FAIL: Any drops |
-| 25 | [Bad/Truncated Frames](#bad--truncated-frames) | Perf & Signal | Both | Check for CRC errors, runt packets, or truncation indicating physical layer issues | `nicctl show port statistics \| grep -E "BAD\|TRUNCATED"` | PASS: All zero<br>FAIL: Any detected |
-| 26 | [Signal Integrity (FEC)](#signal-integrity-fec-uncorrectable) | Perf & Signal | Both | **Critical:** Verify zero uncorrectable Reed-Solomon FEC errors (data corruption) | `nicctl show port statistics \| grep RSFEC_UNCORRECTABLE_WORD` | PASS: Zero<br>FAIL: Errors detected |
-| 27 | [PCIe Uncorrectable](#pcie-uncorrectable-errors) | Perf & Signal | Both | Scan kernel logs for uncorrectable PCIe bus errors (Advanced Error Reporting) | `dmesg \| grep -i uncorrectable` | PASS: None<br>WARN: Errors |
-| 28 | [ECN Activity](#ecn-activity-explicit-congestion-notification) | Perf & Signal | Both | Monitor ECN marking rates on Queue Pairs to gauge congestion severity | `nicctl show rdma queue-pair --state active` | PASS: Minimal<br>WARN: Heavy (UEC: expected) |
-| 29 | [Resource Health](#active-queue-pairs-qps) | Resource Health | Both | Detect orphaned or excessive Queue Pairs (QPs) indicating resource leaks | `rdma res show qp -d` | PASS: Low QP count<br>FAIL: High/orphaned |
+| Check | Category | Mode | Description | Command | Pass/Warn/Fail Criteria |
+|---|---|---|---|---|---|
+| [Software Stack](#software-stack-rcclucx) | Software & Env | Both | Verify required RCCL/UCX shared libraries are present in the search path | `strings /opt/rocm/lib/librccl.so \| grep RCCL` | PASS: Library found<br>FAIL: Library missing |
+| [Ionic Driver](#ionic-driver) | Software & Env | Both | Verify the `ionic` kernel module is loaded and functioning | `lsmod \| grep ionic` | PASS: Module loaded<br>FAIL: Not loaded |
+| [TAWK-IPC DKMS](#tawk-ipc-dkms) | Software & Env | Both | Confirm TAWK-IPC kernel module is active for shared memory IPC | `dkms status \| grep tawk-ipc` | PASS: Installed<br>FAIL: Not installed |
+| [System Ulimits](#system-ulimits) | Software & Env | Both | Ensure `nofile` (descriptors) and `memlock` (DMA memory) user limits are maximized | `ulimit -Sn/-Hn/-Sl/-Hl` | PASS: All correct<br>FAIL: Any incorrect |
+| [NIC Profile](#verifying-nic-profile-configuration) | Software & Env | Both | Detect active NIC profile (UEC vs RDMA) to validate against switch config | `nicctl show card profile` | PASS: Detected<br>INFO: Mode reported |
+| [PCIe Link](#pcie-link-health) | Host & PCIe | Both | Validate PCIe negotiation matches card capabilities (Gen4 x16 @ 16GT/s) | `lspci -d 1dd8: -vvv` | PASS: All Gen4 x16<br>FAIL: Not Gen4 x16 |
+| [NUMA Balancing](#numa-balancing) | Host & PCIe | Both | Ensure automatic page migration is disabled to prevent latency spikes | `cat /proc/sys/kernel/numa_balancing` | PASS: Disabled<br>FAIL: Enabled |
+| [PCIe ACS](#pcie-acs-access-control-services) | Host & PCIe | Both | Verify Access Control Services are disabled to allow direct P2P access | `lspci -vvv -d 1dd8: \| grep ACSctl` | PASS: No '+' flags<br>FAIL: ACS enabled |
+| [CPU Governor](#cpu-frequency-governor) | Host & PCIe | Both | Confirm CPU frequency scaling is set to 'performance' (min latency) | `cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` | PASS: All performance<br>FAIL: Not performance |
+| [THP](#transparent-huge-pages-thp) | Host & PCIe | Both | Check Transparent Huge Pages are disabled to prevent compaction stalls | `cat /sys/kernel/mm/transparent_hugepage/enabled` | PASS: Never<br>WARN: Enabled |
+| PCIe RO/MPS/MRRS | Host & PCIe | Both | Validate PCIe tuning: Relaxed Ordering enabled, MPS >= 256B, MRRS >= 512B | `lspci -vvv -d 1dd8: \| grep -E "RlxdOrd\|MaxPayload"` | PASS: All optimal<br>WARN: Suboptimal |
+| PCIe ASPM | Host & PCIe | Both | Ensure Active State Power Management is disabled (latency/instability risk) | `lspci -vvv \| grep ASPM` | PASS: Disabled<br>FAIL: Enabled |
+| CPU SMT | Host & PCIe | Both | Verify Simultaneous Multi-Threading is disabled (standard for HPC throughput) | `cat /sys/devices/system/cpu/smt/control` | PASS: Off<br>WARN: On |
+| [NIC Port Links](#nic-port-links) | RDMA & NIC | Both | Confirm physical link status is UP on all ports | `nicctl show port \| grep "Link status"` | PASS: All UP<br>FAIL: Any DOWN |
+| [NIC Port Speed](#nic-port-speed) | RDMA & NIC | Both | Verify negotiated link speed matches capability (e.g., 400Gbps) | `nicctl show port \| grep Speed` | PASS: All 400G<br>FAIL: Mismatch |
+| [Ethernet MTU](#ethernet-mtu-jumbo-frames) | RDMA & NIC | Both | Check OS interface MTU is set to Jumbo Frames (9000+) for efficiency | `cat /sys/class/net/*/mtu` | PASS: All ≥9000<br>FAIL: <9000 |
+| [RDMA Active MTU](#rdma-active-mtu) | RDMA & NIC | Both | Verify RDMA-level MTU matches fabric configuration (typically 4096) | `ibv_devinfo \| grep active_mtu` | PASS: All ≥4096<br>FAIL: <4096 |
+| [Auto-Negotiation](#auto-negotiation) | RDMA & NIC | Both | Ensure autoneg is disabled to enforce fixed speed/duplex (prevents flapping) | `ethtool <iface> \| grep Auto-negotiation` | PASS: Off<br>WARN: On |
+| [RDMA Device State](#rdma-device-state) | RDMA & NIC | Both | Confirm InfiniBand/RDMA verbs layer reports device state as Active | `ibstat \| grep State` | PASS: All Active<br>FAIL: Not Active |
+| [Firmware Consistency](#firmware-consistency) | RDMA & NIC | Both | Check that all installed NICs are running the same, latest firmware version | `nicctl show version firmware` | PASS: 1 version<br>FAIL: Multiple versions |
+| [Transceiver Temperature](#transceiver-temperature) | RDMA & NIC | Both | Monitor optical module temperature (must be <65°C to avoid signal degradation) | `nicctl show port \| grep -i temperature` | PASS: < 60°C<br>WARN: 60-64°C<br>FAIL: ≥ 65°C |
+| [PFC Activity (PAUSE)](#pfc-activity-priority-flow-control) | Perf & Signal | Both | Monitor Priority Flow Control frames; high counts indicate congestion spreading | `nicctl show port statistics \| grep PAUSE` | PASS: RX=0, TX=0<br>WARN: Any PFC detected |
+| [Packet Drops (UEC Mode)](#packet-drops-mode-specific) | Perf & Signal | UEC | In UEC mode, check for drops (tolerable) vs errors (intolerable) | `nicctl show port statistics \| grep DROP` | PASS/INFO: Drops OK<br>WARN: Excessive |
+| [Packet Drops (RDMA Mode)](#packet-drops-mode-specific) | Perf & Signal | RDMA | In RDMA/RoCE mode, verify zero interrupts/drops (lossless requirement) | `nicctl show port statistics \| grep DROP` | PASS: Zero drops<br>FAIL: Any drops |
+| [Bad/Truncated Frames](#bad--truncated-frames) | Perf & Signal | Both | Check for CRC errors, runt packets, or truncation indicating physical layer issues | `nicctl show port statistics \| grep -E "BAD\|TRUNCATED"` | PASS: All zero<br>FAIL: Any detected |
+| [Signal Integrity (FEC)](#signal-integrity-fec-uncorrectable) | Perf & Signal | Both | **Critical:** Verify zero uncorrectable Reed-Solomon FEC errors (data corruption) | `nicctl show port statistics \| grep RSFEC_UNCORRECTABLE_WORD` | PASS: Zero<br>FAIL: Errors detected |
+| [PCIe Uncorrectable](#pcie-uncorrectable-errors) | Perf & Signal | Both | Scan kernel logs for uncorrectable PCIe bus errors (Advanced Error Reporting) | `dmesg \| grep -i uncorrectable` | PASS: None<br>WARN: Errors |
+| [ECN Activity](#ecn-activity-explicit-congestion-notification) | Perf & Signal | Both | Monitor ECN marking rates on Queue Pairs to gauge congestion severity | `nicctl show rdma queue-pair --state active` | PASS: Minimal<br>WARN: Heavy (UEC: expected) |
+| [Resource Health](#active-queue-pairs-qps) | Resource Health | Both | Detect orphaned or excessive Queue Pairs (QPs) indicating resource leaks | `rdma res show qp -d` | PASS: Low QP count<br>FAIL: High/orphaned |
 
 **Mode Legend:**
 - **Both**: Applies to both UEC and RDMA modes
