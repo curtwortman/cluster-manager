@@ -136,6 +136,7 @@
         echo -e "\n--- [Phase 1] show interfaces status ---" >> {{ detail_log }}
         CMD="show interfaces status"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All enabled interfaces should be Operationally UP" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         eval "$CMD" | awk '$7 == "down" && $8 == "up" {print $0}'
       register: zombie_links
@@ -176,6 +177,7 @@
         # Try LLDP verbose
         CMD="show lldp neighbors --verbose"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: LLDP/CDP neighbor information should be available" >> {{ detail_log }}
         if eval "$CMD" > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null; then
              # Append to detail log
              cat {{ remote_results_dir }}/lldp_detail.txt >> {{ detail_log }}
@@ -188,6 +190,7 @@
              echo "LLDP not available, trying CDP..." >> {{ detail_log }}
              CMD="show cdp neighbors detail"
              echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: CDP neighbors fallback" >> {{ detail_log }}
              eval "$CMD" >> {{ detail_log }} 2>/dev/null
              echo "{}" > {{ remote_results_dir }}/lldp_switch_neighbors.json
         fi
@@ -210,6 +213,7 @@
         echo -e "\n--- [Phase 1] Port Speed Check (Expected {{ expected_speed }} on {{ port_name }}) ---" >> {{ detail_log }}
         CMD="show interfaces status | grep 'up' | grep -v {{ port_name }} | grep -v '{{ expected_speed }}'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All active ports should match expected speed (400G)" >> {{ detail_log }}
         eval "$CMD" | tee -a {{ detail_log }}
       register: slow_ports
       tags: [phase1, physical]
@@ -250,6 +254,7 @@
         echo -e "\n--- [Phase 2] vtysh show ip bgp summary ---" >> {{ detail_log }}
         CMD="vtysh -c 'show ip bgp summary'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: >= 80% BGP neighbors in Established state" >> {{ detail_log }}
         # Try JSON output first for easier parsing
         CMD_JSON="show ip bgp summary json"
         if eval "$CMD_JSON" > {{ remote_results_dir }}/bgp_summary.json 2>/dev/null && [ -s {{ remote_results_dir }}/bgp_summary.json ]; then
@@ -338,6 +343,7 @@
         echo -e "\n--- [Phase 2] ip route show ---" >> {{ detail_log }}
         CMD="ip route show"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: IP routing table check" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
       register: ip_routes
       tags: [phase2, routing]
@@ -354,6 +360,7 @@
         echo -e "\n--- [Phase 2] GPU Subnet ECMP Routes ---" >> {{ detail_log }}
         CMD="ip route show {{ gpu_subnet }}"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Multipath (ECMP) routes to GPU subnet" >> {{ detail_log }}
         eval "$CMD" | tee -a {{ detail_log }}
         # Count nexthop entries
         eval "$CMD" | grep -c 'nexthop' || echo "0"
@@ -375,6 +382,7 @@
         echo -e "\n--- [Phase 3] show interfaces counters ---" >> {{ detail_log }}
         CMD="show interfaces counters"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Zero error and drop counters" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         eval "$CMD" | grep -E '\s[1-9][0-9]*\s'
       register: int_errors
@@ -423,6 +431,7 @@
           echo "Using PFC text parsing" >> {{ detail_log }}
           CMD="show pfc counters"
           echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Zero PFC frames (or minimal depending on mode)" >> {{ detail_log }}
           eval "$CMD" > {{ remote_results_dir }}/raw_pfc.txt
           cat {{ remote_results_dir }}/raw_pfc.txt >> {{ detail_log }}
           python3 {{ remote_results_dir }}/sonic_parser.py pfc {{ remote_results_dir }}/raw_pfc.txt {{ remote_results_dir }}/pfc_counters.json
@@ -504,6 +513,7 @@
         # Save raw output
         CMD="show interfaces counters"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Interface counters dump for signal analysis" >> {{ detail_log }}
         eval "$CMD" > {{ remote_results_dir }}/raw_counters.txt
         # Append to detail log
         cat {{ remote_results_dir }}/raw_counters.txt >> {{ detail_log }}
@@ -516,6 +526,7 @@
         echo -e "\n--- [Phase 4] FEC Configuration ---" >> {{ detail_log }}
         CMD="show interfaces status"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: FEC enabled on all high-speed ports" >> {{ detail_log }}
         eval "$CMD" | awk 'NR<2 || $0 ~ /Ethernet/ {print $0}' >> {{ detail_log }}
 
         # Check for interfaces without FEC or with FEC issues
@@ -530,6 +541,7 @@
         echo -e "\n--- [Phase 4] Transceiver DOM (Optical Health) ---" >> {{ detail_log }}
         CMD="show interfaces transceiver dom"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Transceiver DOM data valid" >> {{ detail_log }}
         eval "$CMD" 2>/dev/null >> {{ detail_log }} || echo "DOM not available" >> {{ detail_log }}
       register: dom_check
       tags: [phase4, si]
@@ -692,6 +704,7 @@
         echo -e "\n--- [Phase 4] FEC Uncorrected Errors ---" >> {{ detail_log }}
         CMD="show interfaces fec status"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Zero uncorrected FEC errors" >> {{ detail_log }}
         # Parse for Uncorrected column, fail if > 0
         eval "$CMD" 2>/dev/null | tee -a {{ detail_log }} | awk 'NR>1 && $NF > 0 {print $1, $NF}'
       register: fec_uncorrected
@@ -704,6 +717,7 @@
         echo -e "\n--- [Phase 4] FEC Mode Validation ---" >> {{ detail_log }}
         CMD="show interfaces fec status"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: RS-FEC mode active" >> {{ detail_log }}
         # Check for non-RS FEC modes on active ports
         eval "$CMD" 2>/dev/null | grep -v 'rs' | grep -E 'Ethernet[0-9]' | wc -l
       register: non_rs_fec_count
@@ -726,6 +740,7 @@
         echo -e "\n--- [Phase 4] DCN (Drop Congestion Notification) Counters ---" >> {{ detail_log }}
         CMD="show queue counters | grep -i dcn || echo 'DCN counters not available'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: DCN counters present (UEC mode)" >> {{ detail_log }}
         eval "$CMD" | tee -a {{ detail_log }}
       register: dcn_counters
       when: uec
@@ -752,6 +767,7 @@
         echo -e "\n--- [Phase 5] QoS WRED ROCE Policy ---" >> {{ detail_log }}
         CMD="show qos wred-policy ROCE 2>/dev/null || echo 'WRED policy not configured'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: WRED ROCE policy configuration" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         eval "$CMD"
       register: wred_policy_roce
@@ -765,6 +781,7 @@
         echo -e "\n--- [Phase 5] QoS WRED UEC Policy ---" >> {{ detail_log }}
         CMD="show qos wred-policy UEC 2>/dev/null || echo 'WRED policy not configured'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: WRED UEC policy configuration" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         eval "$CMD"
       register: wred_policy_uec
@@ -1640,7 +1657,7 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Summary Report
-      command: "{{ playbook_dir }}/../../scripts/network/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      command: "{{ playbook_dir }}/../../scripts/debug/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
       register: switch_summary_report
       changed_when: false
       tags: [always]

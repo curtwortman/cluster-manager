@@ -216,12 +216,12 @@ done
 
 # 7. Best practice reminders for all vendors
 echo "-> Check/Set BIOS/UEFI/Firmware settings:"
-echo "   - Disable all CPU C-states, enable TurboBoost, set PCIe Gen4/Gen5 x16."
+echo "   - Disable all CPU C-states, enable TurboBoost, set PCIe Gen5 x16."
 echo "   - Ensure NUMA/affinity for NIC, assure IOMMU passthrough (iommu=pt) and nohz=off at boot for latency workloads."
 echo "   - Enable Jumbo Frames with MTU 9000 in switch and endpoint."
 echo "   - For RoCE/UltraEthernet: tune switches for PFC and ECN for congestion control."
 echo "   - Disable CPU C-states, enable TurboBoost if stable."
-echo "   - Ensure PCIe link at max speed and width (Gen4 x16 etc)."
+echo "   - Ensure PCIe link at max speed and width (Gen5 x16 etc)."
 echo "   - Disable Hyperthreading/SMT if measurements show high jitter."
 echo "   - Enable NUMA and affinity for devices."
 

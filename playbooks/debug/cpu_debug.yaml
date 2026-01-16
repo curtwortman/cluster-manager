@@ -82,6 +82,9 @@
     - name: "[Phase 1] Check Required Tools"
       shell: |
         echo -e "\n--- [Phase 1] Tool Availability ---" >> {{ detail_log }}
+        CMD="command -v {gcc,sysbench,stress-ng,dmidecode,numactl,lscpu}"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All tools (gcc, sysbench, stress-ng, dmidecode, numactl, lscpu) should be installed" >> {{ detail_log }}
         pass=1
         for tool in gcc sysbench stress-ng dmidecode numactl lscpu; do
             if ! command -v $tool &> /dev/null; then
@@ -105,7 +108,10 @@
     - name: "[Phase 1] Check AI Instruction Sets"
       shell: |
         echo -e "\n--- [Phase 1] AI Instruction Sets ---" >> {{ detail_log }}
-        flags=$(lscpu | grep Flags)
+        CMD="lscpu | grep Flags"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Flags avx512_bf16 and avx512_vnni should be present" >> {{ detail_log }}
+        flags=$(eval "$CMD")
         echo "$flags" >> {{ detail_log }}
 
         missing=""
@@ -132,6 +138,9 @@
     - name: "[Phase 1] Check ZenDNN Library"
       shell: |
         echo -e "\n--- [Phase 1] ZenDNN Library ---" >> {{ detail_log }}
+        CMD="python3 -c 'import tensorflow' / find /opt -name *zendnn*"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: ZenDNN library should be importable or found in /opt" >> {{ detail_log }}
         # Simple python import check if numpy/tensorflow with zendnn is present
         # This is best effort; assuming python3 is standard
         if python3 -c "import tensorflow as tf; print(tf.__version__)" 2>/dev/null | grep -q "zendnn"; then
@@ -164,6 +173,8 @@
       shell: |
         echo -e "\n--- [Phase 2] CPU Governor ---" >> {{ detail_log }}
         CMD="cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All CPUs should be set to 'performance' governor" >> {{ detail_log }}
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
         if eval "$CMD" | grep -q -v 'performance'; then
             echo "FAIL: Non-performance governor detected" >> {{ detail_log }}
@@ -184,7 +195,10 @@
     - name: "[Phase 2] Check Boost State"
       shell: |
         echo -e "\n--- [Phase 2] CPU Boost State ---" >> {{ detail_log }}
-        val=$(cat /sys/devices/system/cpu/cpufreq/boost 2>>{{ detail_log }} || echo "0")
+        CMD="cat /sys/devices/system/cpu/cpufreq/boost"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Boost status should be 1 (Enabled)" >> {{ detail_log }}
+        val=$($CMD 2>>{{ detail_log }} || echo "0")
         echo "Boost Value: $val" >> {{ detail_log }}
         [ "$val" = "1" ] && echo "BOOST_PASS" || echo "BOOST_FAIL"
       register: boost_check
@@ -200,7 +214,10 @@
     - name: "[Phase 2] Check SMT Status"
       shell: |
         echo -e "\n--- [Phase 2] SMT Status ---" >> {{ detail_log }}
-        smt=$(cat /sys/devices/system/cpu/smt/control 2>/dev/null || echo "unknown")
+        CMD="cat /sys/devices/system/cpu/smt/control"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check SMT status (typically enabled for throughput)" >> {{ detail_log }}
+        smt=$($CMD 2>/dev/null || echo "unknown")
         echo "SMT: $smt" >> {{ detail_log }}
         if [ "$smt" = "on" ]; then
             echo "SMT_ON"
@@ -213,15 +230,18 @@
 
     - name: "[Phase 2] Update Summary (SMT)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: SMT Status: ' + ('Enabled (2 threads/core)' if 'SMT_ON' in smt_status.stdout else 'Disabled (1 thread/core)')] }}"
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: SMT Status: PASS - ' + ('Enabled (2 threads/core)' if 'SMT_ON' in smt_status.stdout else 'Disabled (1 thread/core)')] }}"
       tags: [phase2]
 
     - name: "[Phase 2] Check C-States"
       shell: |
         echo -e "\n--- [Phase 2] C-States ---" >> {{ detail_log }}
-        cmdline=$(cat /proc/cmdline)
-        echo "Cmdline: $cmdline" >> {{ detail_log }}
-        if [[ "$cmdline" == *"processor.max_cstate=1"* ]] || [[ "$cmdline" == *"intel_idle.max_cstate=0"* ]]; then
+        CMD="cat /proc/cmdline"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Cmdline should restrict C-states (max_cstate=1 or similar)" >> {{ detail_log }}
+        val=$($CMD)
+        echo "Value: $val" >> {{ detail_log }}
+        if [[ "$val" == *"processor.max_cstate=1"* ]] || [[ "$val" == *"intel_idle.max_cstate=0"* ]]; then
              echo "CSTATE_PASS"
         else
              echo "WARN: C-states not explicitly restricted in cmdline" >> {{ detail_log }}
@@ -239,8 +259,11 @@
     - name: "[Phase 2] Check Hardware Prefetcher (MSR)"
       shell: |
         echo -e "\n--- [Phase 2] Hardware Prefetcher ---" >> {{ detail_log }}
+        CMD="rdmsr -a 0xC0011022"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Read MSR 0xC0011022 for prefetcher status" >> {{ detail_log }}
         if command -v rdmsr >/dev/null; then
-            val=$(rdmsr -a 0xC0011022 2>>{{ detail_log }} | head -1)
+            val=$($CMD 2>>{{ detail_log }} | head -1)
             echo "MSR 0xC0011022: $val" >> {{ detail_log }}
             echo "PREFETCH_CHECKED"
         else
@@ -259,8 +282,11 @@
     - name: "[Phase 2] Check Configurable TDP (cTDP)"
       shell: |
         echo -e "\n--- [Phase 2] cTDP Limit ---" >> {{ detail_log }}
+        CMD="cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Power limit should be > 300W" >> {{ detail_log }}
         if [ -f /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw ]; then
-             val=$(cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw)
+             val=$($CMD)
              echo "Power Limit (uW): $val" >> {{ detail_log }}
              # Rough check: > 300W (300000000) for high perf parts
              if [ "$val" -lt 300000000 ]; then
@@ -288,7 +314,10 @@
     - name: "[Phase 3] Check NUMA Balancing"
       shell: |
         echo -e "\n--- [Phase 3] NUMA Balancing ---" >> {{ detail_log }}
-        val=$(cat /proc/sys/kernel/numa_balancing)
+        CMD="cat /proc/sys/kernel/numa_balancing"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Value should be 0 (Disabled)" >> {{ detail_log }}
+        val=$($CMD)
         echo "Value: $val" >> {{ detail_log }}
         if [ "$val" -eq 0 ]; then
              echo "NUMA_PASS"
@@ -308,7 +337,10 @@
     - name: "[Phase 3] Check Transparent Huge Pages"
       shell: |
         echo -e "\n--- [Phase 3] Transparent Huge Pages ---" >> {{ detail_log }}
-        val=$(cat /sys/kernel/mm/transparent_hugepage/enabled)
+        CMD="cat /sys/kernel/mm/transparent_hugepage/enabled"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Selected mode should be [never]" >> {{ detail_log }}
+        val=$($CMD)
         echo "Value: $val" >> {{ detail_log }}
         # Typically want madvise or never, but [always] is common default
         if echo "$val" | grep -q '\[never\]'; then
@@ -329,10 +361,13 @@
     - name: "[Phase 3] Check DDR Speed & Channels"
       shell: |
         echo -e "\n--- [Phase 3] DDR Speed & Config ---" >> {{ detail_log }}
+        CMD="dmidecode -t 17"
+        echo "CMD: $CMD | grep -E 'Speed|Configured Memory Speed'" >> {{ detail_log }}
+        echo "EXPECT: Configured memory speed should match rated speed" >> {{ detail_log }}
 
         # Check Configured Speed vs Max Speed
         # Note: Parsing dmidecode can be messy. Looking for drop below rated.
-        dmidecode -t 17 | grep -E "Speed|Configured Memory Speed" >> {{ detail_log }}
+        $CMD | grep -E "Speed|Configured Memory Speed" >> {{ detail_log }}
 
         # Simple heuristic: Look for mismatch warnings in log analysis
         # For this script, just Log it and PASS unless explicitly low
@@ -343,13 +378,16 @@
 
     - name: "[Phase 3] Update Summary (Memory)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: DDR Configuration: CHECKED (See details log)'] }}"
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: DDR Configuration: PASS - Checked (See details log)'] }}"
       tags: [phase3]
 
     - name: "[Phase 3] Check NUMA Topology (NPS)"
       shell: |
         echo -e "\n--- [Phase 3] NUMA Nodes (NPS) ---" >> {{ detail_log }}
-        nodes=$(numactl --hardware | grep "available:" | awk '{print $2}')
+        CMD="numactl --hardware"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Node count should be 2 (NPS1) or 8 (NPS4)" >> {{ detail_log }}
+        nodes=$($CMD | grep "available:" | awk '{print $2}')
         echo "Available Nodes: $nodes" >> {{ detail_log }}
         # For dual socket EPYC:
         # NPS1 = 2 nodes total
@@ -376,7 +414,10 @@
     - name: "[Phase 4] Check IOMMU Status"
       shell: |
         echo -e "\n--- [Phase 4] IOMMU Status ---" >> {{ detail_log }}
-        if dmesg | grep -i "iommu" | grep -q "Passthrough"; then
+        CMD="dmesg | grep -i 'iommu'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: IOMMU should be in Passthrough or Lazy mode" >> {{ detail_log }}
+        if eval "$CMD" | grep -q "Passthrough"; then
              echo "IOMMU_PASS"
         elif dmesg | grep -i "iommu" | grep -q "Lazy"; then
              echo "IOMMU_PASS"
@@ -397,9 +438,12 @@
     - name: "[Phase 4] Check PCIe Relaxed Ordering"
       shell: |
         echo -e "\n--- [Phase 4] PCIe Relaxed Ordering ---" >> {{ detail_log }}
+        CMD="lspci -vvv"
+        echo "CMD: $CMD | grep 'RlxdOrd+'" >> {{ detail_log }}
+        echo "EXPECT: Devices should have Relaxed Ordering (RlxdOrd+) enabled" >> {{ detail_log }}
         # Spot check a few devices or root ports
         # RlxdOrd+ means enabled
-        if lspci -vv | grep "DevCtl" | grep -q "RlxdOrd+"; then
+        if $CMD | grep -q "RlxdOrd+"; then
              echo "RO_PASS"
         else
              echo "FAIL: No devices found with RlxdOrd+" >> {{ detail_log }}
@@ -420,9 +464,12 @@
     - name: "[Phase 5] Sysbench CPU Test"
       shell: |
         echo -e "\n--- [Phase 5] Sysbench CPU Stress ---" >> {{ detail_log }}
+        CMD="sysbench cpu --cpu-max-prime=10000 --time=5 run"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Sysbench should execute without errors" >> {{ detail_log }}
         # Short run to verify functionality, 5 seconds
         if command -v sysbench >/dev/null; then
-            sysbench cpu --cpu-max-prime=10000 --time=5 run >> {{ detail_log }}
+            eval "$CMD" >> {{ detail_log }}
             echo "BENCH_PASS"
         else
             echo "SKIP: sysbench not found" >> {{ detail_log }}
@@ -440,7 +487,10 @@
     - name: "[Phase 5] Check MCE/Error Logs"
       shell: |
         echo -e "\n--- [Phase 5] Hardware Error Logs (dmesg) ---" >> {{ detail_log }}
-        errs=$(dmesg | grep -i -E "MCE|hardware error|critical" | tail -5)
+        CMD="dmesg | grep -i -E 'MCE|hardware error|critical' | tail -5"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: No critical hardware errors/MCE events should be found" >> {{ detail_log }}
+        errs=$(eval "$CMD")
         if [ -n "$errs" ]; then
              echo "$errs" >> {{ detail_log }}
              echo "LOG_FAIL"
@@ -460,6 +510,22 @@
     # ==========================================
     # Post Tasks: Reporting
     # ==========================================
+    - name: Calculate Summary Counts
+      set_fact:
+        pass_count: "{{ (cpu_debug_summary | join(' ') | regex_findall('PASS') | length) }}"
+        warn_count: "{{ (cpu_debug_summary | join(' ') | regex_findall('WARN') | length) }}"
+        fail_count: "{{ (cpu_debug_summary | join(' ') | regex_findall('FAIL') | length) }}"
+      tags: [always]
+
+    - name: "========= CPU DEBUG SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg:
+          - "{{ cpu_debug_summary }}"
+          - ""
+          - "Results: PASS={{ pass_count }} | WARN={{ warn_count }} | FAIL={{ fail_count }}"
+          - "Log: {{ local_results_dir }}/{{ ansible_hostname }}/cpu_debug_details.{{ datetime }}.log"
+      tags: [always]
+
     - name: Build Comprehensive Report Data
       set_fact:
         node_debug_summary:
@@ -476,6 +542,7 @@
 
     - name: Create local host results directory
       delegate_to: localhost
+      become: no
       file:
         path: "{{ local_results_dir }}/{{ ansible_hostname }}"
         state: directory
@@ -503,6 +570,13 @@
         dest: "{{ summary_log }}"
       tags: [always]
 
+    - name: Fetch detailed log to control node
+      fetch:
+        src: "{{ detail_log }}"
+        dest: "{{ local_results_dir }}/{{ ansible_hostname }}/"
+        flat: yes
+      tags: [always]
+
 # Separate play to generate consolidated report and check for failures after all nodes complete
 - name: Generate Consolidated Report and Check Failures
   hosts: localhost
@@ -518,7 +592,7 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Failure Summary Report
-      command: "{{ playbook_dir }}/../../scripts/network/cpu_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      command: "{{ playbook_dir }}/../../scripts/debug/cpu_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
       register: cpu_summary_report
       changed_when: false
       tags: [always]

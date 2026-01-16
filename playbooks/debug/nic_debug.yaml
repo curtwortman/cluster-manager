@@ -104,10 +104,13 @@
       shell: |
         echo -e "\n--- [Phase 1] Software Stack (RCCL/UCX) ---" >> {{ detail_log }}
         echo "CMD: strings /opt/rocm/lib/librccl.so | grep 'RCCL version'" >> {{ detail_log }}
+        echo "EXPECT: RCCL library should be present and version readable" >> {{ detail_log }}
         echo "RCCL: $([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
         echo "CMD: ucx_info -v" >> {{ detail_log }}
+        echo "EXPECT: UCX library should be installed" >> {{ detail_log }}
         echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'NOT_FOUND')" >> {{ detail_log }}
         echo "CMD: mpirun --version" >> {{ detail_log }}
+        echo "EXPECT: MPI should be installed" >> {{ detail_log }}
         echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
 
         # Check for missing ROCm/RCCL
@@ -148,6 +151,7 @@
         echo -n "Ionic Driver: " >> {{ detail_log }}
         CMD="lsmod | grep ionic"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Ionic kernel module should be loaded" >> {{ detail_log }}
         if eval "$CMD" >/dev/null; then
            echo "Loaded" >> {{ detail_log }}
            echo "IONIC_PASS"
@@ -193,6 +197,7 @@
         echo -n "TAWK-IPC Status: " >> {{ detail_log }}
         CMD="dkms status | grep tawk-ipc"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: TAWK-IPC module should be installed via DKMS" >> {{ detail_log }}
         dkms_out=$(eval "$CMD" 2>/dev/null)
         echo "$dkms_out" >> {{ detail_log }}
         if echo "$dkms_out" | grep -q "installed"; then
@@ -241,6 +246,7 @@
         # Soft Open Files
         CMD="ulimit -Sn"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Soft open files should be 1048576" >> {{ detail_log }}
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "1048576" ]; then
@@ -251,6 +257,7 @@
         # Hard Open Files
         CMD="ulimit -Hn"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Hard open files should be 1048576" >> {{ detail_log }}
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "1048576" ]; then
@@ -261,6 +268,7 @@
         # Soft Memlock
         CMD="ulimit -Sl"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Soft memlock should be unlimited" >> {{ detail_log }}
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "unlimited" ]; then
@@ -271,6 +279,7 @@
         # Hard Memlock
         CMD="ulimit -Hl"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Hard memlock should be unlimited" >> {{ detail_log }}
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "unlimited" ]; then
@@ -324,6 +333,7 @@
         echo -e "\n--- [Phase 1] NIC Profile Detection ---" >> {{ detail_log }}
         CMD="nicctl show card profile"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: NIC profile should be detected (UEC/RDMA)" >> {{ detail_log }}
         profile_out=$(eval "$CMD" 2>&1)
         echo "$profile_out" >> {{ detail_log }}
 
@@ -403,8 +413,9 @@
         echo -e "\n--- [Phase 2] PCIe Link Status (lspci) ---" >> {{ detail_log }}
         CMD="lspci -d 1dd8: -vvv"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: LnkSta Speed 32GT/s, Width x16" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep "LnkSta:" | grep -v "Speed 16GT/s, Width x16"
+        eval "$CMD" | grep "LnkSta:" | grep -v "Speed 32GT/s.*Width x16"
       register: pcie_check
       tags: [phase2, pcie]
       changed_when: false
@@ -416,9 +427,9 @@
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe Link Speed/Width Mismatch ==="
-            echo "Exp: All Pollara NICs at Gen4 (16GT/s) x16"
+            echo "Exp: All Pollara NICs at Gen5 (32GT/s) x16"
             echo "Found: Some NICs not meeting requirements"
-            echo "Problem: PCIe not running at full Gen4 x16"
+            echo "Problem: PCIe not running at full Gen5 x16"
             echo "Impact: Reduced bandwidth, degraded RDMA performance"
             echo "Detailed PCIe Status:"
             lspci -d 1dd8: -vvv | grep -E "LnkSta|LnkCap"
@@ -426,7 +437,7 @@
             echo "  1. Verify PCIe slot is x16 physical"
             echo "  2. Check BIOS PCIe bifurcation settings"
             echo "  3. Ensure no other devices sharing lanes"
-            echo "  4. Verify lspci -vvv | grep 'LnkSta.*16GT.*x16'"
+            echo "  4. Verify lspci -vvv | grep 'LnkSta.*32GT.*x16'"
             echo "  5. Try reseating the NIC"
           } >> {{ detail_log }}
         fi
@@ -435,7 +446,7 @@
 
     - name: "[Phase 2] Update Summary (PCIe)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Link (Gen4 x16): ' + ('FAIL - not Gen4 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Link (Gen5 x16): ' + ('FAIL - not Gen5 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
       tags: [phase2, pcie]
       when: pcie_check.stdout is defined
 
@@ -445,6 +456,7 @@
         echo -n "NUMA Balancing: " >> {{ detail_log }}
         CMD="cat /proc/sys/kernel/numa_balancing"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: NUMA balancing should be 0 (Disabled)" >> {{ detail_log }}
         n_val=$(eval "$CMD")
         echo "$n_val" >> {{ detail_log }}
         [ "$n_val" = "0" ] && echo "NUMA_PASS" || echo "NUMA_FAIL"
@@ -487,6 +499,7 @@
         echo "Pollara NIC ACS Status:" >> {{ detail_log }}
         CMD="lspci -vvv -d 1dd8: | grep 'ACSctl'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: ACS control bits should be disabled (no '+')" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} || echo "Not Supported/Found" >> {{ detail_log }}
 
         # Return 1 if '+' is found in ACSctl for the NICs
@@ -530,6 +543,7 @@
         echo -e "\n--- [Phase 2] CPU Governor ---" >> {{ detail_log }}
         CMD="cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All CPUs should be set to 'performance'" >> {{ detail_log }}
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
         eval "$CMD" | grep -v 'performance'
       register: governor_check
@@ -575,6 +589,7 @@
         echo -n "THP Status: " >> {{ detail_log }}
         CMD="cat /sys/kernel/mm/transparent_hugepage/enabled"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Transparent Huge Pages should be [never]" >> {{ detail_log }}
         t_val=$(eval "$CMD")
         echo "$t_val" >> {{ detail_log }}
         echo "$t_val" | grep -q "\[never\]" && echo "THP_PASS" || echo "THP_WARN"
@@ -619,6 +634,7 @@
         echo "Relaxed Ordering:" >> {{ detail_log }}
         CMD="lspci -vvv -d 1dd8: | grep 'RlxdOrd'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Relaxed Ordering (RlxdOrd) should be enabled (+)" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         if lspci -vvv -d 1dd8: | grep -q 'RlxdOrd-'; then
              echo "FAIL: Relaxed Ordering Disabled on some NICs" >> {{ detail_log }}
@@ -627,6 +643,7 @@
 
         # Max Payload Size (MPS) - Warn if 128
         echo -e "\nMax Payload Size (MPS):" >> {{ detail_log }}
+        echo "EXPECT: MaxPayload >= 256, MaxReadReq >= 512" >> {{ detail_log }}
         CMD="lspci -vvv -d 1dd8: | grep 'MaxPayload' | sed 's/.*MaxPayload //;s/ bytes.*//'"
         # Output will be just numbers like 256, 512
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
@@ -797,6 +814,7 @@
         echo -e "\n--- [Phase 3] nicctl show port ---" >> {{ detail_log }}
         CMD="nicctl show port"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Link status should be UP" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
         eval "$CMD" | grep 'Link status' | grep -v 'UP'
       register: port_status
@@ -842,6 +860,7 @@
         echo "Link Speeds:" >> {{ detail_log }}
         CMD="nicctl show port"
         echo "CMD: $CMD | grep 'Speed'" >> {{ detail_log }}
+        echo "EXPECT: Port speed should typically be 400G" >> {{ detail_log }}
         eval "$CMD" | grep -E 'Port|Speed' >> {{ detail_log }}
 
         # Specifically targeting interfaces that are likely Pollara (usually named enp... or similar)
@@ -938,6 +957,7 @@
         echo -e "\n--- [Phase 3] RDMA MTU Verification (>= 4096) ---" >> {{ detail_log }}
         CMD="ibv_devinfo"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Active MTU should be >= 4096" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
 
         # Check active_mtu values must be >= 4096
@@ -971,6 +991,7 @@
         echo -e "\n--- [Phase 3] lldpcli show neighbors ---" >> {{ detail_log }}
         CMD="lldpcli show neighbors"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: LLDP neighbors should be visible" >> {{ detail_log }}
 
         # Log text output
         eval "$CMD" >> {{ detail_log }} 2>/dev/null || echo "lldpcli failed or not installed" >> {{ detail_log }}
@@ -1131,8 +1152,9 @@
         echo -e "\n--- [Phase 3] nicctl show version firmware ---" >> {{ detail_log }}
         CMD="nicctl show version firmware"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Firmware versions should be consistent across all NICs" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep -v 'firmware' | awk '{print $NF}' | sort | uniq | wc -l
+        eval "$CMD" | grep "Firmware" | awk '{print $NF}' | sort | uniq | wc -l
       register: fw_count
       tags: [phase3, nic]
       changed_when: false
@@ -1172,6 +1194,7 @@
         # Check for custom routing rules (excluding default main/local/default tables)
         CMD="ip rule list"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for custom routing rules (SBR)" >> {{ detail_log }}
         RULES=$(eval "$CMD")
         echo "$RULES" >> {{ detail_log }}
 
@@ -1183,6 +1206,7 @@
         echo -e "\nCustom Routing Tables:" >> {{ detail_log }}
         CMD="ip route show table all | grep -E 'table [0-9]+' | cut -d' ' -f9 | sort -u"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for custom routing tables" >> {{ detail_log }}
         TABLES=$(eval "$CMD" 2>/dev/null || echo "")
         echo "$TABLES" >> {{ detail_log }}
 
@@ -1244,6 +1268,7 @@
         echo -e "\n--- [Phase 3] Transceiver Temperature Check ---" >> {{ detail_log }}
         CMD="nicctl show port"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Transceiver temperature < 65C" >> {{ detail_log }}
 
         # Extract temperature values from nicctl output
         temps=$(eval "$CMD" | grep -i "temperature" | awk '{print $NF}' | grep -E '^[0-9]+' || echo "")
@@ -1342,6 +1367,7 @@
         echo -e "\n--- [Phase 4] nicctl show port statistics (Mode: {{ nic_profile }}) ---" >> {{ detail_log }}
         CMD="nicctl show port statistics"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for PAUSE frames and Drops (criteria depends on mode)" >> {{ detail_log }}
         stats_out=$(eval "$CMD" 2>&1)
         echo "$stats_out" >> {{ detail_log }}
 
@@ -1473,11 +1499,13 @@
         # Detail Info: Show Symbol Errors (but do not fail on them)
         CMD="nicctl show port statistics | grep 'RSFEC_CH_SYMBOL_ERR_CNT'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Monitoring RSFEC symbol errors" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
 
         # Failure Condition: Only fail if RSFEC_UNCORRECTABLE_WORD is non-zero (exclude headers/0/0x0)
         CMD_FAIL="nicctl show port statistics | grep 'RSFEC_UNCORRECTABLE_WORD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_FAIL" >> {{ detail_log }}
+        echo "EXPECT: Zero uncorrectable FEC words" >> {{ detail_log }}
         if eval "$CMD_FAIL"; then
             echo "FAIL: Uncorrectable Words detected:" >> {{ detail_log }}
             eval "$CMD_FAIL" >> {{ detail_log }}
@@ -1531,6 +1559,7 @@
         # Check RX_BAD
         CMD_RX_BAD="nicctl show port statistics | grep 'RX_BAD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_RX_BAD" >> {{ detail_log }}
+        echo "EXPECT: Zero RX_BAD frames" >> {{ detail_log }}
         rx_bad_count=$(eval "$CMD_RX_BAD" | wc -l)
         if [ $rx_bad_count -gt 0 ]; then
             echo "FAIL: RX_BAD frames detected:" >> {{ detail_log }}
@@ -1544,6 +1573,7 @@
         # Check TX_BAD
         CMD_TX_BAD="nicctl show port statistics | grep 'TX_BAD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_TX_BAD" >> {{ detail_log }}
+        echo "EXPECT: Zero TX_BAD frames" >> {{ detail_log }}
         tx_bad_count=$(eval "$CMD_TX_BAD" | wc -l)
         if [ $tx_bad_count -gt 0 ]; then
             echo "FAIL: TX_BAD frames detected:" >> {{ detail_log }}
@@ -1557,6 +1587,7 @@
         # Check RX_TRUNCATED
         CMD_RX_TRUNC="nicctl show port statistics | grep 'RX_TRUNCATED' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_RX_TRUNC" >> {{ detail_log }}
+        echo "EXPECT: Zero RX_TRUNCATED frames" >> {{ detail_log }}
         rx_trunc_count=$(eval "$CMD_RX_TRUNC" | wc -l)
         if [ $rx_trunc_count -gt 0 ]; then
             echo "FAIL: RX_TRUNCATED frames detected:" >> {{ detail_log }}
@@ -1570,6 +1601,7 @@
         # Check TX_TRUNCATED
         CMD_TX_TRUNC="nicctl show port statistics | grep 'TX_TRUNCATED' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_TX_TRUNC" >> {{ detail_log }}
+        echo "EXPECT: Zero TX_TRUNCATED frames" >> {{ detail_log }}
         tx_trunc_count=$(eval "$CMD_TX_TRUNC" | wc -l)
         if [ $tx_trunc_count -gt 0 ]; then
             echo "FAIL: TX_TRUNCATED frames detected:" >> {{ detail_log }}
@@ -1647,6 +1679,7 @@
         # Check active QPs for ECN marks
         CMD="nicctl show rdma queue-pair --state active"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Minimal ECN marking" >> {{ detail_log }}
         ecn_marks=$(eval "$CMD" 2>/dev/null | grep -i "ecn" | grep -v "0x0")
 
         if [ -n "$ecn_marks" ]; then
@@ -1743,6 +1776,7 @@
           echo "Using rdma text output for QPs" >> {{ detail_log }}
           CMD="rdma res show qp -d"
           echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Active QPs within limits (<100) and no orphans" >> {{ detail_log }}
           eval "$CMD" >> {{ detail_log }} 2>&1
 
           # QP Counts from text
@@ -1755,6 +1789,7 @@
         echo -e "\nChecking for orphaned benchmarks..." >> {{ detail_log }}
         CMD="ps aux | grep -E 'ib_write|rccl_perf|all_reduce'"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for orphaned benchmarks" >> {{ detail_log }}
         eval "$CMD" | grep -v grep >> {{ detail_log }} || true
 
         # Validation Logic
@@ -1985,7 +2020,7 @@
 
     # Generate consolidated failure summary (run once on localhost)
     - name: Generate Consolidated Failure Summary Report
-      command: "{{ playbook_dir }}/../../scripts/network/nic_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      command: "{{ playbook_dir }}/../../scripts/debug/nic_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
       register: nic_summary_report
       changed_when: false
       tags: [always]

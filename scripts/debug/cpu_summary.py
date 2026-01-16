@@ -32,20 +32,23 @@ def get_status_summary(report):
     if 'has_failures' not in report:
         return ('INFO', 'ℹ', 'node info collected')
 
-    # Debug Check
+    # Counts
+    all_checks = report.get('all_checks', [])
+    num_fail = len(report.get('failed_checks', []))
+    num_warn = len(report.get('warning_checks', []))
+    num_skip = sum(1 for c in all_checks if 'SKIP' in c)
+    # Count PASS as everything that's not FAIL, WARN, or SKIP
+    num_pass = len(all_checks) - num_fail - num_warn - num_skip
+
+    summary = f"{num_pass} PASS, {num_fail} FAIL, {num_warn} WARN, {num_skip} SKIP"
+
+    # Status Determination
     if report['has_failures']:
-        num_fails = len(report['failed_checks'])
-        num_warns = len(report['warning_checks'])
-        if num_warns > 0:
-            summary = f"{num_fails} FAIL, {num_warns} WARN"
-        else:
-            summary = f"{num_fails} FAIL"
         return ('FAIL', '❌', summary)
     elif report['has_warnings']:
-        num_warns = len(report['warning_checks'])
-        return ('WARN', '⚠️', f"{num_warns} WARN")
+        return ('WARN', '⚠️', summary)
     else:
-        return ('PASS', '✅', 'All checks PASS')
+        return ('PASS', '✅', summary)
 
 
 def write_check_details(f, report, status_code):
@@ -64,6 +67,13 @@ def write_check_details(f, report, status_code):
             f.write(f"    WARNINGS ({len(report['warning_checks'])}):\n")
             for check in report['warning_checks']:
                 f.write(f"      ⚠️ {check}\n")
+
+    # Display all checks for reference
+    if report.get('all_checks'):
+        f.write(f"    All Checks ({len(report['all_checks'])}):\n")
+        for check in report['all_checks']:
+            check_status = '❌' if 'FAIL' in check else ('⚠️' if 'WARN' in check else ('ℹ️' if 'SKIP' in check else '✅'))
+            f.write(f"      {check_status} {check}\n")
 
 
 def generate_report(results_dir, timestamp, report_type='cpu_debug'):

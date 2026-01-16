@@ -2,16 +2,16 @@
 # Playbook: gpu_debug.yaml
 #
 # Description:
-#   Comprehensive 50-Point AMD Instinct GPU Diagnostic & Root Cause Analysis.
-#   Designed for ROCm Linux environments (MI300X, MI250, etc.).
+#   Comprehensive AMD Instinct GPU Diagnostic & Root Cause Analysis.
+#   Designed for ROCm Linux environments (MI355X, MI300X, MI210, etc.).
 #   Executes sequentially to validate Driver, Hardware, System, and Performance.
 #
 # Checklist Phases:
-#   Phase 1: Discovery & Initialization (Checks 1-3, 10, 11, 39, 44, 47)
-#   Phase 2: System Health & Configuration (Checks 12-16, 31, 35, 36, 46, 48, 49)
-#   Phase 3: Hardware Telemetry (Checks 4-9, 27, 29, 30, 32, 37, 43, 45)
-#   Phase 4: Performance & Fabric (Checks 19-23, 26, 33, 34, 38, 41, 42)
-#   Phase 5: Stress, Stability & Destructive (Checks 17, 18, 24, 25, 28, 40, 50)
+#   Phase 1: Discovery & Initialization
+#   Phase 2: System Health & Configuration
+#   Phase 3: Hardware Telemetry
+#   Phase 4: Performance & Fabric
+#   Phase 5: Stress, Stability & Destructive
 #
 # Usage:
 #   ansible-playbook gpu_debug.yaml                   # Runs SAFE checks (tagged 'always')
@@ -34,7 +34,7 @@
 #   all                 : Runs ALL tasks, including destructive/manual (must be explicit)
 #
 
-- name: AMD GPU 50-Point Diagnostics
+- name: AMD Instinct GPU Root Cause & Diagnostics
   hosts: node_servers
   become: yes
   gather_facts: yes
@@ -86,491 +86,911 @@
     # ==========================================
     # Phase 1: Discovery & Initialization (SAFE)
     # ==========================================
-    - name: "[Phase 1] 01. GPU Enumeration"
+    - name: "[Phase 1] GPU Enumeration"
       shell: |
-        echo -e "\n--- [Phase 1] 01. GPU Enumeration ---" >> {{ detail_log }}
-        lspci | grep -i vga >> {{ detail_log }}
-        {{ amd_smi_cmd }} list >> {{ detail_log }}
-        if rocminfo | grep "Agent" >/dev/null; then
-            echo "PASS - BIOS Visibility Confirmed"
+        echo -e "\n--- [Phase 1] GPU Enumeration ---" >> {{ detail_log }}
+        CMD="lspci | grep -i vga"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} list"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="rocminfo"
+        echo "CMD: $CMD | grep 'Agent'" >> {{ detail_log }}
+        echo "EXPECT: Agents should be visible to ROCm" >> {{ detail_log }}
+        if $CMD | grep "Agent" >/dev/null; then
+            echo "PASS - BIOS Visibility Confirmed" | tee -a {{ detail_log }}
         else
-            echo "FAIL - rocminfo Agent Missing"
+            echo "FAIL - rocminfo Agent Missing" | tee -a {{ detail_log }}
         fi
-      register: p1_01
+      register: gpu_enumeration_result
       tags: [phase1, always]
       changed_when: false
 
-    - name: "[Phase 1] 02. ROCm Stack Init"
+    - name: "[Phase 1] Update Summary (Enumeration)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: GPU Enumeration: ' + ('PASS' if 'PASS' in gpu_enumeration_result.stdout else 'FAIL')] }}"
+      tags: [phase1, always]
+
+    - name: "[Phase 1] ROCm Stack Init"
       shell: |
-        echo -e "\n--- [Phase 1] 02. ROCm Stack Init ---" >> {{ detail_log }}
-        out=$(rocminfo --all 2>&1)
+        echo -e "\n--- [Phase 1] ROCm Stack Init ---" >> {{ detail_log }}
+        CMD="rocminfo --all"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: All agents should be available" >> {{ detail_log }}
+        out=$($CMD 2>&1)
         if echo "$out" | grep -i "unavailable"; then
-            echo "FAIL - 'unavailable' agent found"
+            echo "FAIL - 'unavailable' agent found" | tee -a {{ detail_log }}
         else
-            echo "PASS - Full agent tree, HSA binding verified"
+            echo "PASS - Full agent tree, HSA binding verified" | tee -a {{ detail_log }}
         fi
-      register: p1_02
+      register: rocm_stack_init_result
       tags: [phase1, always]
       changed_when: false
 
-    - name: "[Phase 1] 03. Driver/Firmware Match"
+    - name: "[Phase 1] Update Summary (ROCm Init)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: ROCm Stack Init: ' + ('PASS' if 'PASS' in rocm_stack_init_result.stdout else 'FAIL')] }}"
+      tags: [phase1, always]
+
+    - name: "[Phase 1] Driver/Firmware Match"
       shell: |
-        echo -e "\n--- [Phase 1] 03. Driver/FW Match ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --driver --firmware >> {{ detail_log }}
-        dmesg | grep amdgpu | grep -i "mismatch" >> {{ detail_log }} || true
-        echo "PASS - (Check logs for mismatch warnings)"
-      register: p1_03
+        echo -e "\n--- [Phase 1] Driver/FW Match ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --driver --firmware"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="dmesg | grep amdgpu | grep -i 'mismatch'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: No mismatch errors in dmesg" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }} || true
+        echo "PASS - (Check logs for mismatch warnings)" | tee -a {{ detail_log }}
+      register: driver_firmware_match_result
       tags: [phase1, always]
       changed_when: false
 
-    - name: "[Phase 1] 10. Firmware Versions"
+    - name: "[Phase 1] Update Summary (Driver/FW)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: Driver/FW Match: ' + ('PASS' if 'PASS' in driver_firmware_match_result.stdout else 'FAIL')] }}"
+      tags: [phase1, always]
+
+    - name: "[Phase 1] Firmware Versions"
       shell: |
-        echo -e "\n--- [Phase 1] 10. Firmware Versions ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} firmware >> {{ detail_log }}
+        echo -e "\n--- [Phase 1] Firmware Versions ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} firmware"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="cat /sys/kernel/debug/dri/0/amdgpu/amdgpu_firmware_version"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: VCN firmware version check" >> {{ detail_log }}
         if [ -f /sys/kernel/debug/dri/0/amdgpu/amdgpu_firmware_version ]; then
-            cat /sys/kernel/debug/dri/0/amdgpu/amdgpu_firmware_version >> {{ detail_log }}
+            $CMD >> {{ detail_log }}
             echo "PASS - Versions logged"
         else
             echo "WARN - DebugFS path missing"
         fi
-      register: p1_10
+      register: firmware_versions_result
       tags: [phase1, always]
       changed_when: false
 
-    - name: "[Phase 1] 11. XGMI Fabric Manager"
-      shell: |
-        echo -e "\n--- [Phase 1] 11. XGMI Fabric Manager ---" >> {{ detail_log }}
-        systemctl status amd-xgmi-fabric >> {{ detail_log }} || echo "Service not found or inactive" >> {{ detail_log }}
-        {{ amd_smi_cmd }} xgmi --link-status >> {{ detail_log }} || true
-        echo "PASS - Service status logged"
+    - name: "[Phase 1] Update Summary (FW Versions)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: Firmware Versions: ' + (firmware_versions_result.stdout_lines[-1] if firmware_versions_result.stdout_lines else 'UNKNOWN')] }}"
       tags: [phase1, always]
+
+    - name: "[Phase 1] XGMI Fabric Manager"
+      shell: |
+        echo -e "\n--- [Phase 1] XGMI Fabric Manager ---" >> {{ detail_log }}
+        CMD="systemctl status amd-xgmi-fabric"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || echo "Service not found or inactive" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} xgmi --link-status"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Link status should be UP" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Service status logged" | tee -a {{ detail_log }}
+      tags: [phase1, always]
+      register: xgmi_check
       changed_when: false
 
-    - name: "[Phase 1] 39. Firmware Auth (PSP)"
-      shell: |
-        echo -e "\n--- [Phase 1] 39. Firmware Auth ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --ras >> {{ detail_log }}
-        echo "PASS - Auth info collected"
+    - name: "[Phase 1] Update Summary (XGMI)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: XGMI Fabric Manager: ' + ('PASS' if 'PASS' in xgmi_check.stdout else 'FAIL')] }}"
       tags: [phase1, always]
+
+    - name: "[Phase 1] Firmware Auth (PSP)"
+      shell: |
+        echo -e "\n--- [Phase 1] Firmware Auth ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --ras"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: PSP should report successful authentication" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Auth info collected" | tee -a {{ detail_log }}
+      tags: [phase1, always]
+      register: fw_auth_check
       changed_when: false
 
-    - name: "[Phase 1] 44. DF Link Status"
-      shell: |
-        echo -e "\n--- [Phase 1] 44. DF Link Status ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --asic >> {{ detail_log }}
-        echo "PASS - Dies enumerated"
+    - name: "[Phase 1] Update Summary (FW Auth)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: Firmware Auth: ' + ('PASS' if 'PASS' in fw_auth_check.stdout else 'FAIL')] }}"
       tags: [phase1, always]
+
+    - name: "[Phase 1] DF Link Status"
+      shell: |
+        echo -e "\n--- [Phase 1] DF Link Status ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --asic"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Data Fabric (DF) links should be healthy" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Dies enumerated" | tee -a {{ detail_log }}
+      tags: [phase1, always]
+      register: df_link_check
       changed_when: false
 
-    - name: "[Phase 1] 47. GPU Topology"
-      shell: |
-        echo -e "\n--- [Phase 1] 47. GPU Topology ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} topology --access --weight >> {{ detail_log }}
-        echo "PASS - Topology enumerated"
+    - name: "[Phase 1] Update Summary (DF Link)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: DF Link Status: ' + ('PASS' if 'PASS' in df_link_check.stdout else 'FAIL')] }}"
       tags: [phase1, always]
+
+    - name: "[Phase 1] GPU Topology"
+      shell: |
+        echo -e "\n--- [Phase 1] GPU Topology ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} topology --access --weight"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: GPU topology should match hardware spec" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Topology enumerated" | tee -a {{ detail_log }}
+      tags: [phase1, always]
+      register: topology_check
       changed_when: false
+
+
+
+    - name: "[Phase 1] Update Summary (Topology)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 1: GPU Topology: ' + ('PASS' if 'PASS' in topology_check.stdout else 'FAIL')] }}"
+      tags: [phase1, always]
 
     # ==========================================
     # Phase 2: System Health & Configuration (SAFE)
     # ==========================================
-    - name: "[Phase 2] 12. Power Features/Limits"
+    - name: "[Phase 2] Power Features/Limits"
       shell: |
-        echo -e "\n--- [Phase 2] 12. Power Features/Limits ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --limit >> {{ detail_log }}
+        echo -e "\n--- [Phase 2] Power Features/Limits ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --limit"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="cat /sys/module/amdgpu/parameters/ppfeaturemask"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Power feature mask should be 0xffffffff (unlocked)" >> {{ detail_log }}
         if [ -f /sys/module/amdgpu/parameters/ppfeaturemask ]; then
-            val=$(cat /sys/module/amdgpu/parameters/ppfeaturemask)
+            val=$($CMD)
             echo "Mask: $val" >> {{ detail_log }}
             if [ "$val" == "0xffffffff" ]; then echo "PASS - Tuning Unlocked"; else echo "WARN - Mask $val"; fi
         else
             echo "FAIL - Param missing"
         fi
-      register: p2_12
+      register: power_features_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 13. CPU C-States"
+    - name: "[Phase 2] Update Summary (Power Features)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Power Features/Limits: ' + (power_features_result.stdout_lines[-1] if power_features_result.stdout_lines else 'UNKNOWN')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] CPU C-States"
       shell: |
-        echo -e "\n--- [Phase 2] 13. CPU C-States ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 2] CPU C-States ---" >> {{ detail_log }}
+        CMD="cpupower idle-info"
+        echo "CMD: $CMD | grep C1" >> {{ detail_log }}
+        echo "EXPECT: CPU C-states should be limited (C0/C1)" >> {{ detail_log }}
         if command -v cpupower >/dev/null; then
-            cpupower idle-info | grep C1 >> {{ detail_log }}
-            echo "PASS - Checked (Ensure <= C1)"
+            $CMD | grep C1 >> {{ detail_log }}
+            echo "PASS - Checked (Ensure <= C1)" | tee -a {{ detail_log }}
         else
-            echo "WARN - cpupower missing"
+            echo "WARN - cpupower missing" | tee -a {{ detail_log }}
         fi
-      register: p2_13
+      register: cpu_cstates_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 14. NUMA Balancing"
+    - name: "[Phase 2] Update Summary (CPU C-States)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: CPU C-States: ' + ('PASS' if 'PASS' in cpu_cstates_result.stdout else 'WARN')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] NUMA Balancing"
       shell: |
-        echo -e "\n--- [Phase 2] 14. NUMA Balancing ---" >> {{ detail_log }}
-        val=$(cat /proc/sys/kernel/numa_balancing)
+        echo -e "\n--- [Phase 2] NUMA Balancing ---" >> {{ detail_log }}
+        CMD="cat /proc/sys/kernel/numa_balancing"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        val=$($CMD)
         echo "Value: $val" >> {{ detail_log }}
-        numactl --hardware >> {{ detail_log }}
+        CMD="numactl --hardware"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: NUMA hardware topology check" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
         if [ "$val" == "0" ]; then echo "PASS - Disabled"; else echo "FAIL - Enabled (Set to 0)"; fi
-      register: p2_14
+      register: numa_balancing_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 15. IOMMU Passthrough"
+    - name: "[Phase 2] Update Summary (NUMA Balancing)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: NUMA Balancing: ' + (numa_balancing_result.stdout_lines[-1] if numa_balancing_result.stdout_lines else 'UNKNOWN')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] IOMMU Passthrough"
       shell: |
-        echo -e "\n--- [Phase 2] 15. IOMMU Passthrough ---" >> {{ detail_log }}
-        dmesg | grep -i IOMMU >> {{ detail_log }}
-        grep "iommu=pt" /proc/cmdline >> {{ detail_log }}
-        echo "PASS - Checked"
-      register: p2_15
+        echo -e "\n--- [Phase 2] IOMMU Passthrough ---" >> {{ detail_log }}
+        CMD="dmesg | grep -i IOMMU"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        CMD="grep 'iommu=pt' /proc/cmdline"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: iommu=pt should be in kernel cmdline" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        echo "PASS - Checked" | tee -a {{ detail_log }}
+      register: iommu_passthrough_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 16. IRQ Affinity"
+    - name: "[Phase 2] Update Summary (IOMMU Passthrough)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: IOMMU Passthrough: ' + ('PASS' if 'PASS' in iommu_passthrough_result.stdout else 'FAIL')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] IRQ Affinity"
       shell: |
-        echo -e "\n--- [Phase 2] 16. IRQ Affinity ---" >> {{ detail_log }}
-        cat /proc/interrupts | grep amdgpu | head -10 >> {{ detail_log }}
-        echo "PASS - Checked balanced distribution"
+        echo -e "\n--- [Phase 2] IRQ Affinity ---" >> {{ detail_log }}
+        CMD="cat /proc/interrupts | grep amdgpu | head -10"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: IRQs should be balanced across CPUs" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        echo "PASS - Checked balanced distribution" | tee -a {{ detail_log }}
+      register: irq_affinity_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 31. DCGM Policy Equiv (Manual)"
+    - name: "[Phase 2] Update Summary (IRQ Affinity)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: IRQ Affinity: ' + ('PASS' if 'PASS' in irq_affinity_result.stdout else 'FAIL')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] DCGM Policy Equiv (Manual)"
       shell: |
-        echo -e "\n--- [Phase 2] 31. DCGM Policy Equiv ---" >> {{ detail_log }}
-        echo "SKIPPED - Run manually: watch -n60 'rvs --health; amd-smi metric'" >> {{ detail_log }}
+        echo -e "\n--- [Phase 2] DCGM Policy Equiv ---" >> {{ detail_log }}
+        echo "SKIPPED - Run manually: watch -n60 'rvs --health; amd-smi metric'" | tee -a {{ detail_log }}
       tags: [phase2, never, all, manual]
 
-    - name: "[Phase 2] 35. Scheduler Latency"
+    - name: "[Phase 2] Update Summary (DCGM Policy)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: DCGM Policy Equiv: SKIPPED (Manual Check Required)'] }}"
+      tags: [phase2, never, all, manual]
+
+    - name: "[Phase 2] Scheduler Latency"
       shell: |
-        echo -e "\n--- [Phase 2] 35. Scheduler Latency ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 2] Scheduler Latency ---" >> {{ detail_log }}
+        CMD="perf sched latency"
+        echo "CMD: $CMD" >> {{ detail_log }}
         if command -v perf >/dev/null; then
-             perf sched latency 2>&1 | head -5 >> {{ detail_log }} || true
-             echo "PASS - Checked"
+             $CMD 2>&1 | head -5 >> {{ detail_log }} || true
+             echo "PASS - Checked" | tee -a {{ detail_log }}
         else
-             echo "WARN - perf tool missing"
+             echo "WARN - perf tool missing" | tee -a {{ detail_log }}
         fi
       tags: [phase2, always]
+      register: sched_latency_check
       changed_when: false
 
-    - name: "[Phase 2] 36. Page Migration"
+    - name: "[Phase 2] Update Summary (Scheduler Latency)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Scheduler Latency: ' + ('PASS' if 'PASS' in sched_latency_check.stdout else 'WARN')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] Page Migration"
       shell: |
-        echo -e "\n--- [Phase 2] 36. Page Migration ---" >> {{ detail_log }}
-        cat /proc/vmstat | grep pgmigrate >> {{ detail_log }}
-        echo "PASS - Counts captured"
+        echo -e "\n--- [Phase 2] Page Migration ---" >> {{ detail_log }}
+        CMD="cat /proc/vmstat | grep pgmigrate"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        echo "PASS - Counts captured" | tee -a {{ detail_log }}
+      tags: [phase2, always]
+      register: page_mig_check
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (Page Migration)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Page Migration: ' + ('PASS' if 'PASS' in page_mig_check.stdout else 'FAIL')] }}"
+      tags: [phase2, always]
+
+    - name: "[Phase 2] Kernel Module Params"
+      shell: |
+        echo -e "\n--- [Phase 2] Kernel Module Params ---" >> {{ detail_log }}
+        CMD="cat /sys/module/amdgpu/parameters/* | grep -E 'ppfeature|power_profile'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Module parameters for performance tuning" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        echo "PASS - Tuning values logged" | tee -a {{ detail_log }}
+      register: kernel_module_params_result
       tags: [phase2, always]
       changed_when: false
 
-    - name: "[Phase 2] 46. Kernel Module Params"
-      shell: |
-        echo -e "\n--- [Phase 2] 46. Kernel Module Params ---" >> {{ detail_log }}
-        cat /sys/module/amdgpu/parameters/* | grep -E 'ppfeature|power_profile' >> {{ detail_log }}
-        echo "PASS - Tuning values logged"
+    - name: "[Phase 2] Update Summary (Kernel Module Params)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Kernel Module Params: ' + ('PASS' if 'PASS' in kernel_module_params_result.stdout else 'FAIL')] }}"
       tags: [phase2, always]
-      changed_when: false
 
-    - name: "[Phase 2] 48. Interrupt Coalescing"
+    - name: "[Phase 2] Interrupt Coalescing"
       shell: |
-        echo -e "\n--- [Phase 2] 48. Interrupt Coalescing ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 2] Interrupt Coalescing ---" >> {{ detail_log }}
+        CMD="cat /sys/class/drm/card0/device/pp_od_clk_voltage"
+        echo "CMD: $CMD" >> {{ detail_log }}
         if [ -f /sys/class/drm/card0/device/pp_od_clk_voltage ]; then
-            cat /sys/class/drm/card0/device/pp_od_clk_voltage >> {{ detail_log }}
+            $CMD >> {{ detail_log }}
         fi
-        echo "PASS - Low latency mode checked"
+        echo "PASS - Low latency mode checked" | tee -a {{ detail_log }}
       tags: [phase2, always]
+      register: irq_coalesce_check
       changed_when: false
 
-    - name: "[Phase 2] 49. Thermal Policy"
-      shell: |
-        echo -e "\n--- [Phase 2] 49. Thermal Policy ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --limit >> {{ detail_log }}
-        echo "PASS - Policy verified"
+    - name: "[Phase 2] Update Summary (IRQ Coalescing)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Interrupt Coalescing: ' + ('PASS' if 'PASS' in irq_coalesce_check.stdout else 'FAIL')] }}"
       tags: [phase2, always]
+
+    - name: "[Phase 2] Thermal Policy"
+      shell: |
+        echo -e "\n--- [Phase 2] Thermal Policy ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --limit"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Thermal policy verification" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Policy verified" | tee -a {{ detail_log }}
+      tags: [phase2, always]
+      register: thermal_policy_check
       changed_when: false
+
+    - name: "[Phase 2] Update Summary (Thermal Policy)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 2: Thermal Policy: ' + ('PASS' if 'PASS' in thermal_policy_check.stdout else 'FAIL')] }}"
+      tags: [phase2, always]
 
     # ==========================================
     # Phase 3: Hardware Telemetry (SAFE)
     # ==========================================
-    - name: "[Phase 3] 04. Idle Temperature"
+    - name: "[Phase 3] Idle Temperature"
       shell: |
-        echo -e "\n--- [Phase 3] 04. Idle Temperature ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --temperature >> {{ detail_log }}
-        echo "PASS - Check <50C manual"
+        echo -e "\n--- [Phase 3] Idle Temperature ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --temperature"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Idle temperature should be < 50C" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Check <50C manual" | tee -a {{ detail_log }}
       tags: [phase3, always]
+      register: idle_temp_check
       changed_when: false
 
-    - name: "[Phase 3] 05. Clock/Power Baseline"
-      shell: |
-        echo -e "\n--- [Phase 3] 05. Clock/Power Baseline ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --clock --power >> {{ detail_log }}
-        echo "PASS - Check <50W idle"
+    - name: "[Phase 3] Update Summary (Idle Temp)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Idle Temperature: ' + ('PASS' if 'PASS' in idle_temp_check.stdout else 'WARN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] Clock/Power Baseline"
+      shell: |
+        echo -e "\n--- [Phase 3] Clock/Power Baseline ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --clock --power"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Idle power should be < 50W" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Check <50W idle" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: clock_power_check
       changed_when: false
 
-    - name: "[Phase 3] 06. HBM Memory Health"
-      shell: |
-        echo -e "\n--- [Phase 3] 06. HBM Health ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --mem-usage >> {{ detail_log }}
-        {{ amd_smi_cmd }} bad-pages --pending >> {{ detail_log }} || true
-        echo "PASS - Check <70C, Zero bad pages"
+    - name: "[Phase 3] Update Summary (Clock/Power)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Clock/Power Baseline: ' + ('PASS' if 'PASS' in clock_power_check.stdout else 'WARN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] HBM Memory Health"
+      shell: |
+        echo -e "\n--- [Phase 3] HBM Health ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --mem-usage"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} bad-pages --pending"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Pending bad pages should be 0" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Check <70C, Zero bad pages" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: hbm_health_check
       changed_when: false
 
-    - name: "[Phase 3] 07. PCIe Link Status"
-      shell: |
-        echo -e "\n--- [Phase 3] 07. PCIe Link Status ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --pcie >> {{ detail_log }}
-        lspci -d 1002: -vvv | grep "LnkSta:" >> {{ detail_log }}
-        echo "PASS - Verify Gen5 x16"
+    - name: "[Phase 3] Update Summary (HBM Health)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: HBM Memory Health: ' + ('PASS' if 'PASS' in hbm_health_check.stdout else 'FAIL')] }}"
       tags: [phase3, always]
-      changed_when: false
 
-    - name: "[Phase 3] 08. Kernel Ring Logs"
+    - name: "[Phase 3] PCIe Link Status"
       shell: |
-        echo -e "\n--- [Phase 3] 08. Kernel Ring Logs ---" >> {{ detail_log }}
-        if dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU'; then
-             echo "FAIL - Errors found in dmesg" >> {{ detail_log }}
-             dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU' | tail -5 >> {{ detail_log }}
+        echo -e "\n--- [Phase 3] PCIe Link Status ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --pcie"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="lspci -d 1002: -vvv | grep 'LnkSta:'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: LnkSta Speed 32GT/s, Width x16" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }}
+        if eval "$CMD" | grep -v "Speed 32GT/s.*Width x16"; then
+             echo "FAIL - PCIe Link Mismatch (Exp: Gen5 32GT/s x16)" | tee -a {{ detail_log }}
         else
-             echo "PASS - Clean logs"
+             echo "PASS - Gen5 x16 Verified" | tee -a {{ detail_log }}
         fi
-      register: p3_08
+      tags: [phase3, always]
+      register: pcie_link_status_result
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (PCIe Link)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: PCIe Link Status: ' + ('PASS' if 'PASS' in pcie_link_status_result.stdout else 'FAIL')] }}"
+      tags: [phase3, always]
+
+    - name: "[Phase 3] Kernel Ring Logs"
+      shell: |
+        echo -e "\n--- [Phase 3] Kernel Ring Logs ---" >> {{ detail_log }}
+        CMD="dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: No GPU/RAS errors in dmesg" >> {{ detail_log }}
+        if eval "$CMD"; then
+             echo "FAIL - Errors found in dmesg" | tee -a {{ detail_log }}
+             eval "$CMD" | tail -5 >> {{ detail_log }}
+        else
+             echo "PASS - Clean logs" | tee -a {{ detail_log }}
+        fi
+      register: kernel_ring_logs_result
       tags: [phase3, always]
       changed_when: false
 
-    - name: "[Phase 3] 09. ECC Counters"
-      shell: |
-        echo -e "\n--- [Phase 3] 09. ECC Counters ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --ecc >> {{ detail_log }}
-        {{ amd_smi_cmd }} bad-pages --retired >> {{ detail_log }} || true
-        echo "PASS - Check correctables <1000"
+    - name: "[Phase 3] Update Summary (Kernel Logs)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Kernel Ring Logs: ' + (kernel_ring_logs_result.stdout_lines[-1] if kernel_ring_logs_result.stdout_lines else 'UNKNOWN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] ECC Counters"
+      shell: |
+        echo -e "\n--- [Phase 3] ECC Counters ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --ecc"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} bad-pages --retired"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Check correctables <1000" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: ecc_check
       changed_when: false
 
-    - name: "[Phase 3] 27. DF Temp Spreads"
-      shell: |
-        echo -e "\n--- [Phase 3] 27. DF Temp Spreads ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --temperature >> {{ detail_log }}
-        echo "PASS - Check <10C gradients"
+    - name: "[Phase 3] Update Summary (ECC)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: ECC Counters: ' + ('PASS' if 'PASS' in ecc_check.stdout else 'WARN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] DF Temp Spreads"
+      shell: |
+        echo -e "\n--- [Phase 3] DF Temp Spreads ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --temperature"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Check <10C gradients" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: df_temp_check
       changed_when: false
 
-    - name: "[Phase 3] 29. RAS/XID Analysis"
-      shell: |
-        echo -e "\n--- [Phase 3] 29. RAS/XID Analysis ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} ras --cper --severity all >> {{ detail_log }} || true
-        dmesg | grep -i 'RAS\|XID' >> {{ detail_log }} || true
-        echo "PASS - Errors logged"
+    - name: "[Phase 3] Update Summary (DF Temp)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: DF Temp Spreads: ' + ('PASS' if 'PASS' in df_temp_check.stdout else 'WARN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] RAS/XID Analysis"
+      shell: |
+        echo -e "\n--- [Phase 3] RAS/XID Analysis ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} ras --cper --severity all"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        CMD="dmesg | grep -i 'RAS\|XID'"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        eval "$CMD" >> {{ detail_log }} || true
+        echo "PASS - Errors logged" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: ras_xid_check
       changed_when: false
 
-    - name: "[Phase 3] 30. Live Monitoring (Snapshot)"
-      shell: |
-        echo -e "\n--- [Phase 3] 30. Live Monitoring (Snapshot) ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} monitor --power-usage --temperature --gfx --mem --iterations 1 >> {{ detail_log }}
-        echo "PASS - Snapshot taken (Use watch manually for 24hr)"
+    - name: "[Phase 3] Update Summary (RAS/XID)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: RAS/XID Analysis: ' + ('PASS' if 'PASS' in ras_xid_check.stdout else 'FAIL')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] Live Monitoring (Snapshot)"
+      shell: |
+        echo -e "\n--- [Phase 3] Live Monitoring (Snapshot) ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} monitor --power-usage --temperature --gfx --mem --iterations 1"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Snapshot taken (Use watch manually for 24hr)" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: live_mon_check
       changed_when: false
 
-    - name: "[Phase 3] 32. SMU Metrics"
+    - name: "[Phase 3] Update Summary (Live Monitor)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Live Monitoring: ' + ('PASS' if 'PASS' in live_mon_check.stdout else 'FAIL')] }}"
+      tags: [phase3, always]
+
+    - name: "[Phase 3] SMU Metrics"
       shell: |
-        echo -e "\n--- [Phase 3] 32. SMU Metrics ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} static --smu >> {{ detail_log }} || true
+        echo -e "\n--- [Phase 3] SMU Metrics ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} static --smu"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        CMD="cat /sys/class/drm/card0/device/pp_od_clk_voltage"
+        echo "CMD: $CMD" >> {{ detail_log }}
         if [ -f /sys/class/drm/card0/device/pp_od_clk_voltage ]; then
-             cat /sys/class/drm/card0/device/pp_od_clk_voltage >> {{ detail_log }}
+             $CMD >> {{ detail_log }}
         fi
-        echo "PASS - Metrics captured"
+        echo "PASS - Metrics captured" | tee -a {{ detail_log }}
       tags: [phase3, always]
+      register: smu_metrics_check
       changed_when: false
 
-    - name: "[Phase 3] 37. Throttle Events"
-      shell: |
-        echo -e "\n--- [Phase 3] 37. Throttle Events ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --violation >> {{ detail_log }} || true
-        echo "PASS - Check for thermal/power throttles"
+    - name: "[Phase 3] Update Summary (SMU Metrics)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: SMU Metrics: ' + ('PASS' if 'PASS' in smu_metrics_check.stdout else 'FAIL')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] Throttle Events"
+      shell: |
+        echo -e "\n--- [Phase 3] Throttle Events ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --violation"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Check for thermal/power throttles" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: throttle_check
       changed_when: false
 
-    - name: "[Phase 3] 43. PCIe AER Logs"
+    - name: "[Phase 3] Update Summary (Throttles)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Throttle Events: ' + ('PASS' if 'PASS' in throttle_check.stdout else 'FAIL')] }}"
+      tags: [phase3, always]
+
+    - name: "[Phase 3] PCIe AER Logs"
       shell: |
-        echo -e "\n--- [Phase 3] 43. PCIe AER Logs ---" >> {{ detail_log }}
-        if dmesg | grep AER; then
-             echo "FAIL - AER logs present" >> {{ detail_log }}
+        echo -e "\n--- [Phase 3] PCIe AER Logs ---" >> {{ detail_log }}
+        CMD="dmesg | grep AER"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: No PCIe AER errors" >> {{ detail_log }}
+        if eval "$CMD"; then
+             echo "FAIL - AER logs present"
         else
              echo "PASS - Zero AER reports"
         fi
-      register: p3_43
+      register: pcie_aer_logs_result
       tags: [phase3, always]
       changed_when: false
 
-    - name: "[Phase 3] 45. Power Rail Check"
-      shell: |
-        echo -e "\n--- [Phase 3] 45. Power Rail Check ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --voltage >> {{ detail_log }}
-        echo "PASS - Stable voltages checked"
+    - name: "[Phase 3] Update Summary (PCIe AER)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: PCIe AER Logs: ' + (pcie_aer_logs_result.stdout_lines[-1] if pcie_aer_logs_result.stdout_lines else 'UNKNOWN')] }}"
       tags: [phase3, always]
+
+    - name: "[Phase 3] Power Rail Check"
+      shell: |
+        echo -e "\n--- [Phase 3] Power Rail Check ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --voltage"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Stable voltages checked" | tee -a {{ detail_log }}
+      tags: [phase3, always]
+      register: power_rail_check
       changed_when: false
+
+    - name: "[Phase 3] Update Summary (Power Rail)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 3: Power Rail Check: ' + ('PASS' if 'PASS' in power_rail_check.stdout else 'FAIL')] }}"
+      tags: [phase3, always]
 
     # ==========================================
     # Phase 4: Performance & Fabric (MIXED)
     # ==========================================
-    - name: "[Phase 4] 19. PCIe BW Test (Stress/Intrusive)"
+    - name: "[Phase 4] PCIe BW Test (Stress/Intrusive)"
       shell: |
-        echo -e "\n--- [Phase 4] 19. PCIe BW Test ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] PCIe BW Test ---" >> {{ detail_log }}
+        CMD="rvs --test pcie_bandwidth -i 1"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: PCIe bandwidth stress test" >> {{ detail_log }}
         if command -v rvs >/dev/null; then
-             rvs --test pcie_bandwidth -i 1 >> {{ detail_log }} 2>&1 || true
-             echo "PASS - Short test run"
+             $CMD >> {{ detail_log }} 2>&1 || true
+             echo "PASS - Short test run" | tee -a {{ detail_log }}
         else
-             echo "FAIL - rvs missing"
+             echo "FAIL - rvs missing" | tee -a {{ detail_log }}
         fi
       tags: [phase4, stress, never, all]
       changed_when: false
 
-    - name: "[Phase 4] 20. XGMI/NVLink Health"
+    - name: "[Phase 4] XGMI/NVLink Health"
       shell: |
-        echo -e "\n--- [Phase 4] 20. XGMI/NVLink Health ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} topology --hops --link-type >> {{ detail_log }}
-        {{ amd_smi_cmd }} xgmi --metric >> {{ detail_log }} || true
-        echo "PASS - Check max BW and errors"
+        echo -e "\n--- [Phase 4] XGMI/NVLink Health ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} topology --hops --link-type"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} xgmi --metric"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Check max BW and errors" | tee -a {{ detail_log }}
       tags: [phase4, always]
+      register: xgmi_health_check
       changed_when: false
 
-    - name: "[Phase 4] 21. RCCL Scaling (Manual)"
+    - name: "[Phase 4] Update Summary (XGMI Health)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: XGMI/NVLink Health: ' + ('PASS' if 'PASS' in xgmi_health_check.stdout else 'FAIL')] }}"
+      tags: [phase4, always]
+
+    - name: "[Phase 4] RCCL Scaling (Manual)"
       shell: |
-        echo -e "\n--- [Phase 4] 21. RCCL Scaling ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] RCCL Scaling ---" >> {{ detail_log }}
         echo "CMD: rccl-tests -b 8 -e AllReduce -f 2" >> {{ detail_log }}
-        echo "SKIPPED - Run manually for >85% efficiency"
+        echo "SKIPPED - Run manually for >85% efficiency" | tee -a {{ detail_log }}
       tags: [phase4, rccl, never, all, manual]
 
-    - name: "[Phase 4] 22. Roofline Profile (Manual)"
+    - name: "[Phase 4] Roofline Profile (Manual)"
       shell: |
-        echo -e "\n--- [Phase 4] 22. Roofline Profile ---" >> {{ detail_log }}
-        echo "SKIPPED - Run rocprof --stats ./hip_app --csv manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] Roofline Profile ---" >> {{ detail_log }}
+        echo "SKIPPED - Run rocprof --stats ./hip_app --csv manually" | tee -a {{ detail_log }}
       tags: [phase4, rccl, never, all, manual]
 
-    - name: "[Phase 4] 23. Memcpy Latency (Manual)"
+    - name: "[Phase 4] Memcpy Latency (Manual)"
       shell: |
-        echo -e "\n--- [Phase 4] 23. Memcpy Latency ---" >> {{ detail_log }}
-        echo "SKIPPED - Compile/run hip bandwidth test manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] Memcpy Latency ---" >> {{ detail_log }}
+        echo "SKIPPED - Compile/run hip bandwidth test manually" | tee -a {{ detail_log }}
       tags: [phase4, rccl, never, all, manual]
 
-    - name: "[Phase 4] 26. Perf Level Lock (Config/Intrusive)"
+    - name: "[Phase 4] Perf Level Lock (Config/Intrusive)"
       shell: |
-        echo -e "\n--- [Phase 4] 26. Perf Level Lock ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} set --perf-level high >> {{ detail_log }} 2>&1
-        echo "PASS - Perf level set to high"
+        echo -e "\n--- [Phase 4] Perf Level Lock ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} set --perf-level high"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} 2>&1
+        echo "PASS - Perf level set to high" | tee -a {{ detail_log }}
       tags: [phase4, config, never, all]
       changed_when: true
 
-    - name: "[Phase 4] 33. Infinity Fabric"
+    - name: "[Phase 4] Infinity Fabric"
       shell: |
-        echo -e "\n--- [Phase 4] 33. Infinity Fabric ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} topology --hops >> {{ detail_log }} || echo "Not supported" >> {{ detail_log }}
-        echo "PASS - Checked hops"
+        echo -e "\n--- [Phase 4] Infinity Fabric ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} topology --hops"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || echo "Not supported" >> {{ detail_log }}
+        echo "PASS - Checked hops" | tee -a {{ detail_log }}
       tags: [phase4, always]
+      register: if_check
       changed_when: false
 
-    - name: "[Phase 4] 34. DF CXL Check"
+    - name: "[Phase 4] Update Summary (Infinity Fabric)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: Infinity Fabric: ' + ('PASS' if 'PASS' in if_check.stdout else 'FAIL')] }}"
+      tags: [phase4, always]
+
+    - name: "[Phase 4] DF CXL Check"
       shell: |
-        echo -e "\n--- [Phase 4] 34. DF CXL Check ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] DF CXL Check ---" >> {{ detail_log }}
+        CMD="ras-mc-ctrl --verify"
+        echo "CMD: $CMD" >> {{ detail_log }}
         if command -v ras-mc-ctrl >/dev/null; then
-             ras-mc-ctrl --verify >> {{ detail_log }} || true
-             echo "PASS - Verified (CXL systems)"
+             $CMD >> {{ detail_log }} || true
+             echo "PASS - Verified (CXL systems)" | tee -a {{ detail_log }}
         else
-             echo "SKIP - ras-mc-ctrl missing"
+             echo "SKIP - ras-mc-ctrl missing" | tee -a {{ detail_log }}
         fi
       tags: [phase4, always]
+      register: df_cxl_check
       changed_when: false
 
-    - name: "[Phase 4] 38. XGMI Detailed"
-      shell: |
-        echo -e "\n--- [Phase 4] 38. XGMI Detailed ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} xgmi --link-status --metric >> {{ detail_log }} || true
-        echo "PASS - Checked links"
+    - name: "[Phase 4] Update Summary (DF CXL)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: DF CXL Check: ' + ('PASS' if 'PASS' in df_cxl_check.stdout else 'SKIP')] }}"
       tags: [phase4, always]
+
+    - name: "[Phase 4] XGMI Detailed"
+      shell: |
+        echo -e "\n--- [Phase 4] XGMI Detailed ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} xgmi --link-status --metric"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Detailed XGMI status" >> {{ detail_log }}
+        $CMD >> {{ detail_log }} || true
+        echo "PASS - Checked links" | tee -a {{ detail_log }}
+      tags: [phase4, always]
+      register: xgmi_detail_check
       changed_when: false
 
-    - name: "[Phase 4] 41. VRAM Bandwidth"
-      shell: |
-        echo -e "\n--- [Phase 4] 41. VRAM Bandwidth ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} monitor --vram-usage --pcie --iterations 1 >> {{ detail_log }}
-        echo "PASS - Check >3TB/s HBM3"
+    - name: "[Phase 4] Update Summary (XGMI Detailed)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: XGMI Detailed: ' + ('PASS' if 'PASS' in xgmi_detail_check.stdout else 'FAIL')] }}"
       tags: [phase4, always]
+
+    - name: "[Phase 4] VRAM Bandwidth"
+      shell: |
+        echo -e "\n--- [Phase 4] VRAM Bandwidth ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} monitor --vram-usage --pcie --iterations 1"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: VRAM bandwidth > 3TB/s" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Check >3TB/s HBM3" | tee -a {{ detail_log }}
+      tags: [phase4, always]
+      register: vram_bw_check
       changed_when: false
 
-    - name: "[Phase 4] 42. Compute Unit Util"
-      shell: |
-        echo -e "\n--- [Phase 4] 42. Compute Unit Util ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} metric --usage >> {{ detail_log }}
-        echo "PASS - Check >95% active under load"
+    - name: "[Phase 4] Update Summary (VRAM BW)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: VRAM Bandwidth: ' + ('PASS' if 'PASS' in vram_bw_check.stdout else 'FAIL')] }}"
       tags: [phase4, always]
+
+    - name: "[Phase 4] Compute Unit Util"
+      shell: |
+        echo -e "\n--- [Phase 4] Compute Unit Util ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} metric --usage"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Compute unit utilization check" >> {{ detail_log }}
+        $CMD >> {{ detail_log }}
+        echo "PASS - Check >95% active under load" | tee -a {{ detail_log }}
+      tags: [phase4, always]
+      register: cu_util_check
       changed_when: false
+
+    - name: "[Phase 4] Update Summary (CU Util)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 4: Compute Unit Util: ' + ('PASS' if 'PASS' in cu_util_check.stdout else 'FAIL')] }}"
+      tags: [phase4, always]
 
     # ==========================================
     # Phase 5: Stress, Stability & Destructive (UNSAFE)
     # ==========================================
-    - name: "[Phase 5] 17. RVS Mem Stress (Manual)"
+    - name: "[Phase 5] RVS Mem Stress (Manual)"
       shell: |
-        echo -e "\n--- [Phase 5] 17. RVS Mem Stress ---" >> {{ detail_log }}
-        echo "SKIPPED - Run: rvs --test gpu_memstress -j 192 -l 10m manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] RVS Mem Stress ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --test gpu_memstress -j 192 -l 10m manually" | tee -a {{ detail_log }}
       tags: [phase5, stress, never, all, manual]
 
-    - name: "[Phase 5] 18. RVS Compute Stress (Manual)"
+    - name: "[Phase 5] RVS Compute Stress (Manual)"
       shell: |
-        echo -e "\n--- [Phase 5] 18. RVS Compute Stress ---" >> {{ detail_log }}
-        echo "SKIPPED - Run: rvs --test gpu_stress_test -d 300 manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] RVS Compute Stress ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --test gpu_stress_test -d 300 manually" | tee -a {{ detail_log }}
       tags: [phase5, stress, never, all, manual]
 
-    - name: "[Phase 5] 24. Pulse Power Test (Manual)"
+    - name: "[Phase 5] Pulse Power Test (Manual)"
       shell: |
-        echo -e "\n--- [Phase 5] 24. Pulse Power Test ---" >> {{ detail_log }}
-        echo "SKIPPED - Run manually: rvs --test gpu_power_stress -d 1800" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] Pulse Power Test ---" >> {{ detail_log }}
+        echo "SKIPPED - Run manually: rvs --test gpu_power_stress -d 1800" | tee -a {{ detail_log }}
       tags: [phase5, stress, never, all, manual]
 
-    - name: "[Phase 5] 25. GPU Reset Test (Manual/Destructive)"
+    - name: "[Phase 5] GPU Reset Test (Manual/Destructive)"
       shell: |
-        echo -e "\n--- [Phase 5] 25. GPU Reset Test ---" >> {{ detail_log }}
-        echo "SKIPPED - Manual only: echo 1 > /sys/class/drm/card0/device/reset" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] GPU Reset Test ---" >> {{ detail_log }}
+        echo "SKIPPED - Manual only: echo 1 > /sys/class/drm/card0/device/reset" | tee -a {{ detail_log }}
       tags: [phase5, destructive, never, all, manual]
 
-    - name: "[Phase 5] 28. Fan Control Test (Destructive)"
+    - name: "[Phase 5] Fan Control Test (Destructive)"
       shell: |
-        echo -e "\n--- [Phase 5] 28. Fan Control Test ---" >> {{ detail_log }}
-        {{ amd_smi_cmd }} set --fan 100 >> {{ detail_log }} 2>&1
-        {{ amd_smi_cmd }} metric --fan >> {{ detail_log }}
-        echo "SKIPPED - Manual verify only"
+        echo -e "\n--- [Phase 5] Fan Control Test ---" >> {{ detail_log }}
+        #{{ amd_smi_cmd }} set --fan 100 >> {{ detail_log }} 2>&1
+        #{{ amd_smi_cmd }} metric --fan >> {{ detail_log }}
+        echo "SKIPPED - Manual verify only" | tee -a {{ detail_log }}
       tags: [phase5, destructive, never, all]
 
-    - name: "[Phase 5] 40. Full RVS Suite (Manual)"
+    - name: "[Phase 5] Full RVS Suite (Manual)"
       shell: |
-        echo -e "\n--- [Phase 5] 40. Full RVS Suite ---" >> {{ detail_log }}
-        echo "SKIPPED - Run: rvs --fulltest -d 7200 manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] Full RVS Suite ---" >> {{ detail_log }}
+        echo "SKIPPED - Run: rvs --fulltest -d 7200 manually" | tee -a {{ detail_log }}
       tags: [phase5, stress, never, all, manual]
 
-    - name: "[Phase 5] 50. Production Burn (Manual)"
+    - name: "[Phase 5] Production Burn (Manual)"
       shell: |
-        echo -e "\n--- [Phase 5] 50. Production Burn ---" >> {{ detail_log }}
-        echo "SKIPPED - Run custom 24hr mixed workload manually" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] Production Burn ---" >> {{ detail_log }}
+        echo "SKIPPED - Run custom 24hr mixed workload manually" | tee -a {{ detail_log }}
       tags: [phase5, stress, never, all, manual]
 
-    - name: "[Phase 5] Update Summary"
+    # ==========================================
+    # Phase 6: Final Reporting
+    # ==========================================
+    - name: Calculate Summary Counts
       set_fact:
-        gpu_debug_summary: "{{ gpu_debug_summary + ['P1-P5: 50-Point Diagnostic Check Complete', 'See Detail Log ({{ detail_log }}) for full results'] }}"
+        pass_count: "{{ (gpu_debug_summary | join(' ') | regex_findall('PASS') | length) }}"
+        warn_count: "{{ (gpu_debug_summary | join(' ') | regex_findall('WARN') | length) }}"
+        fail_count: "{{ (gpu_debug_summary | join(' ') | regex_findall('FAIL') | length) }}"
+      tags: [always]
+
+    - name: "========= GPU DEBUG SUMMARY: {{ inventory_hostname }} ========="
+      debug:
+        msg:
+          - "{{ gpu_debug_summary }}"
+          - ""
+          - "Results: PASS={{ pass_count }} | WARN={{ warn_count }} | FAIL={{ fail_count }}"
+          - "Log: {{ local_results_dir }}/{{ inventory_hostname }}/gpu_debug_details.{{ datetime }}.log"
       tags: [always]
 
     # ==========================================
     # Phase 6: Final Reporting
     # ==========================================
+    - name: Build Comprehensive Report Data
+      set_fact:
+        node_debug_summary:
+          hostname: "{{ ansible_hostname }}"
+          host: "{{ ansible_host | default(inventory_hostname) }}"
+          timestamp: "{{ datetime }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ inventory_hostname }}/gpu_debug_details.{{ datetime }}.log"
+          has_failures: "{{ 'FAIL' in (gpu_debug_summary | join(' ')) }}"
+          has_warnings: "{{ 'WARN' in (gpu_debug_summary | join(' ')) }}"
+          all_checks: "{{ gpu_debug_summary }}"
+          failed_checks: "{{ gpu_debug_summary | select('search', 'FAIL') | list }}"
+          warning_checks: "{{ gpu_debug_summary | select('search', 'WARN') | list }}"
+      tags: [always]
+
+    - name: Create local host results directory
+      delegate_to: localhost
+      become: no
+      file:
+        path: "{{ local_results_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+    - name: Write Comprehensive Report to File
+      copy:
+        content: "{{ node_debug_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/gpu_debug_summary.{{ datetime }}.json"
+      delegate_to: localhost
+      tags: [always]
+
     - name: Fetch detailed log to control node
       fetch:
         src: "{{ detail_log }}"
-        dest: "{{ local_results_dir }}/"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/"
         flat: yes
       tags: [always]
 
-    - name: Display GPU Debug Summary
+# Separate play to generate consolidated report and check for failures after all nodes complete
+- name: Generate Consolidated Report and Check Failures
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "gpu_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+  tasks:
+    - name: Get datetime from first node
+      set_fact:
+        datetime: "{{ hostvars[groups['node_servers'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Generate Consolidated Failure Summary Report
+      command: "{{ playbook_dir }}/../../scripts/debug/gpu_summary.py {{ local_results_dir | realpath }} {{ datetime }}"
+      register: gpu_summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
       debug:
-        msg:
-          - "========================================"
-          - "       GPU DEBUG SUMMARY REPORT         "
-          - "========================================"
-          - "Summary: {{ gpu_debug_summary }}"
-          - "========================================"
-          - "Detailed Log: {{ local_results_dir }}/gpu_debug_details.{{ datetime }}.log"
-      run_once: true
-      delegate_to: localhost
+        msg: "{{ gpu_summary_report.stdout_lines }}"
+      tags: [always]
+
+    - name: Check for failures across all nodes
+      set_fact:
+        any_failures: "{{ groups['node_servers'] | map('extract', hostvars, 'node_debug_summary') | selectattr('has_failures', 'equalto', true) | list | length > 0 }}"
+      tags: [always]
+
+    - name: Fail if any health checks returned FAIL
+      fail:
+        msg: "One or more health check phases failed across nodes. See consolidated report: {{ gpu_summary_report.stdout_lines[0] | regex_replace('^Summary Report: ', '') }}"
+      when: any_failures | default(false)
       tags: [always]

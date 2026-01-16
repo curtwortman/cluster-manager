@@ -33,19 +33,21 @@ def get_status_summary(report):
         return ('INFO', 'ℹ', 'node info collected')
 
     # Net Debug
-    if report['has_failures']:
-        num_fails = len(report['failed_checks'])
-        num_warns = len(report['warning_checks'])
-        if num_warns > 0:
-            summary = f"{num_fails} FAIL, {num_warns} WARN"
-        else:
-            summary = f"{num_fails} FAIL"
+    # Net Debug
+    all_checks = report.get('all_checks', [])
+    num_fails = len(report.get('failed_checks', []))
+    num_warns = len(report.get('warning_checks', []))
+    num_pass = sum(1 for c in all_checks if 'PASS' in c)
+    num_skip = sum(1 for c in all_checks if 'SKIP' in c)
+
+    summary = f"{num_pass} PASS, {num_fails} FAIL, {num_warns} WARN, {num_skip} SKIP"
+
+    if report.get('has_failures'):
         return ('FAIL', '❌', summary)
-    elif report['has_warnings']:
-        num_warns = len(report['warning_checks'])
-        return ('WARN', '⚠️', f"{num_warns} WARN")
+    elif report.get('has_warnings'):
+        return ('WARN', '⚠️', summary)
     else:
-        return ('PASS', '✅', 'All checks PASS')
+        return ('PASS', '✅', summary)
 
 
 def write_nic_table(f, report):
