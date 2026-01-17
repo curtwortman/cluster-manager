@@ -354,5 +354,7 @@
 
     - name: Log completion
       debug:
-        msg: "BIOS firmware update completed successfully."
+        msg:
+        - "BIOS firmware update completed successfully."
+        - "Note: Host OS may take up to 10 minutes to boot before user access"
       tags: always

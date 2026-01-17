@@ -206,9 +206,9 @@
     # The BMC will automatically start applying the firmware and reset itself
     # We just need to wait for it to come back online
 
-    - name: Wait for BMC to start firmware update - 3 minutes
+    - name: Wait for BMC to start firmware update - 2 minutes
       pause:
-        seconds: 180
+        seconds: 120
       tags: bmc_update
 
     ### ----------------------------------------------------------

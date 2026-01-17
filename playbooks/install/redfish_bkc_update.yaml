@@ -19,7 +19,7 @@
 #     Clear logs only:
 #       ansible-playbook bkc_update_playbook.yaml --tags clear_logs
 #
-#     Perform BKC firmware upload and update steps only:
+#     Perform BKC firmware upload and update steps only (approx 45 mins):
 #       ansible-playbook bkc_update_playbook.yaml --tags bkc_update
 #
 #     Perform only system power cycle steps:
@@ -43,7 +43,7 @@
 #   - OEM-specific Redfish API paths are parameterized for flexibility
 
 - name: Update AMD Instinct platform BKC via Redfish
-  hosts: bmc_servers
+  hosts: smci_bmc_servers
   connection: local
   gather_facts: no
 
@@ -56,9 +56,9 @@
     programming_wait: 900
     #bkc_target_version: "01.25.01.03"
     #bkc_pldm_file: /data/system/AMD_MI350_355H_01.25.13.09.76.pldm
-    bkc_target_version: "01.25.03.12"
-    bkc_pldm_file: "AMD_MI300X_01.25.03.12.76.pldm"
-    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/healthcheck"
+    bkc_target_version: "01.25.16.03"
+    bkc_pldm_file: "../../firmware/AMD_MI350_355H_01.25.16.03.76.pldm"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/bkc_update"
     system_id: "1"
 
   tasks:
@@ -148,57 +148,128 @@
         msg: "Current BKC version: {{ bkc_version_response.json.Oem.AMD.VersionID.ComponentDetails | default('unknown') }}"
       tags: bkc_version
 
-    - name: Read local PLDM firmware bytes
-      set_fact:
-        pldm_file_content: "{{ lookup('file', bkc_pldm_file, wantbytes=True) }}"
-      delegate_to: localhost
-      run_once: true
+    ### ----------------------------------------------------------
+    ### BMC RESET - CLEAR PENDING ACTIONS
+    ### ----------------------------------------------------------
+    # Reset BMC before BKC update to clear any pending firmware operations
+    # and ensure a clean state for the BKC upload
 
-    - name: Debug file content length
-      debug:
-        msg: "Loaded firmware file content length: {{ pldm_file_content | length }}"
-
-    - name: Upload PLDM firmware for BKC update
+    - name: Reset BMC to clear pending actions
       uri:
-        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/upload"
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1/Actions/Manager.Reset"
         method: POST
+        body: '{"ResetType":"GracefulRestart"}'
         user: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
         force_basic_auth: yes
         validate_certs: no
-        headers:
-          Content-Type: multipart/form-data
-        body_format: form-multipart
-        body:
-          UpdateFile:
-            content: "{{ pldm_file_content }}"
-            filename: "{{ bkc_pldm_file | basename }}"
-            type: application/octet-stream
-          UpdateParameters: '{"Targets":["/redfish/v1/UpdateService/FirmwareInventory/bundle_active"],"@Redfish.OperationApplyTime":"OnReset"}'
-        status_code:
-          - 200
-          - 202
-          - 400     # Accept 400 as H14 workaround but NOT 403 or 404
-      register: upload_response
-      retries: 5
-      delay: 120
-      until: >
-        upload_response is defined
-        and 'status' in upload_response
-        and upload_response.status not in [403, 404]
-        and upload_response.status in [200, 202, 400]
-      failed_when: upload_response.status in [403, 404]
+        status_code: [200, 202, 204]
+      tags:
+        - bmc_reset
+        - bkc_update
+
+    - name: Wait for BMC to start reset - 2 minutes
+      pause:
+        seconds: 120
+      tags:
+        - bmc_reset
+        - bkc_update
+
+    - name: Wait for BMC to come back online - allow up to 10 minutes
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bmc_online_check
+      retries: 60  # BMC reset can take 3-5 minutes, allow up to 10 minutes
+      delay: 10
+      until: bmc_online_check.status == 200
+      tags:
+        - bmc_reset
+        - bkc_update
+
+    - name: Wait for BMC services to stabilize - 1 minute
+      pause:
+        seconds: 60
+      tags:
+        - bmc_reset
+        - bkc_update
+
+    ### ----------------------------------------------------------
+    ### BKC FIRMWARE UPDATE
+    ### ----------------------------------------------------------
+    # Upload BKC/PLDM firmware with "OnReset" apply time
+    # This targets /redfish/v1/UpdateService/FirmwareInventory/bundle_active
+    # BKC update requires system power cycle to apply
+    # Note: Using curl directly to avoid URI module deprecation warning
+    # and handle 40MB binary file efficiently
+
+    - name: Notify user about firmware upload duration
+      debug:
+        msg:
+          - "Starting BKC firmware upload..."
+          - "-> This process may take up to 10 minutes for 40MB file"
+          - "-> Please wait for the upload to complete"
+      tags: bkc_update
+
+    # Use curl directly to avoid deprecation warning and handle binary data properly
+    - name: Upload BKC firmware file via curl
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          --max-time 600 \
+          --connect-timeout 30 \
+          -X POST "{{ redfish_base_url }}/redfish/v1/UpdateService/upload" \
+          -F 'UpdateParameters={"Targets":["/redfish/v1/UpdateService/FirmwareInventory/bundle_active"],"@Redfish.OperationApplyTime":"OnReset"};type=application/json' \
+          -F "UpdateFile=@{{ bkc_pldm_file }};type=application/octet-stream" \
+          -w '\n%{http_code}' \
+          -o /tmp/bkc_upload_response_{{ inventory_hostname }}.json
+      register: curl_result
+      retries: 3
+      delay: 60
+      until: curl_result.stdout_lines[-1] in ['200', '202']
+      tags: bkc_update
+
+    - name: Get HTTP status code from curl output
+      set_fact:
+        upload_status_code: "{{ curl_result.stdout_lines[-1] }}"
+      tags: bkc_update
+
+    - name: Show upload HTTP status
+      debug:
+        msg: "Upload HTTP Status: {{ upload_status_code }}"
+      tags: bkc_update
+
+    - name: Fail if upload was not successful
+      fail:
+        msg: "BKC firmware upload failed with HTTP status {{ upload_status_code }}"
+      when: upload_status_code not in ['200', '202']
+      tags: bkc_update
+
+    - name: Read upload response
+      set_fact:
+        upload_response: "{{ lookup('file', '/tmp/bkc_upload_response_' + inventory_hostname + '.json') | from_json }}"
+      ignore_errors: yes
       tags: bkc_update
 
     - name: Show upload response JSON
       debug:
         var: upload_response
+      tags: bkc_update
 
     - name: Set job URI fact
       set_fact:
-        job_uri: "{{ upload_response.json.TaskMonitor | default(upload_response.location | default(upload_response.json['@odata.id'] | default(None))) }}"
+        job_uri: "{{ upload_response['@odata.id'] | default(upload_response.TaskMonitor | default(None)) }}"
+      tags: bkc_update
 
-    - name: Wait for firmware update job to complete
+    - name: Pause 10 minutes for BKC firmware to be processed
+      pause:
+        seconds: 600
+      tags: bkc_update
+
+    - name: Wait for BKC firmware update job to complete - 15 min timeout
       uri:
         url: "{{ redfish_base_url }}{{ job_uri }}"
         method: GET
@@ -212,9 +283,9 @@
       until: job_status.json.TaskState is defined and job_status.json.TaskState in ['Completed', 'Exception', 'Killed']
       tags: bkc_update
 
-    - name: Fail if firmware update job did not succeed
+    - name: Fail if BKC firmware update job did not succeed
       fail:
-        msg: "Firmware update job failed with state: {{ job_status.json.TaskState }}"
+        msg: "BKC firmware update job failed with state: {{ job_status.json.TaskState }}"
       when: job_status.json.TaskState != 'Completed'
       tags: bkc_update
 
@@ -232,12 +303,16 @@
         force_basic_auth: yes
         validate_certs: no
         status_code: [200, 202]
-      tags: power_cycle
+      tags:
+        - power_cycle
+        - bkc_update
 
     - name: Wait dwell time after power off
       pause:
         seconds: "{{ power_off_dwell | int }}"
-      tags: power_cycle
+      tags:
+        - power_cycle
+        - bkc_update
 
     - name: Power cycle system - Power On
       uri:
@@ -249,12 +324,16 @@
         force_basic_auth: yes
         validate_certs: no
         status_code: [200, 202]
-      tags: power_cycle
+      tags:
+        - power_cycle
+        - bkc_update
 
     - name: Wait for programming time
       pause:
         seconds: "{{ programming_wait | int }}"
-      tags: power_cycle
+      tags:
+        - power_cycle
+        - bkc_update
 
     - name: Confirm BKC was updated (with retries)
       uri:
