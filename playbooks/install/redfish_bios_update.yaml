@@ -270,12 +270,16 @@
         force_basic_auth: yes
         validate_certs: no
       register: system_state_response
-      tags: always
+      tags:
+        - system_reboot
+        - bios_update
 
     - name: Display current system power state
       debug:
         msg: "System Power State: {{ system_state_response.json.PowerState | default('unknown') }}"
-      tags: always
+      tags:
+        - system_reboot
+        - bios_update
 
     - name: Wait 5 minutes for power capacitors to dissipate
       pause:
@@ -357,4 +361,4 @@
         msg:
         - "BIOS firmware update completed successfully."
         - "Note: Host OS may take up to 10 minutes to boot before user access"
-      tags: always
+      tags: bios_update

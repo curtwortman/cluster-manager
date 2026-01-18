@@ -285,5 +285,5 @@
     - name: Log completion
       debug:
         msg: "BMC firmware update completed successfully."
-      tags: always
+      tags: bmc_update
 

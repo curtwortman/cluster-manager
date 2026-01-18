@@ -12,8 +12,8 @@
 #   - bmc_passwd: BMC password
 #
 # Usage Examples:
-#   - Show current power status (default task):
-#       ansible-playbook redfish_power.yaml --tags status
+#   - Show current power status (default - no tags needed):
+#       ansible-playbook redfish_power.yaml
 #   - Power off servers immediately:
 #       ansible-playbook redfish_power.yaml --tags off
 #   - Graceful shutdown:
@@ -22,6 +22,8 @@
 #       ansible-playbook redfish_power.yaml --tags restart
 #   - Power on servers:
 #       ansible-playbook redfish_power.yaml --tags on
+#   - Full power cycle (off, 5-min wait, on):
+#       ansible-playbook redfish_power.yaml --tags cycle
 #
 # Tags:
 #   - validation: Validate required BMC variables
@@ -30,6 +32,7 @@
 #   - shutdown: Graceful shutdown action
 #   - restart: Force restart action
 #   - on: Power on action
+#   - cycle: Full power cycle with capacitor discharge
 
 - name: Server Power Management using Redfish
   hosts: bmc_servers
@@ -40,7 +43,6 @@
 
   vars:
     power_action_map:
-      power_action_map:
       off: PowerForceOff
       shutdown: PowerGracefulShutdown
       restart: PowerForceRestart
@@ -84,12 +86,12 @@
         headers:
           Accept: "application/json"
       register: current_state
-      # Runs always, to get status by default (no tags restriction)
+      tags: always  # Runs always, to get status by default (no tags restriction)
 
     - name: Display current power state
       debug:
         msg: "{{ inventory_hostname }}: PowerState={{ current_state.json.PowerState | default('Unknown') }}"
-      # Also runs always to display power status without tags
+      tags: always  # Also runs always to display power status without tags
 
     - name: Set power_action based on tag
       set_fact:
@@ -112,6 +114,7 @@
         - media_eject
         - verify_bios
       tags:
+        - never  # Never run by default - only with explicit power action tags
         - off
         - shutdown
         - restart
@@ -130,7 +133,7 @@
 
     - name: Execute power action
       community.general.redfish_command:
-        baseuri: "https://{{ bmc_ip }}"
+        baseuri: "{{ bmc_ip }}"  # Module adds https:// automatically
         username: "{{ bmc_user }}"
         password: "{{ bmc_passwd }}"
         category: Systems
@@ -139,6 +142,7 @@
       register: power_result
       when: power_action is defined
       tags:
+        - never  # Never run by default - only with explicit power action tags
         - off
         - shutdown
         - restart
@@ -154,3 +158,59 @@
         - media_insert
         - media_eject
         - verify_bios
+    ### ----------------------------------------------------------
+    ### POWER CYCLE SEQUENCE
+    ### ----------------------------------------------------------
+    # Full power cycle: Force off, 5-minute capacitor discharge, power on
+    # Use --tags cycle to execute this sequence
+
+    - name: Power cycle - Force off system
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"ResetType":"ForceOff"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        body_format: json
+        status_code: [200, 202, 204]
+      tags:
+        - never
+        - cycle
+
+    - name: Power cycle - Wait 5 minutes for capacitor discharge
+      pause:
+        seconds: 300
+      tags:
+        - never
+        - cycle
+
+    - name: Power cycle - Power on system
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ system_id }}/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"ResetType":"On"}'
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        body_format: json
+        status_code: [200, 202, 204]
+      tags:
+        - never
+        - cycle
+
+    - name: Power cycle - Wait for system POST (3 minutes)
+      pause:
+        seconds: 180
+      tags:
+        - never
+        - cycle
+
+    - name: Display power cycle completion
+      debug:
+        msg: "Power cycle completed for {{ inventory_hostname }}. System should be fully booted."
+      tags:
+        - never
+        - cycle

@@ -5,23 +5,40 @@
 #   This playbook manages server fan modes (Full, Optimal, Standard, etc.) via Redfish.
 #   It supports querying current thermal status and setting fan modes.
 #
+# References:
+#   - https://www.supermicro.com/manuals/other/redfish-ref-guide-html/Content/general-content/bmc-configuration-examples.htm
+#   - https://www.supermicro.com/manuals/other/RedfishUserGuide.pdf
+#
 # Variables Required:
 #   - bmc_ip: IP address of the BMC
 #   - bmc_user: BMC username
 #   - bmc_passwd: BMC password
 #
 # Optional Variables:
-#   - fan_mode: The desired fan mode (e.g., "Full", "Optimal", "Standard")
+#   - fan_mode: The desired fan mode
+#     Allowable Values: "Standard", "FullSpeed", "Optimal", "PUE2", "HeavyIO"
 #   - manager_id: Redfish Manager ID (default: "1")
 #   - chassis_id: Redfish Chassis ID (default: "1")
+#
+# Supermicro API Details:
+#   URI: /redfish/v1/Managers/1/Oem/Supermicro/FanMode
+#   Method: PATCH
+#   Payload: {"Mode": "<fan_mode>"}
+#   Mode Allowable Values: {"Standard", "FullSpeed", "Optimal", "PUE2", "HeavyIO"}
 #
 # Usage Examples:
 #   - Show current fan/thermal status:
 #       ansible-playbook redfish_fanmode.yaml --tags get
-#   - Set fan mode to Full:
-#       ansible-playbook redfish_fanmode.yaml --tags full
+#   - Set fan mode to FullSpeed:
+#       ansible-playbook redfish_fanmode.yaml --tags fullspeed
 #   - Set fan mode to Optimal:
 #       ansible-playbook redfish_fanmode.yaml --tags optimal
+#   - Set fan mode to Standard:
+#       ansible-playbook redfish_fanmode.yaml --tags standard
+#   - Set fan mode to HeavyIO:
+#       ansible-playbook redfish_fanmode.yaml --tags heavyio
+#   - Set fan mode to PUE2:
+#       ansible-playbook redfish_fanmode.yaml --tags pue2
 #   - Set custom fan mode:
 #       ansible-playbook redfish_fanmode.yaml -e fan_mode=Standard --tags set
 #
@@ -29,9 +46,11 @@
 #   - validation: Validate required BMC variables
 #   - get: Query and display current thermal and fan status
 #   - set: Set fan mode based on fan_mode variable
-#   - full: Shortcut for fan_mode=Full
+#   - fullspeed: Shortcut for fan_mode=FullSpeed
 #   - optimal: Shortcut for fan_mode=Optimal
 #   - standard: Shortcut for fan_mode=Standard
+#   - heavyio: Shortcut for fan_mode=HeavyIO
+#   - pue2: Shortcut for fan_mode=PUE2
 
 - name: Server Fan Mode Management using Redfish
   hosts: bmc_servers
@@ -54,6 +73,27 @@
           - bmc_passwd is defined
         fail_msg: "Required variables bmc_ip, bmc_user, and bmc_passwd must be defined"
       tags: [always, validation]
+
+    - name: Get Current Fan Mode
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/{{ manager_id }}/Oem/Supermicro/FanMode"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: "{{ max_timeout }}"
+        return_content: true
+        status_code: 200
+        headers:
+          Accept: "application/json"
+      register: current_fanmode
+      tags: [get]
+
+    - name: Display Current Fan Mode
+      debug:
+        msg: "Current Fan Mode: {{ current_fanmode.json.Mode | default('Unknown') }}"
+      tags: [get]
 
     - name: Get Thermal and Fan Status
       uri:
@@ -88,9 +128,9 @@
 
     - name: Set fan_mode based on shortcut tags
       set_fact:
-        fan_mode: "{{ 'FullSpeed' if 'full' in ansible_run_tags else ('Optimal' if 'optimal' in ansible_run_tags else ('HeavyIO' if 'heavyio' in ansible_run_tags else fan_mode)) }}"
-      when: "'full' in ansible_run_tags or 'optimal' in ansible_run_tags or 'heavyio' in ansible_run_tags or fan_mode is defined"
-      tags: [full, optimal, heavyio, set]
+        fan_mode: "{{ 'FullSpeed' if 'fullspeed' in ansible_run_tags else ('Optimal' if 'optimal' in ansible_run_tags else ('Standard' if 'standard' in ansible_run_tags else ('HeavyIO' if 'heavyio' in ansible_run_tags else ('PUE2' if 'pue2' in ansible_run_tags else fan_mode)))) }}"
+      when: "'fullspeed' in ansible_run_tags or 'optimal' in ansible_run_tags or 'standard' in ansible_run_tags or 'heavyio' in ansible_run_tags or 'pue2' in ansible_run_tags or fan_mode is defined"
+      tags: [fullspeed, optimal, standard, heavyio, pue2, set]
 
     - name: "[Supermicro OEM] Update Fan Mode"
       uri:
@@ -109,7 +149,7 @@
       register: fan_update_supermicro
       ignore_errors: true
       when: fan_mode is defined
-      tags: [full, optimal, heavyio, set]
+      tags: [fullspeed, optimal, standard, heavyio, pue2, set]
 
     - name: "[Standard] Update Fan Mode via Manager Attributes (Fallback)"
       uri:
@@ -130,7 +170,7 @@
       when:
         - fan_mode is defined
         - fan_update_supermicro is failed or fan_update_supermicro is skipped
-      tags: [full, optimal, heavyio, set]
+      tags: [fullspeed, optimal, standard, heavyio, pue2, set]
 
     - name: "[Standard] Update Fan Mode via Chassis Thermal (Fallback)"
       uri:
@@ -152,7 +192,7 @@
         - fan_mode is defined
         - fan_update_supermicro is failed or fan_update_supermicro is skipped
         - fan_update_manager is failed or fan_update_manager is skipped
-      tags: [full, optimal, heavyio, set]
+      tags: [fullspeed, optimal, standard, heavyio, pue2, set]
 
     - name: Display Update Results
       debug:
@@ -162,4 +202,4 @@
           - "Manager Attributes Update: {{ 'Success' if (fan_update_manager is success and fan_update_manager is not skipped) else ('Skipped' if fan_update_manager is skipped else 'Failed') }}"
           - "Chassis Thermal Update: {{ 'Success' if (fan_update_chassis is success and fan_update_chassis is not skipped) else ('Skipped' if fan_update_chassis is skipped else 'Failed') }}"
       when: fan_mode is defined
-      tags: [full, optimal, heavyio, set]
+      tags: [fullspeed, optimal, standard, heavyio, pue2, set]
