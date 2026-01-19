@@ -1172,7 +1172,22 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                                         </details>
                                         </div>`;
                             }}
-                            return `<div style="margin-bottom: 2px; color: var(--text-color);"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
+                            // For non-object values (simple key-value pairs like "Alias", "Temperature", etc.)
+                            // Check if this is a temperature field that should be highlighted in red
+                            const isTemp = k.toUpperCase().includes('TEMPERATURE');
+                            let fieldColor = 'var(--text-color)';
+                            let fieldWeight = 'normal';
+
+                            if (isTemp) {{
+                                const tempStr = String(v).replace(/[^0-9.]/g, '');
+                                const tempVal = parseFloat(tempStr);
+                                if (!isNaN(tempVal) && tempVal > 65) {{
+                                    fieldColor = 'red';
+                                    fieldWeight = 'bold';
+                                }}
+                            }}
+
+                            return `<div style="margin-bottom: 2px; color: ${{fieldColor}}; font-weight: ${{fieldWeight}};"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
                         }}).join('');
                         const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em; color: var(--text-color);">${{rows}}</div>`;
                         return `<details class="level-3" style="margin-bottom: 4px;">
