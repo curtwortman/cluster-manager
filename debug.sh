@@ -7,8 +7,9 @@ cpu="playbooks/debug/cpu_debug.yaml"
 gpu="playbooks/debug/gpu_debug.yaml"
 nic="playbooks/debug/nic_debug.yaml"
 switch="playbooks/debug/switch_debug.yaml"
+fabric="playbooks/network/fabric_discovery.yaml"
 
-LIST="cpu gpu nic switch"
+LIST="cpu gpu nic switch fabric"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do

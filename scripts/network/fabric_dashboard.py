@@ -1106,7 +1106,65 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                         const rows = Object.entries(p.details).map(([k, v]) => {{
                             if (typeof v === 'object' && v !== null) {{
                                 // Nested object (e.g. Port Statistics)
-                                const subRows = Object.entries(v).map(([sk, sv]) => `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color);"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`).join('');
+                                const subRows = Object.entries(v).map(([sk, sv]) => {{
+                                    // Check for various error conditions matching calculate_link_status_color
+                                    const skUpper = sk.toUpperCase();
+                                    const svStr = String(sv).toLowerCase();
+                                    const numValue = parseInt(sv);
+
+                                    // RED conditions: Errors, Drops, Bad packets, FEC Uncorr, Overruns, Link down
+                                    const isRedMetric =
+                                        skUpper.includes('ERR') ||          // RX_ERR, TX_ERR
+                                        skUpper.includes('DRP') ||          // RX_DRP, TX_DRP, RxDrop, TxDrop
+                                        skUpper.includes('DROP') ||         // Alternate spelling
+                                        skUpper.includes('OVR') ||          // RX_OVR, TX_OVR, RxOvr, TxOvr
+                                        skUpper.includes('BAD') ||          // TxBad, RxBad
+                                        skUpper.includes('FEC UNCORR') ||   // FEC Uncorr errors
+                                        skUpper.includes('UNCORR') ||       // Uncorrection errors
+                                        skUpper.includes('ERROR') ||        // General errors
+                                        skUpper.includes('DISCARD') ||      // Discards
+                                        (skUpper.includes('LINK') && svStr === 'down') ||     // Link down
+                                        (skUpper.includes('STATUS') && svStr === 'down');     // Status down
+
+                                    // YELLOW conditions: Pause frames (warnings)
+                                    const isYellowMetric =
+                                        skUpper.includes('PAUSE');          // TxPause, RxPause
+
+                                    // Temperature check (> 65C is concerning)
+                                    // Extract numeric value from temperature strings like "52C", "52.5508C", or "52"
+                                    const isTempError = skUpper.includes('TEMPERATURE') && (() => {{
+                                        const tempStr = String(sv).replace(/[^0-9.]/g, '');
+                                        const tempVal = parseFloat(tempStr);
+                                        return !isNaN(tempVal) && tempVal > 65;
+                                    }})();
+
+                                    // Speed check (not 400G/400000)
+                                    const isSpeedError = skUpper.includes('SPEED') &&
+                                        !svStr.includes('400') &&
+                                        svStr !== 'n/a' &&
+                                        svStr !== 'unknown' &&
+                                        svStr !== '';
+
+                                    // Determine if this row has an error (non-zero value for numeric metrics)
+                                    const hasRedError = isRedMetric && !isNaN(numValue) && numValue > 0;
+                                    const hasYellowWarning = isYellowMetric && !isNaN(numValue) && numValue > 0;
+                                    const hasLinkError = (skUpper.includes('LINK') || skUpper.includes('STATUS')) &&
+                                        (svStr === 'down' || svStr === 'inactive');
+
+                                    // Set color based on condition
+                                    let textColor = 'var(--text-color)';
+                                    let fontWeight = 'normal';
+
+                                    if (hasRedError || isTempError || isSpeedError || hasLinkError) {{
+                                        textColor = 'red';
+                                        fontWeight = 'bold';
+                                    }} else if (hasYellowWarning) {{
+                                        textColor = '#f59e0b';  // Orange/yellow for warnings
+                                        fontWeight = 'bold';
+                                    }}
+
+                                    return `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: ${{textColor}}; font-weight: ${{fontWeight}};"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`;
+                                }}).join('');
                                 return `<div style="margin-top: 8px; margin-bottom: 8px;">
                                         <details open>
                                             <summary style="opacity: 0.9; color: var(--text-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
