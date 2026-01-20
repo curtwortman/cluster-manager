@@ -639,7 +639,7 @@ def generate_fabric_topology_report(model, output_dir):
     with open(path, 'w') as f:
         f.write(content)
 
-def generate_dot_topology(model, output_dir, ignored_hosts=None):
+def generate_dot_topology(model, output_dir, ignored_hosts=None, graph_rules=None):
     """
     Generate Graphviz DOT file for topology visualization.
 
@@ -647,10 +647,22 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
         model: FabricModel instance containing devices and links
         output_dir: Directory where the DOT file will be saved
         ignored_hosts: List of hostnames to exclude from the topology
+        graph_rules: Dictionary of graph settings from fabric_rules.yaml
     """
     dot_path = os.path.join(output_dir, "fabric_topology.dot")
 
     if ignored_hosts is None: ignored_hosts = []
+    if graph_rules is None: graph_rules = {}
+
+    # Graph settings
+    show_stats = graph_rules.get('show_port_stats', True)
+    show_ips = graph_rules.get('show_ip_addresses', True)
+    show_ignored = graph_rules.get('show_ignored', False)
+    show_labels = graph_rules.get('show_link_labels', True)
+
+    # If show_ignored is True, we do NOT exclude the ignored hosts
+    if show_ignored:
+        ignored_hosts = []
 
     with open(dot_path, 'w') as f:
         f.write("digraph fabric {\n")
@@ -768,7 +780,10 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
             # Define SSP node styling - Red for Superspines
             for node in ssp_nodes:
                 ip = model.devices[node].get('mgmt_ip', '')
-                label_text = f"{node}\\n{ip}" if ip else node
+                if show_ips and ip:
+                     label_text = f"{node}\\n{ip}"
+                else:
+                     label_text = node
                 f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{label_text}"];\n')
 
             # Add invisible edges for ordering: spacer -> SSPs -> spacer
@@ -816,7 +831,10 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
                     border_color = "#999999"
 
                 ip = model.devices[node].get('mgmt_ip', '')
-                label_text = f"{node}\\n{ip}" if ip else node
+                if show_ips and ip:
+                     label_text = f"{node}\\n{ip}"
+                else:
+                     label_text = node
                 f.write(f'    "{node}" [fillcolor="{fill_color}", color="{border_color}", penwidth=1.5, label="{label_text}"];\n')
 
             # Force spine rank
@@ -862,7 +880,10 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
             # Define host nodes - Blue for Hosts
             for node in nodes:
                 ip = model.devices[node].get('mgmt_ip', '')
-                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                if show_ips and ip:
+                     label_text = f"{shorten(node)}\\n{ip}"
+                else:
+                     label_text = shorten(node)
                 f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{label_text}"];\n')
 
             # Force all hosts on same rank
@@ -888,7 +909,10 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
             # Define node styling - yellow/gold for management nodes
             for node in sorted(standalone_nodes):
                 ip = model.devices[node].get('mgmt_ip', '')
-                label_text = f"{shorten(node)}\\n{ip}" if ip else shorten(node)
+                if show_ips and ip:
+                     label_text = f"{shorten(node)}\\n{ip}"
+                else:
+                     label_text = shorten(node)
                 f.write(f'  "{node}" [fillcolor="#fff3cd", color="#ffc107", penwidth=1.5, fontsize=9, label="{label_text}"];\n')
 
             # Add invisible edges for centering
@@ -938,16 +962,20 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
                      iface = l['source_port']
                      dev = l['source']
 
-                rx_drp = stats.get('RX Drop', '0')
-                rx_ok = stats.get('RX OK', '0')
-                tx_drp = stats.get('TX Drop', '0')
-                tx_ok = stats.get('TX OK', '0')
+                rx_drp = stats.get('RX_DRP', '0')
+                rx_ok = stats.get('RX_OK', '0')
+                tx_drp = stats.get('TX_DRP', '0')
+                tx_ok = stats.get('TX_OK', '0')
 
                 # Single line format as requested: "1 line per link"
                 # Compact format: Dev:Intf D:R0/T0 OK:R100/T100 ?
                 # Or keep full keys: RxD:..
                 # Let's try: Dev:Intf RxD:.. RxO:.. TxD:.. TxO:..
-                line = f"{dev}:{iface} RxD:{rx_drp} RxO:{rx_ok} TxD:{tx_drp} TxO:{tx_ok}"
+
+                if show_stats:
+                    line = f"{dev}:{iface} RxD:{rx_drp} RxO:{rx_ok} TxD:{tx_drp} TxO:{tx_ok}"
+                else:
+                     line = f"{dev}:{iface}"
                 combined_labels.append(line)
 
                 # Check Health
@@ -956,13 +984,17 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None):
 
             # Construct Aggregate Label
             # Use \l for left alignment
-            label = "\\l".join(combined_labels) + "\\l" # Trailing \l for last line alignment
+            if show_labels:
+                joined = "\\l".join(combined_labels)
+                label_attr = f'label="{joined}\\l", '
+            else:
+                label_attr = ""
 
             color = "#dd0000" if has_critical else "#666666"
             style = "dashed" if src_role in ['unknown', 'external'] or dst_role in ['unknown', 'external'] else "solid"
 
             # Draw SINGLE edge per group
-            f.write(f'  "{src}" -> "{dst}" [label="{label}", color="{color}", style="{style}", dir="both", arrowhead="normal", arrowtail="normal", arrowsize=0.5, penwidth=0.8, fontcolor="#444444", labelfloat=false, labeldistance=0, fontsize=6];\n')
+            f.write(f'  "{src}" -> "{dst}" [{label_attr}color="{color}", style="{style}", dir="both", arrowhead="normal", arrowtail="normal", arrowsize=0.5, penwidth=0.8, fontcolor="#444444", labelfloat=false, labeldistance=0, fontsize=6];\n')
 
         f.write("}\n")
 
@@ -1816,23 +1848,27 @@ def main():
     host_exceptions = []
 
     # Try config directory first (preserves manual edits)
-    config_rules_path = os.path.join(os.path.dirname(args.output_dir), '..', 'config', 'fabric_rules.yaml')
+    abs_output = os.path.abspath(args.output_dir)
+    config_rules_path = os.path.join(abs_output, '../../config/fabric_rules.yaml')
     config_rules_path = os.path.abspath(config_rules_path)
 
     rules_path = config_rules_path if os.path.exists(config_rules_path) else os.path.join(args.output_dir, 'fabric_rules.yaml')
 
+    graph_rules = {}
     if os.path.exists(rules_path):
         try:
             import yaml
             with open(rules_path, 'r') as f:
                 rules = yaml.safe_load(f) or {}
                 exceptions = rules.get('validation_rules', {}).get('host_exceptions', [])
+                graph_rules = rules.get('validation_rules', {}).get('graph', {})
                 # Support both list and dict formats
                 if isinstance(exceptions, list):
                     host_exceptions = exceptions
                 elif isinstance(exceptions, dict):
                     host_exceptions = list(exceptions.keys())
                 print(f"Loaded {len(host_exceptions)} host exceptions from {rules_path}: {host_exceptions}")
+                print(f"Loaded graph rules: {graph_rules}")
         except Exception as e:
             print(f"Warning: Could not load host_exceptions from fabric_rules.yaml: {e}")
 
@@ -1843,7 +1879,7 @@ def main():
 
     print("Generating Topology Reports...")
     generate_fabric_topology_report(model, args.output_dir)
-    generate_dot_topology(model, args.output_dir, ignored_hosts=host_exceptions)
+    generate_dot_topology(model, args.output_dir, ignored_hosts=host_exceptions, graph_rules=graph_rules)
 
     print("Generating Discovery Report...")
     generate_discovery_report(model, validation, args.output_dir)
