@@ -17,11 +17,16 @@
 #
 #   Specific tags:
 #     ansible-playbook ipmi_info.yaml --tags bmc_mac
-#     ansible-playbook ipmi_info.yaml --tags sensors
+#     ansible-playbook ipmi_info.yaml --tags sensor
 #     ansible-playbook ipmi_info.yaml --tags "bmc_mac,summary"
 #
 #   Available tags:
-#     bmc_mac, sensors, sel, fru, bmc_info, summary, all
+#     bmc_mac, sensor, sel, fru, bmc_info, summary, all
+#     bmc_reset, bmc_reset_warm, bmc_reset_cold
+#
+#   BMC Reset Usage (CAUTION - will reset BMC):
+#     ansible-playbook ipmi_info.yaml --tags bmc_reset        # Warm reset (preferred)
+#     ansible-playbook ipmi_info.yaml --tags bmc_reset_cold   # Cold reset (harder reset)
 #
 
 - name: IPMI BMC Information Extraction
@@ -89,10 +94,10 @@
     - name: Get Sensor List
       shell: >
         ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
-        sensor list | head -20
+        sensor list
       register: sensor_list
       ignore_errors: true
-      tags: [sensors]
+      tags: [sensor]
 
     # System Event Log
     - name: Get Recent SEL Events
@@ -120,6 +125,23 @@
       register: bmc_info
       ignore_errors: true
       tags: [bmc_info]
+
+    # BMC Reset Operations
+    - name: Perform BMC Warm Reset
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        mc reset warm
+      register: bmc_reset_warm
+      ignore_errors: true
+      tags: [never, bmc_reset, bmc_reset_warm]
+
+    - name: Perform BMC Cold Reset
+      shell: >
+        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}"
+        mc reset cold
+      register: bmc_reset_cold
+      ignore_errors: true
+      tags: [never, bmc_reset_cold]
 
     # Tagged Display Tasks
     - name: Display BMC MAC Address
@@ -163,6 +185,24 @@
         msg: "BMC {{ bmc_ip }} Firmware: {{ bmc_info.stdout_lines | select('match', 'Firmware Revision') | first | default('N/A') }}"
       when: bmc_info.rc == 0
       tags: [bmc_info]
+
+    - name: BMC Warm Reset Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Warm Reset:
+          {{ bmc_reset_warm.stdout | default('COMPLETED') }}
+          Note: BMC will be unavailable for 30-60 seconds during restart
+      when: bmc_reset_warm.rc is defined and bmc_reset_warm.rc == 0
+      tags: [never, bmc_reset, bmc_reset_warm]
+
+    - name: BMC Cold Reset Result
+      debug:
+        msg: |
+          BMC {{ bmc_ip }} Cold Reset:
+          {{ bmc_reset_cold.stdout | default('COMPLETED') }}
+          Note: BMC will be unavailable for 60-120 seconds during restart
+      when: bmc_reset_cold.rc is defined and bmc_reset_cold.rc == 0
+      tags: [never, bmc_reset_cold]
 
     - name: Report Failed BMC
       debug:

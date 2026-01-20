@@ -497,6 +497,26 @@ def analyze_fabric(hostvars):
 def generate_dynamic_rules(model, output_dir):
     """Generate fabric_rules.yaml dynamically based on discovered topology."""
 
+    # Load existing config/fabric_rules.yaml to preserve static thresholds
+    config_rules_path = os.path.join(os.path.dirname(output_dir), '..', 'config', 'fabric_rules.yaml')
+    existing_thresholds = {
+        'symbol_errors': 0,
+        'crc_errors': 0,
+        'flaps': 5,
+        'temperature': 65  # Default
+    }
+
+    if os.path.exists(config_rules_path):
+        try:
+            import yaml
+            with open(config_rules_path, 'r') as f:
+                config_rules = yaml.safe_load(f) or {}
+                config_thresholds = config_rules.get('validation_rules', {}).get('error_thresholds', {})
+                # Preserve user-defined thresholds from config
+                existing_thresholds.update(config_thresholds)
+        except Exception as e:
+            print(f"Warning: Could not load config/fabric_rules.yaml: {e}")
+
     # Analyze discovered fabric to extract patterns
     discovered_speeds = set()
     discovered_rdma_subnets = {}
@@ -839,11 +859,7 @@ def generate_dynamic_rules(model, output_dir):
                     'enforce_balance': True
                 }
             },
-            'error_thresholds': {
-                'symbol_errors': 0,
-                'crc_errors': 0,
-                'flaps': 5
-            },
+            'error_thresholds': existing_thresholds,
             'rdma_subnets': discovered_rdma_subnets if discovered_rdma_subnets else {
                 'ionic_0': 1, 'ionic_1': 225, 'ionic_2': 161, 'ionic_3': 193,
                 'ionic_4': 129, 'ionic_5': 97, 'ionic_7': 33, 'ionic_8': 65
@@ -952,7 +968,7 @@ def generate_dynamic_rules(model, output_dir):
 
         # Section 10: Host Exceptions
         f.write("\n  # HOST EXCEPTIONS - Hosts to exclude from validation (add manually if needed)\n")
-        f.write("  host_exceptions: {}\n")
+        f.write("  host_exceptions: []\n")
 
     print(f"✓ Generated dynamic fabric rules: {rules_path}")
     print(f"  • Discovered {len(discovered_rdma_subnets)} RDMA subnet mappings")
@@ -1053,7 +1069,31 @@ def _load_validation_rules(model=None, output_dir=None):
                  # Extract Maps
                  rdma_subnic_map = val_rules.get('rdma_subnets', {})
                  rail_config = val_rules.get('rail_alignment', {})
-                 host_exceptions = val_rules.get('host_exceptions', {})
+                 host_exceptions_raw = {}
+                 # Load from config/fabric_rules.yaml to preserve manual edits
+                 config_path = os.path.join(os.path.dirname(output_dir), '..', 'config', 'fabric_rules.yaml')
+                 config_path = os.path.abspath(config_path)
+                 if os.path.exists(config_path):
+                     try:
+                         with open(config_path) as cf:
+                             cfg = yaml.safe_load(cf) or {}
+                             host_exceptions_raw = cfg.get('validation_rules', {}).get('host_exceptions', {})
+                     except:
+                         host_exceptions_raw = val_rules.get('host_exceptions', {})
+                 else:
+                     host_exceptions_raw = val_rules.get('host_exceptions', {})
+
+
+                 # Support both list and dict formats for host_exceptions
+                 # List format (new): ['host1', 'host2', 'host3']
+                 # Dict format (legacy): {'host1': 'ignore', 'host2': 'warning'}
+                 host_exceptions = {}
+                 if isinstance(host_exceptions_raw, list):
+                     # Convert list to dict with 'ignore' action for all
+                     for host in host_exceptions_raw:
+                         host_exceptions[host] = 'ignore'
+                 elif isinstance(host_exceptions_raw, dict):
+                     host_exceptions = host_exceptions_raw
 
                  for rail, devices in rail_config.items():
                      for dev in devices:
@@ -1129,7 +1169,7 @@ def validate_fabric(model, output_dir=None):
             summary['ignored_links'] += 1 # Factor into health score filtering
             summary['issues'].append(f"⚠️ Ignored: {desc}")
             summary['warnings'] += 1 # Count as warning as requested
-            return True
+            return False  # Return False to indicate issue was ignored
 
         summary['issues'].append(f"{label} {desc}")
 
@@ -1242,6 +1282,40 @@ def validate_fabric(model, output_dir=None):
             n1, n2 = sorted([l['source'], l['target']])
             base_link = f"{n1}<->{n2}"
             link_speed_map[base_link].append((l['id'], speed))
+
+        # Check temperature threshold violations
+        temp_threshold = val_rules.get('error_thresholds', {}).get('temperature', 65)
+        link_details = l.get('details', {})
+
+        # Check for temperature at root level of details (from transceiver data)
+        if 'Temperature' in link_details:
+            try:
+                temp_str = link_details['Temperature']
+                # Parse temperature: "56.6328C" -> 56.6328
+                temp_val = float(temp_str.replace('C', '').strip())
+                if temp_val > temp_threshold:
+                    add_issue(f"Temperature Violation: {l['id']} is {temp_val:.1f}°C (Threshold {temp_threshold}°C)",
+                             'warning', [l['source'], l['target']])
+                    if l.get('health') == 'healthy':
+                        l['health'] = 'warning'
+            except (ValueError, TypeError, AttributeError):
+                pass  # Ignore non-numeric or malformed temperature values
+
+        # Also check Host Statistics and Switch Statistics for temperature if present
+        for stats_key in ['Host Statistics', 'Switch Statistics']:
+            stats = link_details.get(stats_key, {})
+            if 'Temperature' in stats:
+                try:
+                    temp_str = stats['Temperature']
+                    temp_val = float(temp_str.replace('C', '').strip())
+                    if temp_val > temp_threshold:
+                        add_issue(f"Temperature Violation: {l['id']} ({stats_key}) is {temp_val:.1f}°C (Threshold {temp_threshold}°C)",
+                                 'warning', [l['source'], l['target']])
+                        if l.get('health') == 'healthy':
+                            l['health'] = 'warning'
+                except (ValueError, TypeError, AttributeError):
+                    pass
+
 
     # Log total ignored links if any
     if summary['ignored_links'] > 0:

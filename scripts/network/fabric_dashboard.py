@@ -19,7 +19,7 @@ def calculate_link_status_color(link, rules=None):
     """
     Calculate status color based on merged stats.
     Red: FEC Uncorr > 0, Tx/Rx Bad > 0, Speed != 400G, Link != UP
-    Yellow: Tx/Rx Pause > 0
+    Yellow: Tx/Rx Pause > 0, Temperature > Threshold
     Green: Otherwise
     """
     details = link.get('details', {})
@@ -89,7 +89,7 @@ def calculate_link_status_color(link, rules=None):
         except: return False
 
     if is_hot(details.get('Host Interface', {})) or is_hot(details.get('Switch Port', {})) or is_hot(details):
-        return 'red'
+        return 'yellow'
 
     # 2. Check YELLOW Conditions
     # Pause Frames
@@ -130,7 +130,7 @@ def _load_embedded_markdown(output_dir):
             data[key] = "# " + filename + "\nReport not found. Please ensure discovery/analysis scripts have run."
     return json.dumps(data)
 
-def _build_topology_json(devices, links):
+def _build_topology_json(devices, links, rules=None):
     # Nodes
     viz_nodes = set(devices.keys())
     for l in links:
@@ -156,8 +156,8 @@ def _build_topology_json(devices, links):
         # Always recalculate health based on detailed error statistics
         # This ensures links with errors (drops, FEC errors, etc.) are properly marked
         # even if they are operationally 'up'
-        c = calculate_link_status_color(l)
-        health = 'red' if c == 'red' else ('yellow' if c == 'yellow' else 'green')
+        c = calculate_link_status_color(l, rules)
+        health = 'critical' if c == 'red' else ('warning' if c == 'yellow' else 'healthy')
 
         # Check if link was marked as ignored due to host exceptions
         if l.get('health') == 'ignored':
@@ -345,7 +345,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
     md_data_json = _load_embedded_markdown(output_dir)
 
     # Build Visualization Data
-    nodes_json, links_json = _build_topology_json(devices, links)
+    nodes_json, links_json = _build_topology_json(devices, links, rules)
     rail_json, rails_list_json = _build_rail_data(leaf_rail_map, devices, rules)
     breakdown_json = _build_breakdown_data(devices, links, rules)
 
@@ -353,6 +353,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
     max_rail_count = 8
     if rules:
          max_rail_count = rules.get('validation_rules', {}).get('topology', {}).get('expected_links', {}).get('hosts_per_leaf', 8)
+
+    # Extract temperature threshold from rules for JavaScript
+    temp_threshold = 65  # Default fallback
+    if rules:
+        temp_threshold = rules.get('validation_rules', {}).get('error_thresholds', {}).get('temperature', 65)
 
     html = f"""<!DOCTYPE html>
 <html>
@@ -760,11 +765,15 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     <span>External/Unknown</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-line" style="background: #94a3b8"></div>
+                    <div class="legend-line" style="background: #94a3b8; height: 1px;"></div>
                     <span>Healthy Link</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-line" style="background: repeating-linear-gradient(90deg, #ef4444, #ef4444 6px, transparent 6px, transparent 10px); height: 2px;"></div>
+                    <div class="legend-line" style="background: #f59e0b; height: 3px;"></div>
+                    <span>Warning Link</span>
+                </div>
+                <div class="legend-item">
+                    <div class="legend-line" style="background: #ef4444; height: 3px;"></div>
                     <span>Critical Link</span>
                 </div>
             </div>
@@ -840,6 +849,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         const breakdownData = {breakdown_json};
         const csvData = {csv_data_json};
         const mdData = {md_data_json};
+        const tempThreshold = {temp_threshold};  // Temperature threshold from fabric_rules.yaml
 
         // CSV Modal Functions
         function showModal(type) {{
@@ -1130,12 +1140,12 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                                     const isYellowMetric =
                                         skUpper.includes('PAUSE');          // TxPause, RxPause
 
-                                    // Temperature check (> 65C is concerning)
+                                    // Temperature check (uses threshold from fabric_rules.yaml)
                                     // Extract numeric value from temperature strings like "52C", "52.5508C", or "52"
                                     const isTempError = skUpper.includes('TEMPERATURE') && (() => {{
                                         const tempStr = String(sv).replace(/[^0-9.]/g, '');
                                         const tempVal = parseFloat(tempStr);
-                                        return !isNaN(tempVal) && tempVal > 65;
+                                        return !isNaN(tempVal) && tempVal > tempThreshold;
                                     }})();
 
                                     // Speed check (not 400G/400000)
@@ -1155,11 +1165,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                                     let textColor = 'var(--text-color)';
                                     let fontWeight = 'normal';
 
-                                    if (hasRedError || isTempError || isSpeedError || hasLinkError) {{
+                                    if (hasRedError || isSpeedError || hasLinkError) {{
                                         textColor = 'red';
                                         fontWeight = 'bold';
-                                    }} else if (hasYellowWarning) {{
-                                        textColor = '#f59e0b';  // Orange/yellow for warnings
+                                    }} else if (hasYellowWarning || isTempError) {{
+                                        textColor = '#f59e0b';  // Orange/yellow for warnings (Temperature, Pause)
                                         fontWeight = 'bold';
                                     }}
 
@@ -1181,8 +1191,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                             if (isTemp) {{
                                 const tempStr = String(v).replace(/[^0-9.]/g, '');
                                 const tempVal = parseFloat(tempStr);
-                                if (!isNaN(tempVal) && tempVal > 65) {{
-                                    fieldColor = 'red';
+                                if (!isNaN(tempVal) && tempVal > tempThreshold) {{
+                                    fieldColor = '#f59e0b';  // Orange/yellow for warning
                                     fieldWeight = 'bold';
                                 }}
                             }}
@@ -1318,14 +1328,21 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             .data(links)
             .join("line")
             .attr("stroke", d => {{
-               if(d.health === 'critical' || d.health === 'red') return '#ef4444';
-               if(d.health === 'unknown') return '#9ca3af';
-               return '#64748b';
+               if(d.health === 'critical') return '#ef4444';  // Red for critical
+               if(d.health === 'warning') return '#f59e0b';   // Orange for warning
+               if(d.health === 'unknown') return '#9ca3af';   // Gray for unknown
+               if(d.health === 'ignored') return '#6b7280';   // Gray for ignored
+               return '#6b7280';  // Default gray
             }})
-            .attr("stroke-width", d => (d.health === 'critical' || d.health === 'red') ? 3 : 1.5)
+            .attr("stroke-width", d => {{
+               if(d.health === 'critical') return 3;          // Thick for critical
+               if(d.health === 'warning') return 3;           // Thick for warning
+               if(d.health === 'unknown' || d.health === 'ignored') return 0.5;  // Thin for unknown/ignored
+               return 1;  // Normal for healthy/warning
+            }})
             .attr("stroke-dasharray", d => {{
-               if(d.health === 'critical' || d.health === 'red') return "5,5";
                if(d.health === 'unknown') return "5,5";
+               if(d.health === 'ignored') return "none";  // Solid line for ignored
                return "none";
             }})
             .attr("stroke-opacity", 0.6)
@@ -1374,7 +1391,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         // Calculate Critical Nodes (Red Status)
         const criticalNodes = new Set();
         if(csvData['port_errors']) {{
-             csvData['port_errors'].forEach(e => criticalNodes.add(e.device));
+             csvData['port_errors'].forEach(e => criticalNodes.add(e.Device));
         }}
 
         const node = svg.append("g")
@@ -1393,7 +1410,10 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 if(criticalNodes.has(d.id)) return '#ef4444';
                 return '#ffffff';
             }})
-            .attr("stroke-width", 2)
+            .attr("stroke-width", d => {{
+              if(criticalNodes.has(d.id)) return 2;
+              return 0;
+            }})
             .attr("stroke-dasharray", d => {{
                // Only apply dashed border to nodes with RED status (port errors)
                if(criticalNodes.has(d.id)) return "3,1";
@@ -1430,9 +1450,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         function updateGraphColors(linkColor) {{
             // Update link color for non-critical links
             link.attr("stroke", d => {{
-               if(d.health === 'critical' || d.health === 'red') return '#ef4444';
-               if(d.health === 'unknown') return '#9ca3af';
-               return linkColor;
+               if(d.health === 'critical') return '#ef4444';  // Red for critical
+               if(d.health === 'warning') return '#f59e0b';  // Orange for warning
+               if(d.health === 'unknown') return '#9ca3af';  // Gray for unknown
+               if(d.health === 'ignored') return '#6b7280';  // Gray for ignored (excepted hosts)
+               return linkColor;  // Green for healthy
             }});
 
             // Update label text color based on mode
@@ -1714,6 +1736,84 @@ if __name__ == "__main__":
     leaf_rail_map = topology_data.get('leaf_rail_map', {})
     port_errors = topology_data.get('port_errors', [])
     port_errors_count = len(port_errors)
+
+    # Load host_exceptions from config/fabric_rules.yaml to filter summary stats
+    host_exceptions = []
+    config_rules_path = os.path.join(os.path.dirname(args.output_dir), '..', 'config', 'fabric_rules.yaml')
+    config_rules_path = os.path.abspath(config_rules_path)
+    rules_path = config_rules_path if os.path.exists(config_rules_path) else os.path.join(args.output_dir, 'fabric_rules.yaml')
+
+    if os.path.exists(rules_path):
+        try:
+            with open(rules_path, 'r') as f:
+                rules = yaml.safe_load(f) or {}
+                exceptions = rules.get('validation_rules', {}).get('host_exceptions', [])
+                if isinstance(exceptions, list):
+                    host_exceptions = exceptions
+                elif isinstance(exceptions, dict):
+                    host_exceptions = list(exceptions.keys())
+                print(f"Loaded {len(host_exceptions)} host exceptions for dashboard filtering: {host_exceptions}")
+        except Exception as e:
+            print(f"Warning: Could not load host_exceptions: {e}")
+
+    # Filter summary issues to exclude host_exceptions
+    if host_exceptions and 'issues' in summary:
+        original_issues = summary.get('issues', [])
+        filtered_issues = []
+
+        for issue in original_issues:
+            skip_issue = False
+            for host in host_exceptions:
+                if host in str(issue):
+                    skip_issue = True
+                    break
+            if not skip_issue:
+                filtered_issues.append(issue)
+
+        # Recalculate critical and warning counts
+        critical_count = sum(1 for issue in filtered_issues if '❌' in str(issue))
+        warning_count = sum(1 for issue in filtered_issues if '⚠️' in str(issue) and '❌' not in str(issue))
+
+        summary['issues'] = filtered_issues
+        summary['critical'] = critical_count
+        summary['warnings'] = warning_count
+
+        print(f"Filtered summary: {critical_count} critical, {warning_count} warnings (was {len(original_issues)} total issues)")
+
+    # --------------------------------------------------------------------------
+    # Strict Health Score Calculation (Matching fabric_report.py)
+    # --------------------------------------------------------------------------
+
+    # 1. Recalculate Ignored Count strictly from topology
+    ignored_links_count = 0
+    ignored_ids = set()
+    if host_exceptions:
+        for l in links:
+            s_id = l.get('source', '')
+            t_id = l.get('target', '')
+            if isinstance(s_id, dict): s_id = s_id.get('id', '')
+            if isinstance(t_id, dict): t_id = t_id.get('id', '')
+
+            if any(ex in str(s_id) or ex in str(t_id) for ex in host_exceptions):
+                ignored_links_count += 1
+                ignored_ids.add(l.get('id'))
+
+    # Update summary with correct ignored count
+    summary['ignored_links'] = ignored_links_count
+
+    # 2. Derive Healthy Count
+    total_links_count = len(links)
+    effective_total = total_links_count - ignored_links_count
+
+    # Healthy = Effective - Critical - Warning
+    # (Assuming critical/warning counts don't include ignored links, which we filtered above)
+    healthy_count = max(0, effective_total - critical_count - warning_count)
+    summary['healthy_links'] = healthy_count # Update for dashboard usage
+
+    if effective_total > 0:
+        summary['healthy_percentage'] = (healthy_count / effective_total) * 100
+    else:
+        summary['healthy_percentage'] = 0.0
 
     # Generate dashboard
     print(f"Regenerating dashboard with validation report...")

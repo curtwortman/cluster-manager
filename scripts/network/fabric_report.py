@@ -154,9 +154,11 @@ class ValidationData:
 # Report Generators
 # ==============================================================================
 
-def generate_csv_exports(model, validation, output_dir):
+def generate_csv_exports(model, validation, output_dir, host_exceptions=None):
     """Generate comprehensive CSV exports for analysis."""
     summary = model.summary
+    if host_exceptions is None:
+        host_exceptions = []
 
     # 1. Devices CSV
     devices_path = os.path.join(output_dir, "exports/devices.csv")
@@ -180,12 +182,22 @@ def generate_csv_exports(model, validation, output_dir):
                 l.get('rail', 'N/A'), l.get('type', 'unknown')
             ])
 
-    # 3. Issues CSV
+    # 3. Issues CSV - Filter out issues involving host_exceptions
     issues_path = os.path.join(output_dir, "exports/issues.csv")
     with open(issues_path, 'w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['Issue_Type', 'Description', 'Severity'])
         for issue in summary['issues']:
+            # Skip issues that mention any of the excepted hosts
+            skip_issue = False
+            for host in host_exceptions:
+                if host in issue:
+                    skip_issue = True
+                    break
+
+            if skip_issue:
+                continue
+
             severity = "Critical" if "❌" in issue else "Warning"
             issue_type = "Link Down" if "Link Down" in issue else "Speed Mismatch" if "Speed" in issue else "Host Exception" if "ignored" in issue else "Rail Balance"
             writer.writerow([issue_type, issue, severity])
@@ -201,10 +213,81 @@ def generate_csv_exports(model, validation, output_dir):
                            err.get('rx_drp', 0), err.get('tx_drp', 0),
                            err.get('total', 0)])
 
-def generate_health_score_csv(model, validation, output_dir):
+def generate_health_score_csv(model, validation, output_dir, host_exceptions=None):
     """Generate detailed health score breakdown CSV"""
     import csv
     summary = model.summary
+
+    # --------------------------------------------------------------------------
+    # Strict Health Score Calculation
+    # --------------------------------------------------------------------------
+
+    # 1. Calculate Ignored Count (Topology-based)
+    # Count ALL links connected to excepted hosts, regardless of status
+    ignored_links_count = 0
+    ignored_link_ids = set()
+
+    if host_exceptions:
+        for l in model.links:
+            src = l.get('source', '')
+            tgt = l.get('target', '')
+            # Check if source or target contains any exception string
+            if any(ex in src or ex in tgt for ex in host_exceptions):
+                ignored_links_count += 1
+                ignored_link_ids.add(l.get('id'))
+    else:
+        # Fallback if no exceptions passed (should obey summary if matched?)
+        # But we prefer strict counting -> 0
+        ignored_links_count = 0
+
+    # 2. Count Critical (Status-based) excluding ignored
+    critical_count = 0
+    for l in model.links:
+        if l.get('id') in ignored_link_ids: continue
+
+        # Discovery: 'health'='critical' usually means Link Down
+        if l.get('health') == 'critical':
+            critical_count += 1
+
+    # 3. Count Warnings (Issue-based) excluding ignored
+    # Scan issues list for Warnings (⚠️) or Temperature Violations
+    # Filter out issues related to ignored hosts
+    warning_links_count = 0
+
+    # We assume 1 issue roughly maps to 1 link for counting purposes
+    # (matching user expectation of 6 warnings = 6 temp violations)
+    issues = summary.get('issues', [])
+    for issue in issues:
+        # Skip if ignored host
+        if any(ex in str(issue) for ex in host_exceptions): continue
+
+        # Skip if critical (already counted via link status)
+        if '❌' in str(issue): continue
+
+        # Count Warnings
+        if '⚠️' in str(issue) or 'Temperature' in str(issue):
+             warning_links_count += 1
+
+    # 4. Calculate Healthy (Remainder)
+    total_links = len(model.links)
+    effective_total = total_links - ignored_links_count
+
+    # Healthy = Effective - Critical - Warning
+    # Clamp to 0 to avoid negative if issues overlap
+    healthy_count = max(0, effective_total - critical_count - warning_links_count)
+
+    # Unknown (Should be 0 if logic holds)
+    unknown_count = max(0, effective_total - (healthy_count + critical_count + warning_links_count))
+
+    # Calculate Percentages
+    if effective_total > 0:
+        health_score = (healthy_count / effective_total) * 100
+        warn_pct = (warning_links_count / effective_total) * 100
+        crit_pct = (critical_count / effective_total) * 100
+    else:
+        health_score = 0.0
+        warn_pct = 0.0
+        crit_pct = 0.0
 
     path = os.path.join(output_dir, "exports/health_score.csv")
 
@@ -215,17 +298,25 @@ def generate_health_score_csv(model, validation, output_dir):
         writer.writerow(['Category', 'Metric', 'Value', 'Status', 'Description'])
 
         # Overall Health
-        total_links = len(model.links) - summary.get('ignored_links', 0)
-        writer.writerow(['Overall Health', 'Total Links', total_links, '100.0%', 'Total discovered links in fabric'])
-        writer.writerow(['Overall Health', 'Healthy Links', summary['healthy_links'],
-                        f"{summary['healthy_percentage']:.1f}%",
+        writer.writerow(['Overall Health', 'Total Links', total_links, '100%', 'Total discovered links in fabric'])
+
+        writer.writerow(['Overall Health', 'Healthy Links', healthy_count,
+                        f"{health_score:.1f}%",
                         'Links with UP status and no errors'])
-        writer.writerow(['Overall Health', 'Links with Warnings', summary['warnings'],
-                        f"{summary['warning_percentage']:.1f}%",
+
+        writer.writerow(['Overall Health', 'Links with Warnings', warning_links_count,
+                        f"{warn_pct:.1f}%",
                         'Links with non-critical issues'])
-        writer.writerow(['Overall Health', 'Critical Issues', summary['critical'],
-                        f"{summary['critical_percentage']:.1f}%",
+
+        writer.writerow(['Overall Health', 'Critical Issues', critical_count,
+                        f"{crit_pct:.1f}%",
                         'Links down or with critical errors'])
+
+        writer.writerow(['Overall Health', 'Ignored Links', ignored_links_count,
+                        'Excluded', 'Links excluded due to host exceptions'])
+
+        writer.writerow(['Overall Health', 'Unknown Links', unknown_count,
+                        'Unknown', 'Links with indeterminate status'])
 
         # Issue Breakdown
         writer.writerow(['Issues', 'Speed Mismatches', len(summary.get('speed_mismatches', [])),
@@ -239,8 +330,11 @@ def generate_health_score_csv(model, validation, output_dir):
                         'Check Details', 'Detected incorrect cable connections'])
         writer.writerow(['Issues', 'BDF Mismatches', len(summary.get('bdf_mismatches', [])),
                         'Check Details', 'Interfaces with inconsistent BDF addresses across hosts'])
-        writer.writerow(['Issues', 'Ignored Links', summary.get('ignored_links', 0),
-                        'Info', 'Links excluded due to host exceptions'])
+
+        # Count temperature violations from issues list
+        temp_violations_count = sum(1 for issue in summary.get('issues', []) if 'Temperature Violation' in str(issue))
+        writer.writerow(['Issues', 'Temperature Violations', temp_violations_count,
+                        'Check Details', 'Links exceeding temperature threshold'])
 
         # Port Errors
         total_port_errors = sum(err['total'] for err in model.port_errors)
@@ -1185,6 +1279,11 @@ def generate_validation_report(model, validation, output_dir):
     config_status = "✅ PASS" if len(config_issues) == 0 else f"⚠️ WARN ({len(config_issues)})"
     swap_status = "✅ PASS" if len(swap_issues) == 0 else f"❌ FAIL ({len(swap_issues)})"
 
+    # Count temperature violations
+    temp_violations = [i for i in all_raw_issues if 'Temperature Violation' in str(i)]
+    temp_violations_count = len(temp_violations)
+    temp_status = "✅ PASS" if temp_violations_count == 0 else f"⚠️ WARN ({temp_violations_count})"
+
     content += "| Check Category | Status | Pass | Warn | Fail | Details |\n"
     content += "|---|---|---|---|---|---|\n"
     content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
@@ -1196,6 +1295,7 @@ def generate_validation_report(model, validation, output_dir):
     content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
     content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
     content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
+    content += f"| Temperature Violations | {temp_status} | - | {temp_violations_count} | - | See [Temperature Violations](#temperature-violations) |\n"
     content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
     content += "\n"
 
@@ -1566,6 +1666,91 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No BGP data available** - Run `switch_debug.yaml` to collect BGP session information\n\n"
 
     # ------------------------------------------
+    # Section: Temperature Violations
+    # ------------------------------------------
+    content += "### Temperature Violations\n\n"
+
+    # Extract temperature violations from summary issues
+    temp_violations = []
+    if 'issues' in model.summary:
+        for issue in model.summary['issues']:
+            if 'Temperature Violation' in str(issue):
+                # Parse: "⚠️ Temperature Violation: Rail1-L1:Ethernet8<->smci355-ccs-aus-g12-06:eth2 is 75°C (Threshold 70°C)"
+                match = re.search(r'Temperature Violation: (.+?) is ([\d.]+)°C \(Threshold ([\d.]+)°C\)', str(issue))
+                if match:
+                    temp_violations.append({
+                        'link': match.group(1),
+                        'temperature': float(match.group(2)),
+                        'threshold': float(match.group(3))
+                    })
+
+    if temp_violations:
+        content += f"**Total Links with Temperature Violations**: {len(temp_violations)}\n\n"
+        content += "> [!WARNING]\n"
+        content += "> High transceiver temperatures can lead to increased bit error rates, link flapping, "
+        content += "and potential hardware failure. Prolonged operation above temperature thresholds significantly "
+        content += "reduces transceiver lifespan and can cause intermittent connectivity issues.\n\n"
+
+        content += "| Link | Temperature | Threshold | Exceedance | Status |\n"
+        content += "|---|---|---|---|---|\n"
+        for viol in sorted(temp_violations, key=lambda x: x['temperature'], reverse=True):
+            exceedance = viol['temperature'] - viol['threshold']
+            status = "🔴 Critical" if exceedance > 10 else ("🟠 High" if exceedance > 5 else "🟡 Elevated")
+            content += f"| {viol['link']} | {viol['temperature']:.1f}°C | {viol['threshold']:.0f}°C | +{exceedance:.1f}°C | {status} |\n"
+
+        content += "\n**💡 Recommendations**:\n\n"
+        content += "1. **Increase Fan Speed (Immediate Action)**:\n"
+        content += "   ```bash\n"
+        content += "   # Set fans to full speed mode via Redfish\n"
+        content += "   ansible-playbook playbooks/monitor/redfish_fanmode.yaml --tags fan_full\n"
+        content += "   \n"
+        content += "   # Or use IPMI directly on specific BMC\n"
+        content += "   ipmitool -I lanplus -H <bmc_ip> -U <user> -P <pass> raw 0x30 0x45 0x01 0x01\n"
+        content += "   ```\n\n"
+
+        content += "2. **Verify Airflow & Cooling**:\n"
+        content += "   - Ensure all server fans are operational (check with `ansible-playbook playbooks/monitor/redfish_fanmode.yaml`)\n"
+        content += "   - Verify datacenter HVAC is maintaining proper ambient temperature (recommended: <25°C)\n"
+        content += "   - Check for blocked air vents or cable management issues restricting airflow\n"
+        content += "   - Confirm hot/cold aisle containment is properly sealed\n\n"
+
+        content += "3. **Monitor Temperature Trends**:\n"
+        content += "   ```bash\n"
+        content += "   # Collect transceiver temperature data\n"
+        content += "   show interface transceiver eeprom --dom | grep Temperature\n"
+        content += "   \n"
+        content += "   # Run continuous monitoring\n"
+        content += "   watch -n 60 'show interface transceiver eeprom --dom | grep Temperature'\n"
+        content += "   ```\n\n"
+
+        content += "4. **Reduce Link Utilization (If Persistent)**:\n"
+        content += "   - Review traffic patterns to identify heavily utilized links\n"
+        content += "   - Consider rebalancing workloads across rail topology\n"
+        content += "   - Evaluate if additional cooling capacity is needed for sustained high-bandwidth operations\n\n"
+
+        content += "5. **Hardware Assessment**:\n"
+        content += "   - For transceivers consistently >10°C above threshold, consider replacement\n"
+        content += "   - Check for firmware updates to transceivers or NIC cards\n"
+        content += "   - Verify transceiver specs are appropriate for ambient conditions\n\n"
+
+        # Get unique devices from violations
+        devices_affected = set()
+        for viol in temp_violations:
+            parts = viol['link'].split('<->')
+            if len(parts) == 2:
+                for part in parts:
+                    device = part.split(':')[0]
+                    devices_affected.add(device)
+
+        content += f"**Devices Affected**: {len(devices_affected)} devices have links with temperature violations\n"
+        content += f"- {', '.join(sorted(devices_affected)[:10])}"
+        if len(devices_affected) > 10:
+            content += f" (and {len(devices_affected) - 10} more)"
+        content += "\n\n"
+    else:
+        content += "✅ **No Action Required**: All link temperatures are within acceptable thresholds.\n\n"
+
+    # ------------------------------------------
     # Conclusion: Prioritized Action Checklist
     # ------------------------------------------
     content += "\n---\n\n"
@@ -1626,14 +1811,39 @@ def main():
     model = FabricModel(topo_data)
     validation = ValidationData(val_data)
 
+    # Load host_exceptions from fabric_rules.yaml
+    # Priority: config/fabric_rules.yaml (source) > output_dir/fabric_rules.yaml (generated)
+    host_exceptions = []
+
+    # Try config directory first (preserves manual edits)
+    config_rules_path = os.path.join(os.path.dirname(args.output_dir), '..', 'config', 'fabric_rules.yaml')
+    config_rules_path = os.path.abspath(config_rules_path)
+
+    rules_path = config_rules_path if os.path.exists(config_rules_path) else os.path.join(args.output_dir, 'fabric_rules.yaml')
+
+    if os.path.exists(rules_path):
+        try:
+            import yaml
+            with open(rules_path, 'r') as f:
+                rules = yaml.safe_load(f) or {}
+                exceptions = rules.get('validation_rules', {}).get('host_exceptions', [])
+                # Support both list and dict formats
+                if isinstance(exceptions, list):
+                    host_exceptions = exceptions
+                elif isinstance(exceptions, dict):
+                    host_exceptions = list(exceptions.keys())
+                print(f"Loaded {len(host_exceptions)} host exceptions from {rules_path}: {host_exceptions}")
+        except Exception as e:
+            print(f"Warning: Could not load host_exceptions from fabric_rules.yaml: {e}")
+
     print("Generating CSV Exports...")
-    generate_csv_exports(model, validation, args.output_dir)
-    generate_health_score_csv(model, validation, args.output_dir)
+    generate_csv_exports(model, validation, args.output_dir, host_exceptions=host_exceptions)
+    generate_health_score_csv(model, validation, args.output_dir, host_exceptions=host_exceptions)
     generate_connections_csv(model, args.output_dir)
 
     print("Generating Topology Reports...")
     generate_fabric_topology_report(model, args.output_dir)
-    generate_dot_topology(model, args.output_dir)
+    generate_dot_topology(model, args.output_dir, ignored_hosts=host_exceptions)
 
     print("Generating Discovery Report...")
     generate_discovery_report(model, validation, args.output_dir)
