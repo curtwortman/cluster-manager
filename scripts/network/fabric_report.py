@@ -147,6 +147,7 @@ class ValidationData:
         # V2 / Advanced fields
         self.bgp_checks = data.get('bgp_checks', [])
         self.bgp_link_mismatches = data.get('bgp_link_mismatches', [])
+        self.ip_checks = data.get('ip_checks', [])
         self.congestion_checks = data.get('congestion_checks', [])
         self.rail_topo_checks = data.get('rail_topo_checks', [])
 
@@ -1308,7 +1309,11 @@ def generate_validation_report(model, validation, output_dir):
     all_raw_issues = model.summary.get('issues', [])
     config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
     swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
+
+    # Include new IP Check failures in config status
+    ip_failures = len(getattr(validation, 'ip_checks', []))
     config_status = "✅ PASS" if len(config_issues) == 0 else f"⚠️ WARN ({len(config_issues)})"
+    ip_status = "✅ PASS" if ip_failures == 0 else f"❌ FAIL ({ip_failures})"
     swap_status = "✅ PASS" if len(swap_issues) == 0 else f"❌ FAIL ({len(swap_issues)})"
 
     # Count temperature violations
@@ -1325,7 +1330,8 @@ def generate_validation_report(model, validation, output_dir):
     content += f"| Topology Consistency (Graph Rules) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} | See [Topology Consistency](#topology-consistency) |\n"
     content += f"| Rail Balance Analysis | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} | See [Rail Balance Analysis](#rail-balance-analysis) |\n"
     content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
-    content += f"| IP Configuration | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
+    content += f"| IP Configuration (RDMA/BDF) | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
+    content += f"| Leaf-Host IP Pattern | {ip_status} | - | - | {ip_failures} | See [Leaf-Host IP Pattern](#leaf-host-ip-pattern) |\n"
     content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
     content += f"| Temperature Violations | {temp_status} | - | {temp_violations_count} | - | See [Temperature Violations](#temperature-violations) |\n"
     content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
@@ -1620,7 +1626,27 @@ def generate_validation_report(model, validation, output_dir):
         content += "2. Verify RDMA device to subnet mappings align with `fabric_rules.yaml`\n"
         content += "3. Consider using fixed MAC addresses in netplan to prevent interface name changes after reboots\n\n"
     else:
-        content += "✅ **No Action Required**: All hosts have consistent configuration with no RDMA/IP mismatches detected.\n\n"
+        content += "✅ **No Action Required**: All hosts have consistent RDMA/BDF configuration.\n\n"
+
+    # ------------------------------------------
+    # Section: Leaf-Host IP Pattern
+    # ------------------------------------------
+    content += "### Leaf-Host IP Pattern\n\n"
+
+    if getattr(validation, 'ip_checks', []):
+        content += "#### ❌ Leaf-Host IP Misalignments\n\n"
+        content += "| Host | Leaf Switch | Host IP | Expected Subnet (Switch Port IP) | Status |\n"
+        content += "|---|---|---|---|---|\n"
+        for check in validation.ip_checks:
+            content += f"| {check['host']} | {check['leaf']}:{check['port']} | {check['host_ip']} | {check['switch_net']} | {check['status']} |\n"
+
+        content += "\n> [!CAUTION]\n"
+        content += "> **Critical Issue**: These hosts have IP addresses that do not match the subnet configured on their connected Top-of-Rack (Leaf) switch port. \n"
+        content += "> This typically indicates either: \n"
+        content += "> 1. **Cable Swap**: Host is plugged into the wrong port (reserved for a different subnet/rail).\n"
+        content += "> 2. **Netplan Error**: Host has applied the wrong static IP Pattern.\n\n"
+    else:
+        content += "✅ **No Action Required**: Validated IP alignment for all connected hosts. Reference: Host IP matches connected Leaf Switch Subnet.\n\n"
 
     # ------------------------------------------
     # Section: Congestion Audit

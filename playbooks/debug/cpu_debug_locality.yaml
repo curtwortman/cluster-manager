@@ -1,0 +1,49 @@
+    - name: "[Phase 3] Check NUMA Locality (NPS Health)"
+      shell: |
+        echo -e "\n--- [Phase 3] NUMA Locality Health ---" >> {{ detail_log }}
+        echo "Check: numastat -p <PID> for active AI workloads" >> {{ detail_log }}
+
+        # Find workload
+        MAIN_PID=$(pgrep -f "torch|python.*train" | head -1)
+
+        if [ -z "$MAIN_PID" ]; then
+             echo "SKIP: No running training workload (torch/python) found." >> {{ detail_log }}
+             echo "LOCALITY_SKIP"
+             exit 0
+        fi
+
+        echo "Analyzing PID: $MAIN_PID" >> {{ detail_log }}
+
+        # Calc percentages
+        stats=$(numastat -p $MAIN_PID -n | awk '/Local_Node/{local=$3} /Other_Node/{remote=$3} END{total=local+remote; if(total==0) total=1; print local, local/total*100}')
+        local_mb=$(echo "$stats" | awk '{print $1}')
+        local_pct=$(echo "$stats" | awk '{print $2}')
+
+        echo "Local Memory: ${local_mb} MB (${local_pct}%)" >> {{ detail_log }}
+
+        # Decision Matrix
+        # >99.5% -> Pass (Healthy)
+        # 95-99.5% -> Warn (Maybe)
+        # <95% -> Fail (NPS4 Required)
+
+        is_excellent=$(awk -v p="$local_pct" 'BEGIN {print (p>99.5) ? 1 : 0}')
+        is_good=$(awk -v p="$local_pct" 'BEGIN {print (p>95.0) ? 1 : 0}')
+
+        if [ "$is_excellent" -eq 1 ]; then
+             echo "VERDICT: Excellent locality (>99.5%). NPS1 is Healthy." >> {{ detail_log }}
+             echo "LOCALITY_PASS"
+        elif [ "$is_good" -eq 1 ]; then
+             echo "WARN: Moderate locality ($local_pct%). Monitor performance." >> {{ detail_log }}
+             echo "LOCALITY_WARN"
+        else
+             echo "FAIL: Poor locality ($local_pct% < 95%). NPS4 Recommended." >> {{ detail_log }}
+             echo "LOCALITY_FAIL"
+        fi
+      register: locality_check
+      tags: [phase3]
+      changed_when: false
+
+    - name: "[Phase 3] Update Summary (Locality)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NPS Health (Locality): ' + ('PASS (>99.5% Local)' if 'LOCALITY_PASS' in locality_check.stdout else ('WARN - Monitor (95-99.5%)' if 'LOCALITY_WARN' in locality_check.stdout else ('FAIL - Low Locality (<95%), Switch to NPS4' if 'LOCALITY_FAIL' in locality_check.stdout else 'SKIP (No Workload)')))] }}"
+      tags: [phase3]

@@ -11,6 +11,8 @@ import json
 import argparse
 import os
 import re
+import configparser
+import ipaddress
 from collections import defaultdict, Counter
 from datetime import datetime
 from operator import itemgetter
@@ -58,6 +60,7 @@ class FabricModel:
         self.links = data.get('links', []) if data else []
         self.summary = data.get('summary', {}) if data else {}
         self.rail_map = data.get('leaf_rail_map', {}) if data else {}
+        self.rail_mapping = data.get('rail_mapping', {}) if data else {}
 
 class FabricDesignSpec:
     """
@@ -67,6 +70,7 @@ class FabricDesignSpec:
     def __init__(self, rules_path=None):
         # Load rules if path provided
         topology = {}
+        rules = {}
         if rules_path and os.path.exists(rules_path):
             try:
                 import yaml
@@ -128,21 +132,149 @@ class FabricDesignSpec:
 # ==============================================================================
 
 class FabricValidator:
-    def __init__(self, model, output_dir):
+    def __init__(self, model, output_dir, inventory_path=None, nic_debug_path=None, baseline_nic_path=None):
         self.model = model
         # Load spec from rules file if available
         rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
         self.spec = FabricDesignSpec(rules_path=rules_path if os.path.exists(rules_path) else None)
         self.output_dir = output_dir
+        self.inventory_path = inventory_path
+        self.nic_debug_path = nic_debug_path
+        self.baseline_nic_path = baseline_nic_path
+
         self.issues = []
         self.checks = []
         self.rail_stats = defaultdict(lambda: {'exp':0, 'act':0, 'ls_status': True, 'ss_status': True, 'lh_status': True})
         self.mgd_data = {'missing': [], 'unexpected': []}
         self.rail_topo_checks = []
         self.congestion_checks = []
+        self.identity_checks = []
 
         # Pre-process data
         self._build_indices()
+        self._load_external_data()
+
+    def _load_external_data(self):
+        """Load optional external data sources."""
+        self.inventory_data = {}
+        self.nic_debug_data = {}
+        self.baseline_nic_data = {}
+
+        if self.inventory_path:
+            self._parse_inventory()
+
+        if self.nic_debug_path:
+            self.nic_debug_data = self._parse_nic_log_generic(self.nic_debug_path)
+
+        if self.baseline_nic_path:
+            self.baseline_nic_data = self._parse_nic_log_generic(self.baseline_nic_path)
+
+    def _parse_inventory(self):
+        """Parse Ansible Inventory INI file."""
+        try:
+            config = configparser.ConfigParser(allow_no_value=True)
+            # Preserve case sensitivity? No, usually hostnames match
+            config.read(self.inventory_path)
+
+            for section in config.sections():
+                for key in config[section]:
+                    # Line format: hostname arg1=val1 arg2=val2 ...
+                    # Or just: hostname
+                    parts = key.split()
+                    hostname = parts[0]
+
+                    # Also parse inline params like mac=... ip=...
+                    params = {}
+                    # If configparser parsed lines with keys, getting raw line is tricky
+                    # We might need manual parsing if ConfigParser strips too much
+                    pass
+
+            # ConfigParser is bad for Ansible inventory (lines without values)
+            # tailored manual parse
+            with open(self.inventory_path, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith('#') or line.startswith('['): continue
+
+                    parts = line.split()
+                    hostname = parts[0]
+                    data = {'hostname': hostname}
+
+                    for p in parts[1:]:
+                        if '=' in p:
+                            k, v = p.split('=', 1)
+                            data[k.lower()] = v
+
+                    # Store by hostname
+                    self.inventory_data[hostname] = data
+
+        except Exception as e:
+            print(f"Warning: Failed to parse inventory {self.inventory_path}: {e}")
+
+    def _parse_nic_log_generic(self, path):
+        """Generic parser for NIC Logs (Matrix or Summary formats)."""
+        data = {}
+        try:
+            with open(path, 'r') as f:
+                # Iterate line by line to capture multiple tables
+                parsing_table = False
+                header_found = False
+
+                for line in f:
+                    line = line.strip()
+
+                    # Detect start of table
+                    if 'NIC Details:' in line:
+                        parsing_table = True
+                        header_found = False
+                        continue
+
+                    # Stop at separator
+                    if parsing_table and line.startswith('---') and len(line) > 10:
+                        parsing_table = False
+                        continue
+
+                    if parsing_table:
+                        # Skip visual headers
+                        if 'Hostname' in line and 'Interface' in line:
+                            header_found = True
+                            continue
+                        if '──────' in line: continue
+
+                        # Parse Data Row
+                        if header_found and line:
+                            parts = line.split()
+                            if len(parts) >= 4:
+                                host = parts[0]
+                                iface = parts[1]
+                                # Column 3 might be BDF, Column 4 might be MAC
+                                # Layout: Hostname Interface BDF MAC ...
+                                # Check if BDF looks like 0000:..
+                                if ':' in parts[2]: # BDF
+                                    mac = parts[3]
+                                    # IP is usually column 6 or 7
+                                    # Host Iface BDF MAC PortUUID RDMADev IP
+                                    # 0    1     2   3   4        5       6
+                                    ip = parts[6] if len(parts) >= 7 else "N/A"
+                                else:
+                                    # Maybe missing columns? safely skip or guess
+                                    mac = parts[2]
+                                    ip = "N/A"
+
+                                if host not in self.nic_debug_data:
+                                    self.nic_debug_data[host] = {'interfaces': []}
+
+                                self.nic_debug_data[host]['interfaces'].append({
+                                    'interface': iface,
+                                    'mac': mac,
+                                    'ip': ip
+                                })
+
+        except Exception as e:
+            print(f"Warning: Failed to parse NIC debug log {self.nic_debug_path}: {e}")
+
+
+
 
     def _build_indices(self):
         """Build internal indices for fast lookup."""
@@ -197,7 +329,8 @@ class FabricValidator:
                 'rx_crc': p.get('RX_CRC', '0'),
                 'tx_err': p.get('TX_ERR', '0'),
                 'rx_err': p.get('RX_ERR', '0'),
-                'temperature': p.get('Temperature', 'N/A')
+                'temperature': p.get('Temperature', 'N/A'),
+                'ip': p.get('ip_address', 'N/A')
             }
         return {
             'admin': 'Unknown', 'oper': 'Unknown', 'type': 'Unknown',
@@ -573,6 +706,267 @@ class FabricValidator:
                      # Verbose success? No, keep silent unless error
                      pass
 
+    def validate_node_identity(self):
+        """
+        Validate Host Identity:
+        Checks if the discovered Hostname/MAC/IP alignment matches the Inventory.
+        Crucial for detecting SSD Swaps where identity (Hostname/IP) moves to wrong Hardware (MAC).
+        Requires --inventory and --nic-debug-log.
+        """
+        self.identity_checks = []
+
+        if not self.inventory_data:
+            self.identity_checks.append({'status': '⚠️ SKIP', 'details': 'No Inventory provided'})
+            return
+
+        for host, inv_data in self.inventory_data.items():
+            # Only check hosts present in the Fabric Model (Topology)
+            if host not in self.model.devices:
+                continue
+
+            inv_mac = inv_data.get('mac', '').lower()
+            inv_ip = inv_data.get('ansible_host', '')
+
+            # 1. Check IP Alignment (Topology vs Inventory)
+            # Topology stores Mgmt IP in devices[host]['mgmt_ip']
+            topo_ip = self.model.devices[host].get('mgmt_ip', '')
+
+            if topo_ip and inv_ip and topo_ip != inv_ip:
+                 self.identity_checks.append({
+                     'host': host,
+                     'check': 'IP Alignment',
+                     'status': '❌ FAIL',
+                     'details': f"IP Mismatch: Inventory={inv_ip} vs Discovery={topo_ip}"
+                 })
+
+            # 2. Check Hardware Identity (MAC) Alignment
+            # Requires NIC Debug Data (which captures real hardware MACs)
+            if self.nic_debug_data:
+                debug_info = self.nic_debug_data.get(host)
+                if not debug_info:
+                    self.identity_checks.append({
+                        'host': host,
+                        'check': 'MAC Alignment',
+                        'status': '⚠️ SKIP',
+                        'details': 'Host not found in NIC debug log'
+                    })
+                    continue
+
+                # Check if ANY interface on this host matches the Inventory MAC
+                # Usually Management Interface
+                found_macs = [iface['mac'].lower() for iface in debug_info.get('interfaces', [])]
+
+                if inv_mac and inv_mac not in found_macs:
+                    self.identity_checks.append({
+                        'host': host,
+                        'check': 'Identity Mismatch (SSD Swap?)',
+                        'status': '❌ FAIL',
+                        'details': f"Hardware Mismatch! Hostname '{host}' is appearing on hardware with MACs {found_macs}, but Inventory expects {inv_mac}. Possible SSD Swap."
+                    })
+
+                    # Generate Fixation Plan
+                    self.fixation_plan.append({
+                        'node': host,
+                        'action': 'IDENTITY_MISMATCH',
+                        'current_hardware': found_macs,
+                        'expected_hardware': inv_mac,
+                        'desc': f"Host '{host}' identity (OS) is running on checking chassis {found_macs}, ensuring inventory alignment. Fix: Swap SSD to correct chassis OR update inventory MAC to {found_macs[0] if found_macs else 'discovered'}."
+                    })
+                else:
+                    # Optional: Success message
+                    self.identity_checks.append({
+                        'host': host,
+                        'check': 'Identity Alignment',
+                        'status': '✅ PASS',
+                        'details': f"Hardware Verified (Matched MAC {inv_mac})"
+                    })
+            else:
+                 self.identity_checks.append({'status': '⚠️ SKIP', 'details': 'No NIC Debug logs for MAC verification'})
+                 break # One global skip
+
+
+
+    def validate_leaf_host_ip(self):
+        """
+        Validate Leaf-Host IP Alignment using Layer 3 info.
+        Ensures the Host IP is within the subnet configured on the connected Leaf Port.
+        """
+        self.ip_checks = []
+
+        for link in self.model.links:
+            # We look for links where Target is Host and Source is Leaf (or vice-versa)
+            # Standardize: Source=Switch, Target=Host
+            src = link['source']
+            dst = link['target']
+
+            s_role = self.model.devices.get(src, {}).get('role')
+            d_role = self.model.devices.get(dst, {}).get('role')
+
+            if s_role == 'leaf' and d_role == 'host':
+                switch, switch_port = src, link['source_port']
+                host, host_port = dst, link['target_port']
+                details = link.get('details', {})
+            elif d_role == 'leaf' and s_role == 'host':
+                switch, switch_port = dst, link['target_port']
+                host, host_port = src, link['source_port']
+                details = link.get('details', {})
+            else:
+                continue
+
+            # 1. Get Switch Port IP
+            switch_port_info = self.extract_port_status(switch, switch_port)
+            switch_ip_str = switch_port_info.get('ip', 'N/A')
+
+            # 2. Get Host Interface IP
+            # From link details (populated during discovery)
+            host_iface_info = details.get('Host Interface', {})
+            host_ip_str = host_iface_info.get('IP Address', 'N/A')
+
+            # Skip if data missing
+            if switch_ip_str in ['N/A', 'None', ''] or host_ip_str in ['N/A', 'None', '']:
+                continue
+
+            try:
+                # 3. Validation Logic
+                # Host IP is usually /24 or /16, Switch IP is the Gateway for that subnet
+                # We check if Host IP is in the Network defined by Switch IP
+
+                # Careful: switch_ip might be "192.168.1.1/24"
+                sw_net = ipaddress.ip_interface(switch_ip_str).network
+                host_ip_obj = ipaddress.ip_interface(host_ip_str).ip
+
+                if host_ip_obj not in sw_net:
+                    # DIAGNOSIS: Differentiate Netplan vs Cable
+                    diagnosis = "Unsure"
+                    action_code = "CHECK_BOTH"
+
+                    # Get Rail Info
+                    switch_rail = "Unknown"
+                    if "Rail1" in switch: switch_rail = "Rail1"
+                    elif "Rail2" in switch: switch_rail = "Rail2"
+
+                    # Get NIC Rail info (from model discovery)
+                    # model.rail_mapping is {host: {0: 'enp9s0', 1: 'enp233s0'}} (Rail ID -> Iface)
+                    nic_rail = "Unknown"
+                    host_map = self.model.rail_mapping.get(host, {})
+                    # Invert map: Iface -> Rail ID
+                    iface_to_rail = {v: k for k, v in host_map.items()}
+
+                    # Extract interface name (e.g. enp9s0) from link details?
+                    # We store it in details['Host Interface']['Interface']
+                    iface_name = details.get('Host Interface', {}).get('Interface')
+
+                    nic_rail_id = iface_to_rail.get(iface_name)
+                    if nic_rail_id is not None:
+                        # Assuming Rail IDs match 1-based indexing of switches approx
+                        # Rail 1 = ID 0, Rail 2 = ID 1 commonly
+                        if nic_rail_id == 0: nic_rail = "Rail1"
+                        elif nic_rail_id == 1: nic_rail = "Rail2"
+
+                    # Decision Logic
+                    if switch_rail != "Unknown" and nic_rail != "Unknown":
+                        if switch_rail == nic_rail:
+                            # Physically Correct (Rail1 NIC -> Rail1 Switch), but IP Mismatch
+                            diagnosis = "**Netplan Error**"
+                            desc = f"Netplan Incorrect: Interface {iface_name} is correctly connected to {switch} ({switch_rail}), but has wrong IP {host_ip_str} (not in {sw_net})."
+                            action_code = "NETPLAN_FIX"
+                        else:
+                            # Physically Wrong (Rail1 NIC -> Rail2 Switch)
+                            diagnosis = "**Cable Swap**"
+                            desc = f"Cable Swap: {iface_name} ({nic_rail} NIC) is connected to wrong switch {switch} ({switch_rail}). IP {host_ip_str} mismatch confirms."
+                            action_code = "CABLE_SWAP"
+                    else:
+                        # Fallback
+                        diagnosis = "IP Mismatch"
+                        desc = f"Host IP {host_ip_str} conflicts with connected port {switch}:{switch_port} ({sw_net}). Check Netplan or Cable."
+
+                    self.ip_checks.append({
+                        'host': host,
+                        'leaf': switch,
+                        'port': switch_port,
+                        'host_ip': host_ip_str,
+                        'switch_net': str(sw_net),
+                        'status': '❌ FAIL',
+                        'details': f"{diagnosis}: {desc}"
+                    })
+
+                    # Add to remediation plan
+                    self.fixation_plan.append({
+                        'node': host,
+                        'action': action_code,
+                        'desc': desc
+                    })
+
+            except ValueError:
+                # Invalid IP format
+                pass
+
+    def validate_historical_integrity(self):
+        """
+        Validate against Baseline:
+        Checks if Hardware (MAC) has changed for any Interface compared to a previous snapshot.
+        """
+        self.history_checks = []
+
+        if not self.baseline_nic_data:
+            self.history_checks.append({'status': '⚠️ SKIP', 'details': 'No Baseline Log provided'})
+            return
+
+        if not self.nic_debug_data:
+            self.history_checks.append({'status': '⚠️ SKIP', 'details': 'No Current NIC Log provided'})
+            return
+
+        # Iterate Current Data (Truth)
+        for host, info in self.nic_debug_data.items():
+            current_ifaces = info.get('interfaces', [])
+
+            baseline_host = self.baseline_nic_data.get(host)
+            if not baseline_host:
+                self.history_checks.append({
+                    'host': host,
+                    'check': 'New Host Detected',
+                    'status': 'ℹ️ INFO',
+                    'details': 'Host not present in baseline'
+                })
+                continue
+
+            baseline_ifaces = baseline_host.get('interfaces', [])
+
+            # Map Baseline by Interface Name for easy lookup
+            base_map = {i['interface']: i for i in baseline_ifaces}
+
+            for cur_if in current_ifaces:
+                ifname = cur_if['interface']
+                cur_mac = cur_if['mac']
+
+                base_ref = base_map.get(ifname)
+
+                if base_ref:
+                    base_mac = base_ref['mac']
+                    if cur_mac != base_mac and cur_mac != 'N/A' and base_mac != 'N/A':
+                        self.history_checks.append({
+                            'host': host,
+                            'check': f"Hardware Change ({ifname})",
+                            'status': '⚠️ WARN',
+                            'details': f"MAC Changed: Old={base_mac} -> New={cur_mac} (Hardware Replaced / SSD Swap)"
+                        })
+
+                        # Generate Fixation Plan
+                        self.fixation_plan.append({
+                            'node': host,
+                            'action': 'HARDWARE_CHANGE',
+                            'interface': ifname,
+                            'old_mac': base_mac,
+                            'new_mac': cur_mac,
+                            'desc': f"Hardware change detected on {host}:{ifname}. Verify if this was intended maintenance."
+                        })
+                else:
+                    pass # Interface not in baseline pattern
+
+
+
+
+
     def validate_physical_layer(self):
         """Validate Speed, FEC, and Error Counters against Policy."""
         self.phy_checks = []
@@ -938,6 +1332,9 @@ class FabricValidator:
         self.validate_topology_consistency()
         self.validate_capacity()
         self.validate_bgp_sessions()  # NEW
+        self.validate_node_identity() # NEW: Identity/SSD Swap Check
+        self.validate_leaf_host_ip() # NEW: Netplan/IP Alignment Check
+        self.validate_historical_integrity() # NEW: Baseline Comparison
         self.audit_congestion_management() # NEW
         self.analyze_minimum_graph_difference() # NEW
 
@@ -963,6 +1360,9 @@ class FabricValidator:
             'bgp_checks': getattr(self, 'bgp_checks', []),
             'bgp_link_mismatches': getattr(self, 'bgp_link_mismatches', []),
             'congestion_checks': getattr(self, 'congestion_checks', []),
+            'identity_checks': getattr(self, 'identity_checks', []),
+            'ip_checks': getattr(self, 'ip_checks', []),
+            'history_checks': getattr(self, 'history_checks', []),
             'rail_topo_checks': getattr(self, 'rail_topo_checks', []),
             'fixation_plan': getattr(self, 'fixation_plan', []),
             'mgd_data': getattr(self, 'mgd_data', {}),
@@ -985,6 +1385,9 @@ def main():
     parser = argparse.ArgumentParser(description="Fabric Intelligence Engine")
     parser.add_argument("--features", required=True, help="Input fabric_topology.json")
     parser.add_argument("--output-dir", required=True, help="Output directory")
+    parser.add_argument("--inventory", required=False, help="Ansible Inventory INI file for identity validation")
+    parser.add_argument("--nic-debug-log", required=False, help="NIC Debug Summary Log for MAC address validation")
+    parser.add_argument("--baseline-nic-log", required=False, help="Historical NIC Debug log for change detection")
     args = parser.parse_args()
 
     print("Loading fabric topology...")
@@ -995,7 +1398,7 @@ def main():
 
     print("Initializing Fabric Validator...")
     os.makedirs(args.output_dir, exist_ok=True)
-    validator = FabricValidator(model, args.output_dir)
+    validator = FabricValidator(model, args.output_dir, args.inventory, args.nic_debug_log, args.baseline_nic_log)
 
     print("Running layered checks...")
     validator.run_all_checks()

@@ -364,14 +364,26 @@ def analyze_fabric(hostvars):
                          remote_sys = remote_sys.split('.')[0]
                          model.add_link(hostname, ifname, remote_sys, remote_port, type='host-link', details=details)
 
-            host_ifaces.sort()
-            for idx, ifname in enumerate(host_ifaces):
-                model.rail_mapping[hostname][idx] = ifname
-                for l in model.links:
-                    if l['source'] == hostname and l['source_port'] == ifname:
-                        l['rail'] = idx
-                    elif l['target'] == hostname and l['target_port'] == ifname:
-                        l['rail'] = idx
+            # Determine Rail IDs using stable definition from local facts (PHY NICs)
+            # This prevents Rail ID shifting when a link (like mgmt) is missing
+            all_phys_ifaces = [n.get('iface') for n in nic_interfaces if n.get('iface') and n.get('pci')]
+            all_phys_ifaces = sorted(list(set(all_phys_ifaces)))
+
+            if not all_phys_ifaces:
+                # Fallback to discovered LLDP interfaces if facts missing
+                all_phys_ifaces = sorted(host_ifaces)
+
+            rail_map = {name: i for i, name in enumerate(all_phys_ifaces)}
+
+            for ifname in host_ifaces:
+                if ifname in rail_map:
+                    rid = rail_map[ifname]
+                    model.rail_mapping[hostname][rid] = ifname
+                    for l in model.links:
+                        if l['source'] == hostname and l['source_port'] == ifname:
+                            l['rail'] = rid
+                        elif l['target'] == hostname and l['target_port'] == ifname:
+                            l['rail'] = rid
 
         # Phase 2: Ingest Switches
         elif 'switch_servers' in group_names:
@@ -1658,6 +1670,7 @@ def main():
             "links": model.links,
             "summary": summary,
             "leaf_rail_map": leaf_rail_map,
+            "rail_mapping": model.rail_mapping,
             "port_errors": model.port_errors,
             "timestamp": datetime.now().isoformat()
         }, f, indent=2)

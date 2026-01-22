@@ -77,7 +77,7 @@ The diagnostic process is divided into five distinct phases to verify functional
 | [Clock/Power Baseline](#power-draw--clock-speeds)       | Power Management        | Validate baseline clock speeds and power draw at idle              | `amd-smi metric --clock --power`                                            | Stable idle clocks, <50W power [1]                      |
 | [HBM Memory Health](#hbm-memory-health)                 | Memory Subsystem        | Check HBM memory capacity and identify any bad pages               | `amd-smi metric --mem-usage`; `amd-smi bad-pages --pending`                 | Full HBM3 capacity, zero bad pages [1]                  |
 | [PCIe Link Status](#pcie-link-status)                   | PCIe Connectivity       | Verify PCIe link is running at expected generation and width       | `amd-smi metric --pcie`; `lspci -vv -s <GPU_PCI>`                           | Gen5 x16 @32GB/s bidirectional, 0% errors [1]           |
-| [Kernel Ring Logs](#kernel-ring-logs)                   | Kernel Diagnostics      | Scan kernel logs for GPU-related errors and warnings               | `dmesg -T \| grep -i 'amdgpu.*error\|RAS\|SMU'`                             | Clean output, no critical faults [1]                    |
+| [Kernel Ring Logs](#kernel-ring-logs)                   | Kernel Diagnostics      | Scan kernel logs for GPU-related errors and warnings               | `dmesg -T \| grep -iE 'amdgpu.*error\|RAS\|SMU' \| grep -vE 'initialized\|detected\|RAS INFO'` | Clean output, no critical faults [1]                    |
 | [ECC Counters](#ecc-error-counters)                     | Memory Reliability      | Monitor ECC error counts and retired memory pages                  | `amd-smi metric --ecc`; `amd-smi bad-pages --retired`                       | ECC enabled, correctables <1000, zero retired pages [1] |
 | [Firmware Versions](#driver--firmware-validation)       | Firmware Validation     | Confirm firmware versions match AMD recommendations                | `amd-smi firmware`; debugfs firmware check                                  | Matches latest AMD PSP/SMU releases [1]                 |
 | [XGMI Fabric Manager](#xgmi-fabric-status)              | Fabric Management       | Verify XGMI fabric service is active and all links are operational | `systemctl status amd-xgmi-fabric`; `amd-smi xgmi --link-status`            | XGMI fabric manager active, all links up [1]            |
@@ -86,18 +86,18 @@ The diagnostic process is divided into five distinct phases to verify functional
 | [NUMA Balancing](#numa-balancing)                       | Memory Affinity         | Verify NUMA auto-balancing is disabled and topology is correct     | `cat /proc/sys/kernel/numa_balancing`; `numactl --hardware`                 | Value=0 (disabled); correct NUMA topology [4]           |
 | [IOMMU Passthrough](#iommu-passthrough)                 | Virtualization          | Confirm IOMMU is in passthrough mode for performance               | `dmesg \| grep IOMMU`; `cat /proc/cmdline \| grep iommu=pt`                 | Passthrough mode active [4]                             |
 | [IRQ Affinity](#irq-affinity)                           | Interrupt Handling      | Validate interrupt request affinity across NUMA nodes              | `cat /proc/interrupts \| grep amdgpu`                                       | IRQs balanced across NUMA nodes [4]                     |
-| [RVS Mem Stress](#rvs-stress-tests-memory--compute)     | Memory Stress           | Stress test HBM memory for stability and errors                    | `rvs --test gpu_memstress -j 192 -l 10m`                                    | Zero uncorrectable errors [1]                           |
-| [RVS Compute Stress](#rvs-stress-tests-memory--compute) | Compute Validation      | Validate compute performance under sustained load                  | `rvs --test gpu_stress_test -d 300`                                         | >60% peak FP16/FP8 GFLOPS [1]                           |
-| [PCIe BW Test](#pcie-bandwidth-test)                    | PCIe Performance        | Measure PCIe bandwidth to ensure link is performing optimally      | `rvs --test pcie_bandwidth -i 10`                                           | >25GB/s read/write sustained [4]                        |
+| [RVS Mem Stress](#rvs-stress-tests-memory--compute)     | Memory Stress           | **[DISRUPTIVE]** Stress test HBM memory for stability and errors (~10 min) | `rvs --test gpu_memstress -j 192 -l 10m`                                    | Zero uncorrectable errors [1]                           |
+| [RVS Compute Stress](#rvs-stress-tests-memory--compute) | Compute Validation      | **[DISRUPTIVE]** Validate compute performance under sustained load (~5 min) | `rvs --test gpu_stress_test -d 300`                                         | >60% peak FP16/FP8 GFLOPS [1]                           |
+| [PCIe BW Test](#pcie-bandwidth-test)                    | PCIe Performance        | **[OPTIONAL]** Measure PCIe bandwidth to ensure link is performing optimally (~2 min) | `rvs --test pcie_bandwidth -i 10`                                           | >25GB/s read/write sustained [4]                        |
 | [XGMI/NVLink Health](#xgmi-fabric-status)               | Interconnect Fabric     | Test XGMI interconnect bandwidth and error rates                   | `amd-smi topology --hops --link-type`; `amd-smi xgmi --metric` (NEW)        | All XGMI links max BW, <0.1% errors [1]                 |
-| [RCCL Scaling](#rccl-scaling)                           | Multi-GPU Scaling       | Measure multi-GPU collective communication scaling efficiency      | `rccl-tests -b 8 -e AllReduce -f 2`                                         | >85% scaling efficiency [1]                             |
-| [Roofline Profile](#roofline-profile)                   | Performance Analysis    | Analyze compute kernel performance efficiency                      | `rocprof --stats ./hip_app --csv`                                           | >70% Speed-of-Light, intensity >10 [1]                  |
-| [Memcpy Latency](#memcpy-latency)                       | Data Transfer           | Measure host-to-device and device-to-host transfer latency         | Compile/run HIP bandwidth test                                              | H2D/D2H <10μs small transfers [1]                       |
-| [Pulse Power Test](#pulse-power-test)                   | Power Delivery (NEW)    | Stress test power delivery under sustained high power load         | `rvs --test gpu_power_stress -d 1800`; `amd-smi monitor --power-usage`      | Stable 1000W+ pulses, no VRM faults [1]                 |
-| [GPU Reset Test](#gpu-reset-test)                       | Recovery Validation     | Validate GPU can recover from a forced reset                       | `echo 1 > /sys/class/drm/card0/device/reset`                                | Recovery <5 seconds [1]                                 |
+| [RCCL Scaling](#rccl-scaling)                           | Multi-GPU Scaling       | **[OPTIONAL]** Measure multi-GPU collective communication scaling efficiency (~1 min) | `rccl-tests -b 8 -e AllReduce -f 2`                                         | >85% scaling efficiency [1]                             |
+| [Roofline Profile](#roofline-profile)                   | Performance Analysis    | **[OPTIONAL]** Analyze compute kernel performance efficiency (requires custom kernel) | `rocprof --stats ./hip_app --csv`                                           | >70% Speed-of-Light, intensity >10 [1]                  |
+| [Memcpy Latency](#memcpy-latency)                       | Data Transfer           | **[OPTIONAL]** Measure host-to-device and device-to-host transfer latency (~30 sec) | Compile/run HIP bandwidth test                                              | H2D/D2H <10μs small transfers [1]                       |
+| [Pulse Power Test](#pulse-power-test)                   | Power Delivery (NEW)    | **[DISRUPTIVE]** Stress test power delivery under sustained high power load (~30 min) | `rvs --test gpu_power_stress -d 1800`; `amd-smi monitor --power-usage`      | Stable 1000W+ pulses, no VRM faults [1]                 |
+| [GPU Reset Test](#gpu-reset-test)                       | Recovery Validation     | **[DESTRUCTIVE]** Validate GPU can recover from a forced reset (~10 sec, kills workloads) | `echo 1 > /sys/class/drm/card0/device/reset`                                | Recovery <5 seconds [1]                                 |
 | [Perf Level Lock](#perf-level-lock)                     | Clock Control           | Lock GPU performance level to maximum for consistent performance   | `sudo amd-smi set --perf-level HIGH`                                        | Clocks pinned at maximum [1]                            |
 | [DF Temp Spreads](#df-temp-spreads)                     | Thermal Distribution    | Monitor temperature distribution across GPU dies                   | `amd-smi metric --temperature`                                              | <10°C gradients across memory dies [1]                  |
-| [Fan Control](#fan-control--cooling)                    | Cooling Validation      | Test fan control capability at maximum speed                       | `sudo amd-smi set --fan 100`; `amd-smi metric --fan`                        | 100% fan speed under load [1]                           |
+| [Fan Control](#fan-control--cooling)                    | Cooling Validation      | **[DISRUPTIVE]** Test fan control capability at maximum speed (~10 sec, noisy) | `sudo amd-smi set --fan 100`; `amd-smi metric --fan`                        | 100% fan speed under load [1]                           |
 | [RAS/XID Analysis](#ras-error-analysis)                 | Error Reporting (NEW)   | Check for Reliability, Availability, and Serviceability errors     | `sudo amd-smi ras --cper --severity all`; `dmesg \| grep -i 'RAS\|XID'`     | Zero critical RAS/XID errors [1]                        |
 | [Live Monitoring](#live-monitoring)                     | Real-time Health        | Monitor GPU health metrics in real-time over extended period       | `amd-smi monitor --watch 1 --power-usage --temperature --gfx --mem`         | 24hr stability under load [1]                           |
 | [DCGM Policy Equiv](#dcgm-policy-equiv)                 | Policy Validation (NEW) | Validate GPU configuration consistency across cluster              | Custom script: `watch -n60 'rvs --health; amd-smi metric'`                  | Zero config drift across fleet [5]                      |
@@ -109,7 +109,7 @@ The diagnostic process is divided into five distinct phases to verify functional
 | [Throttle Events](#throttle-events)                     | Power/Thermal           | Check for thermal or power throttling events                       | `amd-smi metric --violation`                                                | Zero thermal or power throttling [1]                    |
 | [XGMI Detailed](#xgmi-detailed-analysis)                | GPU-GPU Links           | Detailed validation of all XGMI GPU-to-GPU links                   | `amd-smi xgmi --link-status --metric`                                       | All XGMI links full rate/error-free [1]                 |
 | [Firmware Auth](#firmware-auth)                         | Security                | Verify secure boot and Platform Security Processor integrity       | `amd-smi static --ras`                                                      | Secure boot/PSP integrity confirmed [1]                 |
-| [Full RVS Suite](#full-rvs-suite)                       | Complete Validation     | Run complete ROCm Validation Suite for comprehensive testing       | `rvs --fulltest -d 7200`                                                    | All test modules pass [4]                               |
+| [Full RVS Suite](#full-rvs-suite)                       | Complete Validation     | **[OPTIONAL]** Run complete ROCm Validation Suite for comprehensive testing (~2 hours) | `rvs --fulltest -d 7200`                                                    | All test modules pass [4]                               |
 | [VRAM Bandwidth](#vram-bandwidth-utilization)           | Memory Bandwidth        | Measure peak HBM3 memory bandwidth utilization                     | `amd-smi monitor --vram-usage --pcie`                                       | HBM3 >3TB/s peak utilization [1]                        |
 | [Compute Unit Util](#compute-unit-cu-utilization)       | CU Employment           | Monitor compute unit employment during kernel execution            | `amd-smi metric --usage`                                                    | >95% CUs active during kernels [1]                      |
 | [PCIe AER Logs](#pcie-aer-logs)                         | PCIe Errors             | Check for PCIe Advanced Error Reporting events                     | `dmesg \| grep AER`                                                         | Zero Advanced Error Reports [4]                         |
@@ -119,7 +119,7 @@ The diagnostic process is divided into five distinct phases to verify functional
 | [GPU Topology](#gpu-topology)                           | Peer-to-Peer            | Validate peer-to-peer GPU topology and affinities                  | `amd-smi topology --access --weight`                                        | Correct P2P affinities established [1]                  |
 | [Interrupt Coalescing](#interrupt-coalescing)           | Latency Tuning          | Check interrupt coalescing settings for low latency                | `cat /sys/class/drm/card0/device/pp_od_clk_voltage`                         | Low latency interrupt mode active [1]                   |
 | [Thermal Policy](#thermal-policy)                       | Thermal Management      | Verify thermal management policy is set for performance            | `amd-smi static --limit`                                                    | Manual/high performance policy active [1]               |
-| [Production Burn](#production-burn)                     | Workload Validation     | Extended burn-in test simulating production workloads              | Custom 24hr mixed workload (HIP/RCCL); `amd-smi monitor --watch 1`          | Zero faults across full production simulation [1]       |
+| [Production Burn](#production-burn)                     | Workload Validation     | **[OPTIONAL]** Extended burn-in test simulating production workloads (~24 hours) | Custom 24hr mixed workload (HIP/RCCL); `amd-smi monitor --watch 1`          | Zero faults across full production simulation [1]       |
 
 ---
 
@@ -953,7 +953,7 @@ amd-smi metric --usage
 **Command:**
 
 ```bash
-dmesg -T | grep -i 'amdgpu.*error\|RAS\|SMU'
+dmesg -T | grep -iE 'amdgpu.*error|RAS|SMU' | grep -vE 'initialized successfully|detected ip block|RAS INFO'
 ```
 
 **Expect:** Clean output, no critical faults
@@ -1475,3 +1475,59 @@ amd-smi monitor --watch 1
 [2] [ROCm GitHub](https://github.com/ROCm/ROCm)
 [3] [ROCm-SMI Documentation](https://cgmb-rocm-docs.readthedocs.io/en/latest/)
 [4] [AMD Instinct System Acceptance Guide](https://instinct.docs.amd.com/projects/system-acceptance/en/latest/)
+
+---
+
+### Error Counters
+
+**Symptom:** Unexplained training crashes, data corruption, or correctable error warnings.
+
+**Description:** Monitor ECC error counts for single/double bit errors and PCIe replay counters
+
+**Command:**
+
+```bash
+amd-smi monitor --ecc
+```
+
+**Expect:** Single/Double bit ECC errors: 0 across all HBM stacks, PCIe SkyCounter/replays: near-zero.
+
+**Issue:** Detailed error counters provide visibility into memory and interconnect reliability beyond simple pass/fail checks. High single-bit (correctable) error rates often precede uncorrectable errors and indicate marginal memory hardware or thermal stress. PCIe replay counters indicate physical link issues (cables, seating) causing packet retransmissions, which degrade bandwidth and latency even if the link appears to remain UP.
+
+**Impact:** Application crashes from double-bit errors, silent data corruption impacting model training, and performance degradation from PCIe retransmissions. **Severity: High** - hardware reliability risk.
+
+**Fix:**
+
+1. Check counters: `amd-smi monitor --ecc` (look for non-zero values)
+2. If correctable errors >1000: Investigate thermal conditions
+3. If uncorrectable errors >0: Hardware failure likely, RMA required
+4. If PCIe replays high: Reseat GPU/cables, check signal integrity
+5. Monitor trends: Increasing error rates indicate degradation
+
+---
+
+### Bad Pages & Firmware
+
+**Symptom:** Reduced memory capacity or initialization warnings.
+
+**Description:** Verify HBM memory health and firmware version consistency
+
+**Command:**
+
+```bash
+amd-smi bad-pages --summary; amd-smi firmware
+```
+
+**Expect:** Bad pages: 0% across all HBM, firmware matches latest MI355X BKC release (no corruption).
+
+**Issue:** "Bad pages" represent physical areas of HBM memory that have been mapped out due to defects. While a small number of retired pages is handled by the GPU, a high percentage indicates failing memory stacks. Firmware consistency ensures that all GPU subcomponents (SOS, Driver, integrated firmware) are aligned with the validated Best Known Configuration (BKC) for the specific hardware revision (e.g., MI355X).
+
+**Impact:** Reduced available memory capacity limits model size, firmware mismatches cause undefined behavior and stability issues. **Severity: High** - capacity and stability risk.
+
+**Fix:**
+
+1. Check for bad pages: `amd-smi bad-pages --summary`
+2. If significant bad pages: Plan for hardware replacement
+3. Check firmware: `amd-smi firmware`
+4. Compare with release notes: Ensure versions match BKC
+5. Update firmware: Use standard update tools to align versions

@@ -42,10 +42,10 @@ ansible-playbook playbooks/debug/cpu_debug.yaml -l cpu_nodes
 | [DDR Speed](#memory-bandwidth-issues)                     | Hardware Config     | Check memory is running at configured maximum speed                | `dmidecode -t 17 \| grep -E "Speed\|Configured"`                              | ✓ Configured speed at maximum (e.g. 4800 MT/s)<br>✗ Running below capability (e.g. 3600 vs 4800)                                                |
 | [NUMA Topology](#numa-node-mismatch-nps)                  | Hardware Config     | Validate NUMA node configuration matches BIOS NPS setting          | `numactl --hardware`                                                          | ✓ Node count matches BIOS NPS setting (e.g. 1, 4)<br>✗ NUMA topology mismatch - verify BIOS configuration                                       |
 | [Sysbench CPU](#sysbench-cpu-performance)                 | Compute Performance | Benchmark CPU compute performance against baseline                 | `sysbench cpu --cpu-max-prime=20000 run`                                      | ✓ Performance ≥95% of baseline<br>✗ Performance <90% of baseline - check throttling                                                             |
-| [STREAM Bandwidth](#memory-bandwidth-issues)              | Memory Bandwidth    | Measure memory bandwidth per NUMA node                             | `./stream` (pinned per NUMA)                                                  | ✓ Bandwidth >80% of theoretical peak<br>⚠ Bandwidth 70-80% - acceptable but not optimal<br>✗ Bandwidth <70% - investigate configuration         |
-| [Stress Test](#thermal-throttling)                        | System Stability    | Stress test CPU for thermal and stability issues                   | `stress-ng --cpu 0 --timeout 300`                                             | ✓ Zero failures, temp <85°C<br>✗ Test failures or thermal throttling detected                                                                   |
+| [STREAM Bandwidth](#memory-bandwidth-issues)              | Memory Bandwidth    | **[OPTIONAL]** Measure memory bandwidth per NUMA node (~3-5 min)   | `./stream` (pinned per NUMA)                                                  | ✓ Bandwidth >80% of theoretical peak<br>⚠ Bandwidth 70-80% - acceptable but not optimal<br>✗ Bandwidth <70% - investigate configuration         |
+| [Stress Test](#thermal-throttling)                        | System Stability    | **[DISRUPTIVE]** Stress test CPU for thermal and stability issues (~5 min, generates heavy load) | `stress-ng --cpu 0 --timeout 300`                                             | ✓ Zero failures, temp <85°C<br>✗ Test failures or thermal throttling detected                                                                   |
 | [PCIe Locality](#pcienuma-misalignment)                   | I/O Topology        | Verify PCIe devices are assigned to correct NUMA nodes             | `cat /sys/bus/pci/devices/*/numa_node`                                        | ✓ All devices on local NUMA nodes<br>✗ Remote NUMA assignment (-1 or mismatch)                                                                  |
-| [Error Logs](#machine-check-exceptions-mce)               | Reliability         | Scan kernel logs for Machine Check Exceptions and hardware errors  | `dmesg \| grep -i "MCE\|hardware error"`                                      | ✓ No hardware errors in logs<br>✗ MCE or hardware errors found - investigate immediately                                                        |
+| [Error Logs](#machine-check-exceptions-mce)               | Reliability         | Scan kernel logs for Machine Check Exceptions and hardware errors  | `dmesg \| grep -iE "Hardware Error\|Machine Check: [0-9]+ Bank\|MCA"` | ✓ Empty or just MCE decoder init<br>✗ [Hardware Error] with CPU/bank details |
 | [Core C-States](#frequency-jitter-power-management)       | Latency             | Check that deep CPU C-states are disabled for low latency          | `cpupower idle-info`                                                          | ✓ Deep C-states disabled<br>⚠ C2 enabled - may impact latency<br>✗ C6 enabled - disable for HPC workloads                                       |
 | [AI Instruct Sets](#ai-instruction-sets-avx-512vnni)      | Hardware Config     | Verify CPU supports required AI instruction sets (AVX-512, VNNI)   | `lscpu \| grep -E "avx512\|vnni\|bf16"`                                       | ✓ All AI instruction flags present<br>✗ Missing required flags - check BIOS/hypervisor settings                                                 |
 | [ZenDNN Library](#zendnn-library)                         | AI Software         | Check if AMD-optimized ZenDNN library is being used                | `python3 -c "..." 2>/dev/null \| grep zendnn`                                 | ✓ ZenDNN optimized library found<br>⚠ Using standard TensorFlow - acceptable but slower<br>✗ Library import error - check installation          |
@@ -53,7 +53,7 @@ ansible-playbook playbooks/debug/cpu_debug.yaml -l cpu_nodes
 | [IOMMU Status](#iommu-status)                             | I/O Config          | Check IOMMU mode is set to passthrough for performance             | `dmesg \| grep -i iommu`                                                      | ✓ IOMMU in passthrough or lazy mode<br>✗ Strict translation mode - impacts I/O performance                                                      |
 | [L3 Cache NUMA (ACPI)](#l3-cache-numa-acpi-srat)          | BIOS/ACPI           | Verify L3 cache is correctly exposed as NUMA nodes                 | `dmesg \| grep -i "ACPI: SRAT: Node"`                                         | ✓ L3 cache exposed as NUMA nodes (NPS>1 systems)<br>✗ Flat topology when NPS4 expected - check BIOS                                             |
 | [Hardware Prefetcher](#hardware-prefetcher-configuration) | CPU Config          | Check hardware prefetcher configuration matches workload           | `rdmsr -a 0xC0011022` (requires msr-tools)                                    | ✓ Settings match workload requirements (typically enabled)<br>✗ Configuration mismatch - verify against tuning guide                            |
-| [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap)     | Power Mgmt          | Verify CPU TDP limit is set to maximum for performance             | `cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw` | ✓ TDP at maximum (e.g. 400000000 µW)<br>✗ TDP capped below maximum - increase for performance                                                   |
+| [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap)     | Power Mgmt          | Verify CPU TDP limit is set to maximum for performance             | `cat /sys/class/hwmon/*/power1_cap` or RAPL path                              | ✓ TDP at maximum (e.g. 400000000 µW)<br>✗ TDP capped below maximum - increase for performance                                                   |
 
 ---
 
@@ -83,7 +83,7 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
   - **Architecture:** Disable `MemoryInterleaving` (Socket/Die) for NUMA-aware OSes. Disable **PCIe ASPM** globally.
   - **EPYC 9005 (Turin) Specifics:**
     - **SMT:** Disable SMT for strict HPC/Latency-sensitive benchmarks (unlike 9004 where On is common for AI).
-    - **NPS:** **NPS4** is highly recommended for maximum bandwidth/lowest latency on 9005.
+    - **NPS:** **NPS4** is standard for max bandwidth/latency, but **NPS1** is perfectly acceptable if workload achieves >99.5% local memory access.
     - **Power:** Ensure **cTDP** is set to Maximum (e.g., 400W/500W) manually if not default.
 
 **Phase 3**: OS-Level Tuning (Linux)
@@ -192,35 +192,77 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
 
 **Fix:**
 
-1. Verify BIOS NPS setting (recommended: NPS4 for AI/HPC)
-2. Update kernel with `numa=fake=<N>` parameter if kernel detection fails
-3. Regenerate initramfs: `update-initramfs -u`
-4. Reboot and verify with `numactl --hardware`
-5. For persistent issues, update BIOS firmware
+1. Verify BIOS NPS setting (NPS1 or NPS4)
+2. **Check Locality:** Run `numastat -p <pid>` on workload.
+   - **>99.5% Local:** NPS1 is Healthy/Optimal. No action needed.
+   - **<95% Local:** Poor locality. Switch BIOS to NPS4.
+3. Update kernel with `numa=fake=<N>` parameter if kernel detection fails
+4. Regenerate initramfs: `update-initramfs -u`
+5. Reboot and verify with `numactl --hardware`
+
 
 ---
 
 ### Frequency Jitter (C-States)
 
-**Symptom:** Variable performance, frame drops in training.
+**Symptom:** AI training iteration time variance (>5%), NCCL all-reduce stalls, or "slow" gradients.
 
 **Description:** Check that deep CPU C-states are disabled for low latency
 
-**Command:** `turbostat` or `cpupower monitor`
+**Command:** `cpupower monitor` or `cat /sys/module/processor/parameters/max_cstate`
 
-**Expect:** ✓ Only C0/C1 active | ✗ C6/C7 states being entered (deep sleep)
+**Expect:** ✓ max_cstate=1 (C0/C1 only) | ✗ max_cstate unrestricted (C6/C7 active)
 
-**Issue:** Deep C-states (C6) introduce wake-up latency (100+ µs) that causes performance jitter. While power-saving modes are useful for idle systems, they destroy performance consistency in latency-sensitive workloads. Every transition from C6 to C0 incurs latency that manifests as frame drops, variable iteration times, and reduced peak performance.
+**Issue:** Deep C-states (C6/C7) save power by parking cores but introduce **100-300µs wake-up latency**. In AI workloads (like MI355X training), the CPU coordinates GPU synchronization (NCCL). If the CPU sleeps during valid wait times, it triggers a latency spike when waking up to handle the completion interrupt.
 
-**Impact:** Performance variability of 10-30% between iterations. Training progress becomes unpredictable. Inference latency P99 spikes by 50-200µs. Affects real-time applications and consistent benchmarking. **Severity: Medium** - creates performance unpredictability rather than average degradation.
+**Specific Impact:**
+*   **NCCL Stalls:** GPU waits for CPU wake-up during all-reduce synchronization.
+*   **Training Variance:** Iteration time fluctuates (e.g., 2.3s → 2.6s, ~15% variance).
+*   **Inference Jitter:** P99 latency spikes of 50-200µs.
+*   **Severity: High** - "Demo killer" for benchmarks; limits consistent top-end performance.
 
 **Fix:**
 
-1. Disable in BIOS: Set "C-states" or "Package C-state" to C0/C1 only
-2. Kernel runtime: `cpupower idle-set -d 2` (disable states ≥C2)
-3. Add kernel parameter: `processor.max_cstate=1 intel_idle.max_cstate=0`
-4. Verify with `cpupower monitor` during load
-5. For persistent configuration, update `/etc/default/grub`
+**1. Immediate Runtime Fix:**
+```bash
+echo 1 | sudo tee /sys/module/processor/parameters/max_cstate
+# Verify:
+watch -n1 "cpupower monitor 1 1 | grep -E 'C1|C3|C6|C7'"
+# Expect C1: ~100%, C6/C7: 0%
+```
+
+**2. Persistent Fix (GRUB):**
+Add `processor.max_cstate=1` and `intel_idle.max_cstate=1` (if applicable) to kernel command line.
+```bash
+sudo sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/&processor.max_cstate=1 /' /etc/default/grub
+sudo update-grub && sudo reboot
+```
+
+### Validation: A/B Test Impact Protocol
+You can demonstrate the impact of C-state jitter without a reboot using `scripts/debug/cstate_control.sh`.
+
+**Phase 1: Baseline (Deep C-states Enabled)**
+```bash
+# 1. Start workload (e.g., training or sysbench)
+sysbench cpu --threads=$(nproc) --time=60 run &
+
+# 2. Enable deep C-states
+./scripts/debug/cstate_control.sh reset
+
+# 3. Monitor Jitter
+watch -n 1 'turbostat --show Busy,C1,C3,C6,C7 --interval 1 | tail -5'
+# EXPECT: C6/C7 residency > 5%, measurable iteration variance
+```
+
+**Phase 2: Performance Mode (Restricted)**
+```bash
+# 1. Runtime Disable C-states
+./scripts/debug/cstate_control.sh restrict
+
+# 2. Verify Residency
+# EXPECT: C1 ~100%, C6/C7 = 0%
+# RESULT: Iteration variance drops by 50-80%, throughput increases 5-10%
+```
 
 ---
 
@@ -402,9 +444,9 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
 
 **Description:** Scan kernel logs for Machine Check Exceptions and hardware errors
 
-**Command:** `dmesg | grep -i MCE`
+**Command:** `dmesg | grep -iE 'Hardware Error|Machine Check: [0-9]+ Bank|MCA'`
 
-**Expect:** ✓ No hardware errors in logs | ✗ MCE detected - investigate hardware
+**Expect:** ✓ Empty or just MCE decoder init | ✗ [Hardware Error] with CPU/bank details - investigate hardware
 
 **Issue:** Machine Check Exceptions indicate hardware-level errors detected by the CPU: memory ECC errors, cache parity errors, bus/interconnect errors, or CPU internal errors. These are serious hardware faults that can cause data corruption, system instability, or crashes. Common causes include failing memory DIMMs, CPU degradation, overclocking instability, or power delivery issues.
 
@@ -578,27 +620,54 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
 
 ### Configurable TDP (cTDP) Cap
 
-**Symptom:** CPU frequency throttles under heavy load despite low thermals; benchmark scores plateaus.
+**Symptom:** CPU frequency throttles under heavy load despite low thermals; benchmark scores plateau.
 
-**Description:** Verify CPU TDP limit is set to maximum for performance
+**Description:** Verify CPU power limit allows maximum performance (handles both BIOS-controlled and HWMON cases).
 
-**Command:** `cat /sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw`
+**Command:**
+```bash
+# Primary check - turbostat MSR (works universally)
+sudo turbostat --Summary --show PKG_LIM -n 1
 
-**Expect:** ✓ TDP set to maximum (e.g. 400W for EPYC 9004) | ✗ TDP artificially capped below maximum
+# Secondary - HWMON power cap detection
+find /sys/class/hwmon -name "power1_cap*" -exec echo "Found: {} -> $(cat {}) µW" \; 2>/dev/null
+```
 
-**Issue:** cTDP (Configurable Thermal Design Power) artificially limits CPU power consumption below maximum rated TDP. While temperatures remain acceptable, frequency is reduced to stay within power envelope. This is often set for power-constrained datacenters but wastes performance in facilities with adequate power/cooling. BIOS may default to conservative cTDP values.
+**Expect:** ✓ 280-400W/socket via turbostat OR no restrictive power1_cap | ✗ <250W under load or artificial cap
 
-**Impact:** 20-40% performance loss as frequency scales down to meet power limit. Underutilization of expensive hardware. Thermal headroom wasted. Benchmark scores significantly below specification. **Severity: High** - artificial performance cap leaving capability unused.
+**Issue:** BIOS cTDP or HWMON power1_cap can limit EPYC below maximum (e.g., 280W vs 400W capable). **1400W caps typically = GPU domain**, not CPU. turbostat MSR shows true CPU limit; HWMON may show system/GPU.
 
-**Fix:**
+**Impact:** 10-25% frequency loss → NCCL sync/CPU→HBM3 staging slows. **Severity: Medium** - only problematic if power < spec under load.
 
-1. Check current limit: `cat /sys/class/powercap/intel-rapl/*/constraint_0_power_limit_uw`
-2. Calculate expected: Max TDP in watts × 1,000,000 = expected value in microwatts
-3. Set to maximum in BIOS: Look for "TDP Control", "Package Power Limit", or "cTDP"
-4. For runtime adjustment (temporary): `echo <value_uw> > /sys/class/powercap/.../power_limit_uw`
-5. Monitor power: `turbostat` to verify power consumption reaches expected levels
-6. Verify facility power budget supports maximum TDP before raising limits
-7. Check PDU/circuit capacity: 8× 400W CPUs = 3.2kW baseline (+ GPUs/mem/storage)
+**Accurate Status Check:**
+```bash
+# 1. CPU max power capability (definitive)
+sudo turbostat --Summary --show PKG_LIM -n 1 | grep -i watt
+# ✓ 280W+ per socket = healthy
+
+# 2. HWMON cap context (1400W = GPU/system typical)
+POWER_CAP=$(find /sys/class/hwmon -name "power1_cap*" | head -1 | xargs cat 2>/dev/null)
+[ -n "$POWER_CAP" ] && echo "Runtime cap: $(echo "scale=0; $POWER_CAP/1000000" | bc)W (likely GPU)" || echo "No runtime CPU cap = BIOS controlled"
+
+# 3. Load test validation
+sudo turbostat --show PkgWatt,Bzy_MHz --interval 3 | tee ctDP_test.log | grep -E "350|3.[5-9]"
+```
+
+**Fix Workflow (Only If Needed):**
+
+No action if `turbostat: PKG_LIM ≥280W` AND `PkgWatt` hits limit under load.
+
+Fix only if power <250W under sysbench/training:
+*   **BIOS:** Advanced → AMD CBS → NBIO Common → cTDP → Maximum
+*   **Runtime cap too low (rare):** `echo 400000000 | sudo tee /sys/class/hwmon/hwmon*/power1_cap`
+
+**Decision Matrix:**
+
+| turbostat PKG_LIM | Load PkgWatt | HWMON power1_cap | Status | Action |
+| :--- | :--- | :--- | :--- | :--- |
+| 280-400W | Hits limit | 1400W (GPU) | ✅ Optimal | None |
+| <250W | Throttles | N/A | ⚠️ BIOS limited | BIOS cTDP=Max |
+| 280W | <200W load | <1000W | ❌ Capped | Runtime/BIOS fix |
 
 ---
 
