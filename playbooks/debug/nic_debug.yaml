@@ -105,23 +105,32 @@
         echo -e "\n--- [Phase 1] Software Stack (RCCL/UCX) ---" >> {{ detail_log }}
         echo "CMD: strings /opt/rocm/lib/librccl.so | grep 'RCCL version'" >> {{ detail_log }}
         echo "EXPECT: RCCL library should be present and version readable" >> {{ detail_log }}
-        echo "RCCL: $([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
+        RCCL_VAL=$([ -f /opt/rocm/lib/librccl.so ] && strings /opt/rocm/lib/librccl.so | grep 'RCCL version' | head -1 || echo 'NOT_FOUND')
+        echo "RCCL: $RCCL_VAL" >> {{ detail_log }}
+
         echo "CMD: ucx_info -v" >> {{ detail_log }}
         echo "EXPECT: UCX library should be installed" >> {{ detail_log }}
-        echo "UCX: $(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'NOT_FOUND')" >> {{ detail_log }}
+        UCX_VAL=$(ucx_info -v 2>/dev/null | grep 'Library version' || echo 'NOT_FOUND')
+        echo "UCX: $UCX_VAL" >> {{ detail_log }}
+
         echo "CMD: mpirun --version" >> {{ detail_log }}
         echo "EXPECT: MPI should be installed" >> {{ detail_log }}
-        echo "MPI: $(mpirun --version 2>/dev/null | head -1 || echo 'NOT_FOUND')" >> {{ detail_log }}
+        MPI_VAL=$(mpirun --version 2>/dev/null | head -1 || echo 'NOT_FOUND')
+        echo "MPI: $MPI_VAL" >> {{ detail_log }}
 
         # Check for missing ROCm/RCCL
-        [ ! -f /opt/rocm/lib/librccl.so ] && echo "RCCL_MISSING" || echo "OK"
+        if [ ! -f /opt/rocm/lib/librccl.so ]; then
+            echo "FAIL - RCCL missing - Exp: installed, Cur: missing"
+        else
+            echo "PASS - Stack verified - Exp: installed, Cur: installed"
+        fi
       register: stack_check
       tags: [phase1, env]
       changed_when: false
 
     - name: "[Phase 1] Log Software Stack Diagnostics"
       shell: |
-        if [[ "{{ stack_check.stdout }}" == *"MISSING"* ]]; then
+        if [[ "{{ stack_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Software Stack Missing ==="
@@ -141,7 +150,7 @@
 
     - name: "[Phase 1] Update Summary (Stack)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + ('FAIL - RCCL missing, install ROCm/RCCL' if 'MISSING' in stack_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Software Stack (RCCL/UCX): ' + (stack_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase1, env]
       when: stack_check.stdout is defined
 
@@ -153,11 +162,10 @@
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Ionic kernel module should be loaded" >> {{ detail_log }}
         if eval "$CMD" >/dev/null; then
-           echo "Loaded" >> {{ detail_log }}
-           echo "IONIC_PASS"
+           MODVER=$(modinfo -F version ionic 2>/dev/null || echo "unknown")
+           echo "PASS - Driver loaded - Exp: ionic module, Cur: loaded ($MODVER)"
         else
-           echo "NOT_LOADED" >> {{ detail_log }}
-           echo "IONIC_FAIL"
+           echo "FAIL - Driver missing - Exp: ionic module, Cur: not loaded"
         fi
       register: ionic_check
       tags: [phase1, modules]
@@ -166,7 +174,7 @@
 
     - name: "[Phase 1] Log Ionic Driver Diagnostics"
       shell: |
-        if [[ "{{ ionic_check.stdout }}" == *"IONIC_FAIL"* ]]; then
+        if [[ "{{ ionic_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Ionic Driver Not Loaded ==="
@@ -187,7 +195,7 @@
 
     - name: "[Phase 1] Update Summary (Ionic)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + ('FAIL - driver not loaded, check installation' if 'IONIC_FAIL' in ionic_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: Ionic Driver Loaded: ' + (ionic_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase1, modules]
       when: ionic_check.stdout is defined
 
@@ -201,9 +209,9 @@
         dkms_out=$(eval "$CMD" 2>/dev/null)
         echo "$dkms_out" >> {{ detail_log }}
         if echo "$dkms_out" | grep -q "installed"; then
-           echo "TAWK_PASS"
+           echo "PASS - TAWK-IPC installed - Exp: installed, Cur: installed"
         else
-           echo "TAWK_FAIL"
+           echo "FAIL - TAWK-IPC missing - Exp: installed, Cur: missing"
         fi
       register: tawk_check
       tags: [phase1, modules]
@@ -212,7 +220,7 @@
 
     - name: "[Phase 1] Log TAWK-IPC Diagnostics"
       shell: |
-        if [[ "{{ tawk_check.stdout }}" == *"TAWK_FAIL"* ]]; then
+        if [[ "{{ tawk_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: TAWK-IPC DKMS Not Installed ==="
@@ -234,7 +242,7 @@
 
     - name: "[Phase 1] Update Summary (TAWK-IPC)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + ('FAIL - DKMS not installed, check tawk-ipc package' if 'TAWK_FAIL' in tawk_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: TAWK-IPC DKMS Installed: ' + (tawk_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase1, modules]
       when: tawk_check.stdout is defined
 
@@ -250,7 +258,7 @@
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "1048576" ]; then
-            echo "FAIL: Soft open files is $val (expected 1048576)" >> {{ detail_log }}
+            echo "FAIL - Soft open files is $val (expected 1048576)" >> {{ detail_log }}
             fail=1
         fi
 
@@ -261,7 +269,7 @@
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "1048576" ]; then
-            echo "FAIL: Hard open files is $val (expected 1048576)" >> {{ detail_log }}
+            echo "FAIL - Hard open files is $val (expected 1048576)" >> {{ detail_log }}
             fail=1
         fi
 
@@ -272,7 +280,7 @@
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "unlimited" ]; then
-            echo "FAIL: Soft memlock is $val (expected unlimited)" >> {{ detail_log }}
+            echo "FAIL - Soft memlock is $val (expected unlimited)" >> {{ detail_log }}
             fail=1
         fi
 
@@ -283,10 +291,15 @@
         val=$(eval "$CMD")
         echo "$val" >> {{ detail_log }}
         if [ "$val" != "unlimited" ]; then
-            echo "FAIL: Hard memlock is $val (expected unlimited)" >> {{ detail_log }}
+            echo "FAIL - Hard memlock is $val (expected unlimited)" >> {{ detail_log }}
             fail=1
         fi
 
+        if [ $fail -eq 0 ]; then
+            echo "PASS - Limits configured - Exp: correct, Cur: correct"
+        else
+            echo "FAIL - Ulimits incorrect - Exp: 1048576/unlimited, Cur: incorrect"
+        fi
         exit $fail
       register: ulimit_check
       tags: [phase1, system]
@@ -324,7 +337,7 @@
 
     - name: "[Phase 1] Update Summary (Ulimits)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + ('FAIL - incorrect limits, check /etc/security/limits.conf' if ulimit_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: System Ulimits (memlock/nofile): ' + (ulimit_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase1, system]
       when: ulimit_check.rc is defined
 
@@ -339,14 +352,11 @@
 
         # Detect profile mode
         if echo "$profile_out" | grep -q "uec"; then
-          echo "Detected Profile: UEC (Ultra Ethernet)" >> {{ detail_log }}
-          echo "UEC"
+          echo "PASS - Detected Profile: UEC (Ultra Ethernet) - Exp: Valid, Cur: UEC"
         elif echo "$profile_out" | grep -q "rdma"; then
-          echo "Detected Profile: RDMA (RoCEv2)" >> {{ detail_log }}
-          echo "RDMA"
+          echo "PASS - Detected Profile: RDMA (RoCEv2) - Exp: Valid, Cur: RDMA"
         else
-          echo "WARNING: Could not detect profile, defaulting to RDMA" >> {{ detail_log }}
-          echo "RDMA"
+          echo "WARN - Could not detect profile - Exp: Valid, Cur: Unknown"
         fi
       register: nic_profile_check
       tags: [phase1, profile]
@@ -388,7 +398,7 @@
 
     - name: "[Phase 1] Update Summary (NIC Profile)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: NIC Profile Mode: ' + nic_profile] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 1: NIC Profile Mode: ' + (nic_profile_check.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Unknown', true))] }}"
       tags: [phase1, profile]
       when: nic_profile_check.stdout is defined
 
@@ -402,7 +412,7 @@
         nicctl clear rdma internal statistics >> {{ detail_log }} 2>&1
         nicctl clear rdma internal queue-pair >> {{ detail_log }} 2>&1
         nicctl clear pipeline internal state >> {{ detail_log }} 2>&1
-      tags: [clear]
+      tags: [never, clear]
       when: "'clear' in ansible_run_tags"
 
     # ==========================================
@@ -415,7 +425,11 @@
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: LnkSta Speed 32GT/s, Width x16" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep "LnkSta:" | grep -v "Speed 32GT/s.*Width x16"
+        if eval "$CMD" | grep "LnkSta:" | grep -v "Speed 32GT/s.*Width x16"; then
+           echo "FAIL - Link degraded - Exp: Gen5 x16, Cur: degraded"
+        else
+           echo "PASS - Link verified - Exp: Gen5 x16, Cur: 32GT/s x16"
+        fi
       register: pcie_check
       tags: [phase2, pcie]
       changed_when: false
@@ -423,7 +437,7 @@
 
     - name: "[Phase 2] Log PCIe Link Diagnostics"
       shell: |
-        if [ -n "{{ pcie_check.stdout }}" ]; then
+        if [[ "{{ pcie_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe Link Speed/Width Mismatch ==="
@@ -446,7 +460,7 @@
 
     - name: "[Phase 2] Update Summary (PCIe)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Link (Gen5 x16): ' + ('FAIL - not Gen5 x16, check PCIe slot/bifurcation' if pcie_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Link (Gen5 x16): ' + (pcie_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, pcie]
       when: pcie_check.stdout is defined
 
@@ -457,9 +471,9 @@
         CMD="cat /proc/sys/kernel/numa_balancing"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: NUMA balancing should be 0 (Disabled)" >> {{ detail_log }}
-        n_val=$(eval "$CMD")
+        n_val=$(eval "$CMD" | xargs)  # Trim whitespace
         echo "$n_val" >> {{ detail_log }}
-        [ "$n_val" = "0" ] && echo "NUMA_PASS" || echo "NUMA_FAIL"
+        [ "$n_val" -eq 0 ] 2>/dev/null && echo "PASS - NUMA disabled - Exp: 0, Cur: 0" || echo "FAIL - NUMA enabled - Exp: 0, Cur: 1"
       register: numa_check
       tags: [phase2, system]
       changed_when: false
@@ -467,7 +481,7 @@
 
     - name: "[Phase 2] Log NUMA Balancing Diagnostics"
       shell: |
-        if [[ "{{ numa_check.stdout }}" == *"NUMA_FAIL"* ]]; then
+        if [[ "{{ numa_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NUMA Balancing Enabled ==="
@@ -488,7 +502,7 @@
 
     - name: "[Phase 2] Update Summary (NUMA)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled, disable in kernel params' if 'NUMA_FAIL' in numa_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: NUMA Balancing (Disabled): ' + (numa_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, system]
       when: numa_check.stdout is defined
 
@@ -503,7 +517,13 @@
         eval "$CMD" >> {{ detail_log }} || echo "Not Supported/Found" >> {{ detail_log }}
 
         # Return 1 if '+' is found in ACSctl for the NICs
-        lspci -vvv -d 1dd8: | grep 'ACSctl' | grep -q '+' && exit 1 || exit 0
+        if lspci -vvv -d 1dd8: | grep 'ACSctl' | grep -q '+'; then
+           echo "FAIL - ACS Enabled - Exp: disabled, Cur: enabled"
+           exit 1
+        else
+           echo "PASS - ACS Disabled - Exp: disabled, Cur: disabled"
+           exit 0
+        fi
       register: acs_check
       tags: [phase2, pcie]
       changed_when: false
@@ -534,7 +554,7 @@
 
     - name: "[Phase 2] Update Summary (ACS)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + ('FAIL - ACS enabled, disable with kernel param' if acs_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ACS (Disabled): ' + (acs_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, pcie]
       when: acs_check.rc is defined
 
@@ -545,7 +565,11 @@
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: All CPUs should be set to 'performance'" >> {{ detail_log }}
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
-        eval "$CMD" | grep -v 'performance'
+        if eval "$CMD" | grep -v 'performance'; then
+           echo "FAIL - Governor mismatch - Exp: performance, Cur: mixed/other"
+        else
+           echo "PASS - Governor verified - Exp: performance, Cur: performance"
+        fi
       register: governor_check
       tags: [phase2, system]
       changed_when: false
@@ -553,7 +577,7 @@
 
     - name: "[Phase 2] Log CPU Governor Diagnostics"
       shell: |
-        if [ -n "{{ governor_check.stdout }}" ]; then
+        if [[ "{{ governor_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: CPU Governor Not Performance ==="
@@ -579,7 +603,7 @@
 
     - name: "[Phase 2] Update Summary (Governor)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU Governor (Performance): ' + ('FAIL - not performance mode, set governor=performance' if governor_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU Governor (Performance): ' + (governor_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, system]
       when: governor_check.stdout is defined
 
@@ -592,7 +616,11 @@
         echo "EXPECT: Transparent Huge Pages should be [never]" >> {{ detail_log }}
         t_val=$(eval "$CMD")
         echo "$t_val" >> {{ detail_log }}
-        echo "$t_val" | grep -q "\[never\]" && echo "THP_PASS" || echo "THP_WARN"
+        if echo "$t_val" | grep -q "\[never\]"; then
+           echo "PASS - THP disabled - Exp: never, Cur: never"
+        else
+           echo "WARN - THP enabled - Exp: never, Cur: enabled"
+        fi
       register: thp_check
       tags: [phase2, system]
       changed_when: false
@@ -600,7 +628,7 @@
 
     - name: "[Phase 2] Log THP Warning Diagnostics"
       shell: |
-        if [[ "{{ thp_check.stdout }}" == *"THP_WARN"* ]]; then
+        if [[ "{{ thp_check.stdout }}" == *"WARN"* ]]; then
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: Transparent Huge Pages Enabled ==="
@@ -620,7 +648,7 @@
 
     - name: "[Phase 2] Update Summary (THP)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + ('WARN - THP enabled, recommend disabling for RDMA' if 'THP_WARN' in thp_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: Transparent Huge Pages (Disabled): ' + (thp_check.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Parse Error', true))] }}"
       tags: [phase2, system]
       when: thp_check.stdout is defined
 
@@ -637,7 +665,7 @@
         echo "EXPECT: Relaxed Ordering (RlxdOrd) should be enabled (+)" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
         if lspci -vvv -d 1dd8: | grep -q 'RlxdOrd-'; then
-             echo "FAIL: Relaxed Ordering Disabled on some NICs" >> {{ detail_log }}
+             echo "FAIL - Relaxed Ordering Disabled on some NICs" >> {{ detail_log }}
              fail=1
         fi
 
@@ -648,7 +676,7 @@
         # Output will be just numbers like 256, 512
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
         if eval "$CMD" | grep -q "128"; then
-             echo "WARN: Low MaxPayload detected (128 bytes)" >> {{ detail_log }}
+             echo "WARN - Low MaxPayload detected (128 bytes)" >> {{ detail_log }}
              warn=1
         fi
 
@@ -658,12 +686,18 @@
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
         for val in $(eval "$CMD"); do
              if [ "$val" -lt 512 ]; then
-                 echo "WARN: Low MaxReadReq detected ($val)" >> {{ detail_log }}
+                 echo "WARN - Low MaxReadReq detected ($val)" >> {{ detail_log }}
                  warn=1
              fi
         done
 
-        [ $warn -eq 1 ] && echo "PCIE_WARN"
+        if [ $fail -eq 1 ]; then
+             echo "FAIL - Advanced settings invalid - Exp: RlxdOrd+, Cur: RlxdOrd-"
+        elif [ $warn -eq 1 ]; then
+             echo "WARN - MRRS/MPS suboptimal - Exp: optimal, Cur: suboptimal"
+        else
+             echo "PASS - Advanced Verified - Exp: optimal, Cur: optimal"
+        fi
         exit $fail
       register: pcie_adv_check
       tags: [phase2, pcie]
@@ -672,7 +706,7 @@
 
     - name: "[Phase 2] Log PCIe Advanced Diagnostics"
       shell: |
-        if [ {{ pcie_adv_check.rc }} -ne 0 ] || [[ "{{ pcie_adv_check.stdout }}" == *"PCIE_WARN"* ]]; then
+        if [ {{ pcie_adv_check.rc }} -ne 0 ] || [[ "{{ pcie_adv_check.stdout }}" == *"WARN"* ]]; then
           {
             echo ""
             if [ {{ pcie_adv_check.rc }} -ne 0 ]; then
@@ -682,7 +716,7 @@
               echo "Problem: Relaxed ordering disabled reduces PCIe efficiency"
               echo "Impact: Lower throughput, higher CPU usage"
             fi
-            if [[ "{{ pcie_adv_check.stdout }}" == *"PCIE_WARN"* ]]; then
+            if [[ "{{ pcie_adv_check.stdout }}" == *"WARN"* ]]; then
               echo "=== WARN DIAGNOSTIC: Suboptimal MPS/MRRS Settings ==="
               echo "Recommended: MPS >= 256, MRRS >= 512"
               echo "Warning: Low MaxPayload (128) or MaxReadReq (<512) detected"
@@ -702,27 +736,24 @@
 
     - name: "[Phase 2] Update Summary (PCIe Advanced)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' ~ ('FAIL - relaxed ordering disabled, check BIOS' if pcie_adv_check.rc != 0 else ('WARN - MPS/MRRS suboptimal, check PCIe tuning' if 'PCIE_WARN' in pcie_adv_check.stdout else 'PASS'))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe Advanced (RO/MPS/MRRS): ' + (pcie_adv_check.stdout | regex_search('(PASS|FAIL|WARN) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, pcie]
       when: pcie_adv_check.rc is defined
 
     - name: "[Phase 2] Analyze PCIe ASPM"
       shell: |
         echo -e "\n--- [Phase 2] PCIe ASPM Status ---" >> {{ detail_log }}
-        # Default status
-        echo "ASPM_PASS"
-
         # Check if Enabled
-        if lspci -vvv | grep "ASPM" | grep -q "Enabled"; then
-           # If "ASPM Disabled" IS NOT present, we assume enabled/problematic if explicitly Enabled
-           if ! lspci -vvv | grep -q 'ASPM Disabled'; then
-              echo "ASPM Status: Enabled (FAIL)" >> {{ detail_log }}
-              echo "ASPM_FAIL"
-           else
-              echo "ASPM Status: Disabled (OK)" >> {{ detail_log }}
-           fi
+        if lspci -vvv | grep -E "ASPM.*Enabled"; then
+            # If "ASPM Disabled" IS NOT present, we assume enabled/problematic if explicitly Enabled
+            if ! lspci -vvv | grep -q 'ASPM Disabled'; then
+               # Double check if any device really has ASPM Enabled
+               echo "FAIL - ASPM Enabled - Exp: disabled, Cur: enabled"
+            else
+               echo "PASS - ASPM Status - Exp: disabled, Cur: disabled/mixed"
+            fi
         else
-           echo "ASPM Status: Unknown/Disabled" >> {{ detail_log }}
+            echo "PASS - ASPM Status - Exp: disabled, Cur: disabled"
         fi
       register: aspm_check
       tags: [phase2, pcie]
@@ -739,9 +770,9 @@
         echo "SMT Status: $smt" >> {{ detail_log }}
 
         if [ "$smt" = "on" ]; then
-           echo "SMT_WARN"
+           echo "WARN - SMT enabled - Exp: off, Cur: on"
         else
-           echo "SMT_PASS"
+           echo "PASS - SMT disabled - Exp: off, Cur: off"
         fi
       register: smt_check
       tags: [phase2, system]
@@ -750,7 +781,7 @@
 
     - name: "[Phase 2] Log ASPM Diagnostics"
       shell: |
-        if [[ "{{ aspm_check.stdout }}" == *"ASPM_FAIL"* ]]; then
+        if [[ "{{ aspm_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: PCIe ASPM Enabled ==="
@@ -773,7 +804,7 @@
 
     - name: "[Phase 2] Log SMT Warning Diagnostics"
       shell: |
-        if [[ "{{ smt_check.stdout }}" == *"SMT_WARN"* ]]; then
+        if [[ "{{ smt_check.stdout }}" == *"WARN"* ]]; then
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: CPU SMT Enabled ==="
@@ -794,13 +825,13 @@
 
     - name: "[Phase 2] Update Summary (ASPM)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + ('FAIL - ASPM enabled, causes latency, disable' if 'ASPM_FAIL' in aspm_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: PCIe ASPM (Disabled): ' + (aspm_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase2, pcie]
       when: aspm_check.stdout is defined
 
     - name: "[Phase 2] Update Summary (SMT)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + ('WARN - SMT enabled, disable for HPC workloads' if 'SMT_WARN' in smt_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 2: CPU SMT (Disabled): ' + (smt_check.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Parse Error', true))] }}"
       tags: [phase2, system]
       when: smt_check.stdout is defined
 
@@ -816,7 +847,11 @@
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Link status should be UP" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep 'Link status' | grep -v 'UP'
+        if eval "$CMD" | grep 'Link status' | grep -v 'UP'; then
+           echo "FAIL - Links down - Exp: UP, Cur: down/mixed"
+        else
+           echo "PASS - Links verified - Exp: UP, Cur: UP"
+        fi
       register: port_status
       tags: [phase3, nic]
       changed_when: false
@@ -824,7 +859,7 @@
 
     - name: "[Phase 3] Log NIC Port Status Diagnostics"
       shell: |
-        if [ -n "{{ port_status.stdout }}" ]; then
+        if [[ "{{ port_status.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NIC Ports Not UP ==="
@@ -847,7 +882,7 @@
 
     - name: "[Phase 3] Update Summary (NIC Link)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Links (UP): ' + ('FAIL - ports down, check cables/transceivers' if port_status.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Links (UP): ' + (port_status.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: port_status.stdout is defined
 
@@ -856,16 +891,17 @@
         echo -e "\n--- [Phase 3] NIC Port Speed Verification ---" >> {{ detail_log }}
 
         # Get speed for all UP ports and check against expected_speed (400G)
-        # Assuming nicctl show port output contains 'Speed: 400Gbps' or similar
         echo "Link Speeds:" >> {{ detail_log }}
         CMD="nicctl show port"
         echo "CMD: $CMD | grep 'Speed'" >> {{ detail_log }}
-        echo "EXPECT: Port speed should typically be 400G" >> {{ detail_log }}
+        echo "EXPECT: Port speed should typically be {{ expected_speed }}" >> {{ detail_log }}
         eval "$CMD" | grep -E 'Port|Speed' >> {{ detail_log }}
 
-        # Specifically targeting interfaces that are likely Pollara (usually named enp... or similar)
-        # But for robustness, we check any interface with 'mtu' that is not 65536 (lo)
-        eval "$CMD" | grep 'Speed' | grep -v "{{ expected_speed | regex_replace('G', '') }}"
+        if eval "$CMD" | grep 'Speed' | grep -v "{{ expected_speed | regex_replace('G', '') }}"; then
+             echo "FAIL - Speed mismatch - Exp: {{ expected_speed }}, Cur: mismatch"
+        else
+             echo "PASS - Speed verified - Exp: {{ expected_speed }}, Cur: {{ expected_speed }}"
+        fi
       register: speed_check
       tags: [phase3, nic]
       changed_when: false
@@ -873,7 +909,7 @@
 
     - name: "[Phase 3] Log NIC Speed Diagnostics"
       shell: |
-        if [ -n "{{ speed_check.stdout }}" ]; then
+        if [[ "{{ speed_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: NIC Port Speed Mismatch ==="
@@ -895,7 +931,7 @@
 
     - name: "[Phase 3] Update Summary (NIC Speed)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ ('FAIL - speed mismatch, check link negotiation' if speed_check.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: NIC Port Speed (' ~ expected_speed ~ '): ' ~ (speed_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: speed_check.stdout is defined
 
@@ -915,6 +951,12 @@
                fail=1
            fi
         done
+
+        if [ $fail -eq 0 ]; then
+           echo "PASS - MTU verified - Exp: >=9000, Cur: jumbo"
+        else
+           echo "FAIL - MTU too low - Exp: >=9000, Cur: too low"
+        fi
         exit $fail
       register: eth_mtu_check
       tags: [phase3, nic]
@@ -948,7 +990,7 @@
 
     - name: "[Phase 3] Update Summary (Ethernet MTU)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ ('FAIL - MTU < 9000, set jumbo frames' if eth_mtu_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Ethernet MTU (>= 9000): ' ~ (eth_mtu_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: eth_mtu_check.rc is defined
 
@@ -962,29 +1004,30 @@
 
         # Check active_mtu values must be >= 4096
         fail=0
+        min_mtu=100000
         while read -r line; do
-             # Expected format: "\t\tactive_mtu:\t\t4096 (5)"
-             # awk $2 gets "4096"
              val=$(echo "$line" | awk '{print $2}')
-             # Ensure valid number
              if [[ "$val" =~ ^[0-9]+$ ]]; then
                  if [ "$val" -lt 4096 ]; then
                      echo "FAIL: Low active_mtu found -> $line" >> {{ detail_log }}
                      fail=1
+                     if [ "$val" -lt "$min_mtu" ]; then min_mtu=$val; fi
                  fi
              fi
         done < <(eval "$CMD" | grep "active_mtu")
 
-        exit $fail
-            echo "Recommended Actions:"
-            echo "  1. Increase Ethernet MTU first (see above)"
-            echo "  2. Restart RDMA services: sudo systemctl restart rdma-core"
-            echo "  3. Verify with: ibv_devinfo | grep active_mtu"
-            echo "  4. Check subnet manager settings if using IB"
-          } >> {{ detail_log }}
+        if [ $fail -eq 0 ]; then
+           echo "PASS - RDMA MTU verified - Exp: >=4096, Cur: active"
+        else
+           echo "FAIL - RDMA MTU low - Exp: >=4096, Cur: $min_mtu"
         fi
+        exit $fail
+      args:
+        executable: /bin/bash
+      register: mtu_check
       tags: [phase3, nic]
-      when: mtu_check.rc is defined
+      changed_when: false
+      failed_when: false
 
     - name: "[Phase 3] Capture LLDP Neighbors"
       shell: |
@@ -1041,7 +1084,7 @@
 
     - name: "[Phase 3] Update Summary (MTU)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' ~ ('FAIL - active_mtu < 4096, check RDMA config' if mtu_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Active MTU (>= 4096): ' + (mtu_check.stdout | default('') | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: mtu_check.rc is defined
 
@@ -1054,15 +1097,13 @@
 
         if [ -z "$pollara_ifaces" ]; then
           echo "No Pollara NICs found via sysfs." >> {{ detail_log }}
-          echo "AN_PASS"
+          echo "PASS - No NICs found - Exp: disabled, Cur: N/A"
           exit 0
         fi
 
         warn=0
         for iface in $pollara_ifaces; do
           echo -n "Checking $iface: " >> {{ detail_log }}
-          # Check ethtool for auto-negotiation status
-          # Some drivers/NICs might not report this via ethtool in the standard way
           an_status=$(ethtool $iface 2>/dev/null | grep "Auto-negotiation:" | awk '{print $2}')
           if [ -z "$an_status" ]; then
              echo "Unknown (ethtool didn't report status)" >> {{ detail_log }}
@@ -1074,7 +1115,11 @@
           fi
         done
 
-        [ $warn -eq 1 ] && echo "AN_WARN" || echo "AN_PASS"
+        if [ $warn -eq 1 ]; then
+           echo "WARN - Autoneg enabled - Exp: disabled, Cur: enabled"
+        else
+           echo "PASS - Autoneg disabled - Exp: disabled, Cur: disabled"
+        fi
       register: an_check
       tags: [phase3, nic]
       changed_when: false
@@ -1082,7 +1127,7 @@
 
     - name: "[Phase 3] Log Auto-Negotiation Warning Diagnostics"
       shell: |
-        if [[ "{{ an_check.stdout }}" == *"AN_WARN"* ]]; then
+        if [[ "{{ an_check.stdout }}" == *"WARN"* ]]; then
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: Auto-Negotiation Enabled ==="
@@ -1102,7 +1147,7 @@
 
     - name: "[Phase 3] Update Summary (Auto-Negotiation)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' ~ ('WARN - autoneg enabled, disable for stability' if 'AN_WARN' in an_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Auto-Negotiation (Disabled): ' + (an_check.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: an_check.stdout is defined
 
@@ -1112,7 +1157,11 @@
         CMD="ibstat"
         echo "CMD: $CMD" >> "{{ detail_log }}"
         eval "$CMD" >> "{{ detail_log }}" 2>&1
-        eval "$CMD" | grep 'State:' | grep -v 'Active'
+        if eval "$CMD" | grep 'State:' | grep -v 'Active'; then
+             echo "FAIL - RDMA inactive - Exp: active, Cur: inactive/mixed"
+        else
+             echo "PASS - RDMA Active - Exp: active, Cur: active"
+        fi
       register: rdma_status
       tags: [phase3, rdma]
       changed_when: false
@@ -1120,7 +1169,7 @@
 
     - name: "[Phase 3] Log RDMA State Diagnostics"
       shell: |
-        if [ -n "{{ rdma_status.stdout }}" ]; then
+        if [[ "{{ rdma_status.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: RDMA Devices Not Active ==="
@@ -1143,9 +1192,10 @@
 
     - name: "[Phase 3] Update Summary (RDMA Status)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Device State (Active): ' + ('FAIL - RDMA not active, check ibstat/drivers' if rdma_status.stdout != '' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: RDMA Device State (Active): ' + (rdma_status.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, rdma]
       when: rdma_status.stdout is defined
+
 
     - name: "[Phase 3] Analyze Firmware Consistency"
       shell: |
@@ -1154,19 +1204,24 @@
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Firmware versions should be consistent across all NICs" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
-        eval "$CMD" | grep "Firmware" | awk '{print $NF}' | sort | uniq | wc -l
+        cnt=$(eval "$CMD" | grep "Firmware" | awk '{print $NF}' | sort | uniq | wc -l)
+        if [ "$cnt" -eq 1 ]; then
+             echo "PASS - FW consistent - Exp: matching, Cur: matching"
+        else
+             echo "FAIL - FW mismatch - Exp: matching, Cur: $cnt versions"
+        fi
       register: fw_count
       tags: [phase3, nic]
       changed_when: false
 
     - name: "[Phase 3] Log Firmware Consistency Diagnostics"
       shell: |
-        if [ "{{ fw_count.stdout }}" != "1" ]; then
+        if [[ "{{ fw_count.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: Firmware Version Mismatch ==="
             echo "Exp: All NICs running same firmware version"
-            echo "Found: {{ fw_count.stdout }} different firmware versions detected"
+            echo "Found: Multiple firmware versions detected"
             echo "Problem: Inconsistent firmware across NICs"
             echo "Impact: Unpredictable behavior, potential compatibility issues"
             echo "Firmware Versions:"
@@ -1184,7 +1239,7 @@
 
     - name: "[Phase 3] Update Summary (Firmware)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Firmware Consistency: ' + ('FAIL - firmware mismatch, upgrade all NICs' if fw_count.stdout != '1' else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Firmware Consistency: ' + (fw_count.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: fw_count.stdout is defined
 
@@ -1210,11 +1265,33 @@
         TABLES=$(eval "$CMD" 2>/dev/null || echo "")
         echo "$TABLES" >> {{ detail_log }}
 
+    - name: "[Phase 3] Analyze Policy Routing (SBR)"
+      shell: |
+        echo -e "\n--- [Phase 3] Policy Routing / Source-Based Routing ---" >> {{ detail_log }}
+        # Check for custom routing rules (excluding default main/local/default tables)
+        CMD="ip rule list"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for custom routing rules (SBR)" >> {{ detail_log }}
+        RULES=$(eval "$CMD")
+        echo "$RULES" >> {{ detail_log }}
+
+        # Count non-default rules (skip priority 0, 32766, 32767 which are default)
+        CUSTOM_RULES=$(echo "$RULES" | grep -vE "^(0|32766|32767):" | wc -l)
+        echo "Custom routing rules: $CUSTOM_RULES" >> {{ detail_log }}
+
+        # Check for custom routing tables
+        echo -e "\nCustom Routing Tables:" >> {{ detail_log }}
+        CMD="ip route show table all | grep -E 'table [0-9]+' | cut -d' ' -f9 | sort -u"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Check for custom routing tables" >> {{ detail_log }}
+        TABLES=$(eval "$CMD" 2>/dev/null || echo "")
+        echo "$TABLES" >> {{ detail_log }}
+
         # Output result
         if [ "$CUSTOM_RULES" -gt 0 ]; then
-          echo "SBR_CONFIGURED:$CUSTOM_RULES"
+          echo "INFO - SBR configured - Exp: N/A, Cur: $CUSTOM_RULES rules"
         else
-          echo "SBR_NOT_CONFIGURED"
+          echo "INFO - No SBR - Exp: N/A, Cur: standard routing"
         fi
       register: sbr_check
       tags: [phase3, routing]
@@ -1223,12 +1300,11 @@
 
     - name: "[Phase 3] Log Policy Routing Details"
       shell: |
-        if [[ "{{ sbr_check.stdout }}" == *"SBR_CONFIGURED"* ]]; then
+        if [[ "{{ sbr_check.stdout }}" == *"SBR configured"* ]]; then
           {
             echo ""
             echo "=== INFO: Source-Based Routing Detected ==="
             echo "Detected: Custom policy routing rules configured"
-            echo "Count: $(echo {{ sbr_check.stdout }} | cut -d':' -f2) custom rule(s)"
             echo "Use Case: Rack isolation, RoCE/UEC traffic steering, or testing"
             echo "Policy Rules:"
             ip rule list | grep -vE "^(0|32766|32767):"
@@ -1259,9 +1335,10 @@
 
     - name: "[Phase 3] Update Summary (Policy Routing)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Policy Routing (SBR): ' + ('INFO - ' + (sbr_check.stdout.split(':')[1] if ':' in sbr_check.stdout else '0') + ' custom rules configured' if 'SBR_CONFIGURED' in sbr_check.stdout else 'INFO - no SBR, using standard routing')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Policy Routing (SBR): ' + (sbr_check.stdout | regex_search('(INFO) - .*') | default('INFO - Parse Error', true))] }}"
       tags: [phase3, routing]
       when: sbr_check.stdout is defined
+
 
     - name: "[Phase 3] Analyze Transceiver Temperature"
       shell: |
@@ -1275,7 +1352,7 @@
 
         if [ -z "$temps" ]; then
           echo "Unable to retrieve temperature data" >> {{ detail_log }}
-          echo "TEMP_UNKNOWN"
+          echo "FAIL - Temp check failed - Exp: <65C, Cur: unknown"
           exit 0
         fi
 
@@ -1294,22 +1371,25 @@
           fi
 
           if [ "$temp" -ge 65 ]; then
-            echo "TEMP_FAIL"
             fail=1
           elif [ "$temp" -ge 60 ]; then
-            echo "TEMP_WARN"
             warn=1
           fi
         done <<< "$temps"
 
         echo "Maximum temperature: ${max_temp}°C" >> {{ detail_log }}
-        echo "MAX_TEMP:${max_temp}"
 
-        if [ $fail -eq 0 ] && [ $warn -eq 0 ]; then
-          echo "TEMP_PASS"
+        if [ $fail -eq 1 ]; then
+           echo "FAIL - Temp high - Exp: <65C, Cur: ${max_temp}C"
+        elif [ $warn -eq 1 ]; then
+           echo "WARN - Temp elevated - Exp: <60C, Cur: ${max_temp}C"
+        else
+           echo "PASS - Temp OK - Exp: <60C, Cur: ${max_temp}C"
         fi
 
         exit $fail
+      args:
+        executable: /bin/bash
       register: temp_check
       tags: [phase3, nic]
       changed_when: false
@@ -1317,39 +1397,30 @@
 
     - name: "[Phase 3] Log Transceiver Temperature Diagnostics"
       shell: |
-        if [ {{ temp_check.rc }} -ne 0 ] || [[ "{{ temp_check.stdout }}" == *"TEMP_WARN"* ]]; then
+        if [ {{ temp_check.rc }} -ne 0 ] || [[ "{{ temp_check.stdout }}" == *"WARN"* ]]; then
           {
-            if [[ "{{ temp_check.stdout }}" == *"TEMP_FAIL"* ]]; then
+            if [[ "{{ temp_check.stdout }}" == *"FAIL"* ]]; then
               echo ""
               echo "=== FAIL DIAGNOSTIC: Transceiver Temperature Too High ==="
               echo "Exp: Temperature < 65°C"
               echo "Found: One or more transceivers at or above 65°C"
               echo "Problem: Excessive optical module temperature"
               echo "Impact: Increased bit errors, reduced transceiver lifespan, potential failure"
-              nicctl show port 2>/dev/null | grep -i temperature || echo "  (nicctl not available)"
-              echo "Recommended Actions:"
-              echo "  1. Increase chassis fan speed immediately"
-              echo "  2. Check data center cooling and inlet air temperature"
-              echo "  3. Verify proper airflow (no blocked vents)"
-              echo "  4. Check if GPU workload is generating excessive heat"
-              echo "  5. Monitor temperature: watch nicctl show port | grep -i temperature"
-              echo "  6. Target: < 60°C for optimal reliability"
-              echo "  7. Note: 65°C limit provides 10°C margin for inlet temp changes and GPU load"
-            elif [[ "{{ temp_check.stdout }}" == *"TEMP_WARN"* ]]; then
+            elif [[ "{{ temp_check.stdout }}" == *"WARN"* ]]; then
               echo ""
               echo "=== WARN DIAGNOSTIC: Transceiver Temperature Elevated ==="
               echo "Recommended: Temperature < 60°C for optimal reliability"
               echo "Found: One or more transceivers between 60-64°C"
               echo "Warning: Elevated temperature may reduce transceiver lifespan"
               echo "Impact: Risk of thermal degradation over time"
-              nicctl show port 2>/dev/null | grep -i temperature || echo "  (nicctl not available)"
-              echo "Recommended Actions:"
-              echo "  1. Consider increasing chassis fan speed"
-              echo "  2. Monitor temperature trends over time"
-              echo "  3. Check data center inlet air temperature"
-              echo "  4. Verify adequate airflow around chassis"
-              echo "  5. Note: 60-65°C range is acceptable but not optimal"
             fi
+            nicctl show port 2>/dev/null | grep -i temperature || echo "  (nicctl not available)"
+            echo "Recommended Actions:"
+            echo "  1. Increase chassis fan speed immediately"
+            echo "  2. Check data center cooling and inlet air temperature"
+            echo "  3. Verify proper airflow (no blocked vents)"
+            echo "  4. Check if GPU workload is generating excessive heat"
+            echo "  5. Target: < 60°C for optimal reliability"
           } >> {{ detail_log }}
         fi
       tags: [phase3, nic]
@@ -1357,7 +1428,7 @@
 
     - name: "[Phase 3] Update Summary (Transceiver Temperature)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Transceiver Temperature (Exp: <60C | Cur: ' ~ (temp_check.stdout | regex_findall('MAX_TEMP:(\\d+)') | first | default('unknown')) ~ 'C): ' ~ (('FAIL - >= 65C, increase fan speed' if 'TEMP_FAIL' in temp_check.stdout else ('WARN - 60-64C range' if 'TEMP_WARN' in temp_check.stdout else ('UNKNOWN' if 'TEMP_UNKNOWN' in temp_check.stdout else 'PASS'))))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 3: Transceiver Temperature (Exp: <60C): ' + (temp_check.stdout | regex_search('(PASS|FAIL|WARN) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase3, nic]
       when: temp_check.stdout is defined
 
@@ -1379,35 +1450,36 @@
         echo "Summary: RX_PAUSE=$pause_rx TX_PAUSE=$pause_tx DROPS=$drops" >> {{ detail_log }}
 
         # Mode-specific evaluation
+
         fail=0
         warn=0
 
-
         # PAUSE is always a warning in both modes
         if [ $pause_rx -gt 0 ] || [ $pause_tx -gt 0 ]; then
-          if [ "{{ uec_mode }}" = "True" ]; then
-            echo "UEC_PFC_WARN"
-            warn=1
-          else
-            echo "RDMA_PFC_WARN"
-            warn=1
-          fi
+             echo "WARN - PFC/PAUSE frames detected - Exp: 0, Cur: detected"
+             warn=1
         fi
 
         if [ "{{ uec_mode }}" = "True" ]; then
           # UEC Mode: Drops tolerable (info only)
           if [ $drops -gt 0 ]; then
-            echo "UEC_DROPS_INFO"
+            echo "INFO - UEC drops detected - Exp: tolerable, Cur: detected"
           fi
         else
           # RDMA Mode: Zero drops required
           if [ $drops -gt 0 ]; then
-            echo "RDMA_DROPS_FAIL"
+            echo "FAIL - RDMA drops detected - Exp: 0, Cur: detected"
             fail=1
           fi
         fi
 
+        if [ $fail -eq 0 ] && [ $warn -eq 0 ] && [ $drops -eq 0 ]; then
+            echo "PASS - Port counters verified - Exp: clean, Cur: clean"
+        fi
+
         exit $fail
+      args:
+        executable: /bin/bash
       register: port_errors
       tags: [phase4, performance]
       changed_when: false
@@ -1418,54 +1490,27 @@
         if [ {{ port_errors.rc }} -ne 0 ] || [[ "{{ port_errors.stdout }}" == *"INFO"* ]] || [[ "{{ port_errors.stdout }}" == *"WARN"* ]]; then
           {
             # UEC Mode PFC Warning
-            if [[ "{{ port_errors.stdout }}" == *"UEC_PFC_WARN"* ]]; then
+            if [[ "{{ port_errors.stdout }}" == *"WARN"* ]]; then
               echo ""
-              echo "=== WARN DIAGNOSTIC: PFC Activity in UEC Mode ==="
-              echo "Recommended: Zero PFC frames (RX=0, TX=0) in UEC mode"
+              echo "=== WARN DIAGNOSTIC: PFC Activity Detected ==="
+              echo "Recommended: Zero PFC frames (RX=0, TX=0)"
               echo "Found: PFC frames detected"
-              echo "Warning: UEC mode uses lossy transport, PFC should be disabled"
-              echo "Impact: Configuration mismatch, unexpected backpressure"
+              echo "Warning: PFC indicates congestion handling"
+              echo "Impact: Potential backpressure"
               nicctl show port statistics 2>/dev/null | grep -E "PAUSE"
-              echo "Recommended Actions:"
-              echo "  1. Verify NIC profile: nicctl show card profile (should show 'uec')"
-              echo "  2. Check switch mode: ansible-playbook switch_debug.yaml --tags phase5"
-              echo "  3. Verify QoS config: nicctl show qos"
-              echo "  4. Ensure PFC disabled on switch side"
-              echo "  5. Check for profile mismatch with switch"
-            fi
-
-            # RDMA Mode PFC Warning
-            if [[ "{{ port_errors.stdout }}" == *"RDMA_PFC_WARN"* ]]; then
-              echo ""
-              echo "=== WARN DIAGNOSTIC: PFC Activity in RDMA Mode ==="
-              echo "Status: PFC frames detected in RDMA mode"
-              echo "Context: Modest PFC activity can be normal under load"
-              echo "Warning: Monitor for excessive PFC which may indicate congestion"
-              echo "Impact: PFC provides lossless guarantee via backpressure"
-              nicctl show port statistics 2>/dev/null | grep -E "PAUSE"
-              echo "Recommended Actions:"
-              echo "  1. Monitor for PFC storms (rapidly increasing counters)"
-              echo "  2. Balanced RX/TX PFC is healthy sign"
-              echo "  3. Excessive PFC may indicate congestion"
-              echo "  4. Check switch-side PFC: show pfc counters"
             fi
 
             # UEC Mode Drops (INFO)
-            if [[ "{{ port_errors.stdout }}" == *"UEC_DROPS_INFO"* ]]; then
+            if [[ "{{ port_errors.stdout }}" == *"INFO"* ]]; then
               echo ""
               echo "=== INFO: Packet Drops in UEC Mode ==="
               echo "Status: Packet drops detected in UEC mode"
               echo "Expected Behavior: UEC uses lossy transport, drops are tolerable"
-              echo "Context: Swift congestion response with shallow buffers"
               nicctl show port statistics 2>/dev/null | grep -E "DROP"
-              echo "Verification:"
-              echo "  1. Check drop rate is reasonable (< 0.1% under load)"
-              echo "  2. Verify ECN marking is active: nicctl show rdma queue-pair --state active | grep -i ecn"
-              echo "  3. Excessive drops may indicate congestion, check switch queues"
             fi
 
             # RDMA Mode Drops Failure
-            if [[ "{{ port_errors.stdout }}" == *"RDMA_DROPS_FAIL"* ]]; then
+            if [[ "{{ port_errors.stdout }}" == *"FAIL"* ]]; then
               echo ""
               echo "=== FAIL DIAGNOSTIC: Packet Drops in RDMA Mode ==="
               echo "Exp: Zero drops in lossless RDMA mode"
@@ -1473,13 +1518,12 @@
               echo "Problem: Lossless guarantee violated"
               echo "Impact: RDMA operation failures, retransmissions"
               nicctl show port statistics 2>/dev/null | grep -E "DROP"
-              echo "Recommended Actions:"
-              echo "  1. Check PFC is functioning: nicctl show port statistics | grep PAUSE"
-              echo "  2. Verify buffer configuration on switch"
-              echo "  3. Check for buffer overruns: nicctl show port statistics | grep OVR"
-              echo "  4. Review QoS policy: nicctl show qos"
-              echo "  5. Verify profile is RDMA: nicctl show card profile"
             fi
+
+            echo "Recommended Actions:"
+            echo "  1. Check switch-side PFC/ECN"
+            echo "  2. Monitor for congestion"
+            echo "  3. Verify QoS config: nicctl show qos"
           } >> {{ detail_log }}
         fi
       tags: [phase4, performance]
@@ -1487,32 +1531,34 @@
 
     - name: "[Phase 4] Update Summary (Port Errors - Mode-Aware)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Port Errors/Drops/PFC (' + nic_profile + '): ' + (('FAIL - drops in RDMA mode' if 'RDMA_DROPS_FAIL' in port_errors.stdout else 'PASS') if port_errors.rc != 0 else (('WARN - PFC activity in ' + ('UEC mode' if 'UEC_PFC_WARN' in port_errors.stdout else 'RDMA mode')) if ('UEC_PFC_WARN' in port_errors.stdout or 'RDMA_PFC_WARN' in port_errors.stdout) else ('INFO - drops tolerated in UEC' if 'UEC_DROPS_INFO' in port_errors.stdout else 'PASS')))] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Port Errors/Drops/PFC (' + nic_profile + '): ' + (port_errors.stdout | regex_search('(PASS|FAIL|WARN|INFO) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase4, performance]
       when: port_errors.rc is defined
+
 
 
     - name: "[Phase 4] Analyze Signal Integrity (FEC)"
       shell: |
         echo -e "\n--- [Phase 4] Signal Integrity (FEC) ---" >> {{ detail_log }}
 
-        # Detail Info: Show Symbol Errors (but do not fail on them)
+        # Detail Info: Show Symbol Errors
         CMD="nicctl show port statistics | grep 'RSFEC_CH_SYMBOL_ERR_CNT'"
         echo "CMD: $CMD" >> {{ detail_log }}
-        echo "EXPECT: Monitoring RSFEC symbol errors" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }}
 
-        # Failure Condition: Only fail if RSFEC_UNCORRECTABLE_WORD is non-zero (exclude headers/0/0x0)
+        # Failure Condition: Only fail if RSFEC_UNCORRECTABLE_WORD is non-zero
         CMD_FAIL="nicctl show port statistics | grep 'RSFEC_UNCORRECTABLE_WORD' | awk '(\$NF ~ /^(0x)?[0-9A-Fa-f]+$/) && (\$NF != \"0\" && \$NF != \"0x0\")' | grep ."
         echo "CMD: $CMD_FAIL" >> {{ detail_log }}
         echo "EXPECT: Zero uncorrectable FEC words" >> {{ detail_log }}
+
         if eval "$CMD_FAIL"; then
             echo "FAIL: Uncorrectable Words detected:" >> {{ detail_log }}
             eval "$CMD_FAIL" >> {{ detail_log }}
-            echo "FEC_FAIL"
+            echo "FAIL - RSFEC errors - Exp: 0, Cur: detected"
+            exit 1
         else
-            echo "PASS: No Uncorrectable Words" >> {{ detail_log }}
-            echo "FEC_PASS"
+            echo "PASS - Signal integrity - Exp: 0 uncorrectable, Cur: 0"
+            exit 0
         fi
       register: fec_check
       tags: [phase4, signal]
@@ -1521,7 +1567,7 @@
 
     - name: "[Phase 4] Log FEC Signal Integrity Diagnostics"
       shell: |
-        if [[ "{{ fec_check.stdout }}" == *"FEC_FAIL"* ]]; then
+        if [[ "{{ fec_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== FAIL DIAGNOSTIC: FEC Uncorrectable Errors ==="
@@ -1545,7 +1591,7 @@
 
     - name: "[Phase 4] Update Summary (Signal Integrity)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Signal Integrity (FEC): ' ~ ('FAIL - uncorrectable FEC errors, check cables' if 'FEC_FAIL' in fec_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Signal Integrity (FEC): ' + (fec_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase4, signal]
       when: fec_check.stdout is defined
 
@@ -1564,7 +1610,6 @@
         if [ $rx_bad_count -gt 0 ]; then
             echo "FAIL: RX_BAD frames detected:" >> {{ detail_log }}
             eval "$CMD_RX_BAD" >> {{ detail_log }}
-            echo "RX_BAD_FAIL"
             fail=1
         else
             echo "PASS: No RX_BAD frames" >> {{ detail_log }}
@@ -1578,7 +1623,6 @@
         if [ $tx_bad_count -gt 0 ]; then
             echo "FAIL: TX_BAD frames detected:" >> {{ detail_log }}
             eval "$CMD_TX_BAD" >> {{ detail_log }}
-            echo "TX_BAD_FAIL"
             fail=1
         else
             echo "PASS: No TX_BAD frames" >> {{ detail_log }}
@@ -1592,7 +1636,6 @@
         if [ $rx_trunc_count -gt 0 ]; then
             echo "FAIL: RX_TRUNCATED frames detected:" >> {{ detail_log }}
             eval "$CMD_RX_TRUNC" >> {{ detail_log }}
-            echo "RX_TRUNCATED_FAIL"
             fail=1
         else
             echo "PASS: No RX_TRUNCATED frames" >> {{ detail_log }}
@@ -1606,7 +1649,6 @@
         if [ $tx_trunc_count -gt 0 ]; then
             echo "FAIL: TX_TRUNCATED frames detected:" >> {{ detail_log }}
             eval "$CMD_TX_TRUNC" >> {{ detail_log }}
-            echo "TX_TRUNCATED_FAIL"
             fail=1
         else
             echo "PASS: No TX_TRUNCATED frames" >> {{ detail_log }}
@@ -1614,7 +1656,11 @@
 
         echo "Summary: RX_BAD=$rx_bad_count TX_BAD=$tx_bad_count RX_TRUNCATED=$rx_trunc_count TX_TRUNCATED=$tx_trunc_count" >> {{ detail_log }}
 
-        [ $fail -eq 0 ] && echo "BAD_FRAMES_PASS"
+        if [ $fail -eq 0 ]; then
+           echo "PASS - Frame integrity - Exp: 0 bad, Cur: 0 bad"
+        else
+           echo "FAIL - Bad frames detected - Exp: 0, Cur: detected"
+        fi
         exit $fail
       register: bad_frames_check
       tags: [phase4, signal]
@@ -1648,25 +1694,25 @@
 
     - name: "[Phase 4] Update Summary (Bad/Truncated Frames)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Bad/Truncated Frames (BAD/TRUNCATED): ' ~ ('FAIL - bad/truncated frames detected, check cables/transceivers' if bad_frames_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: Bad/Truncated Frames (BAD/TRUNCATED): ' + (bad_frames_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase4, signal]
       when: bad_frames_check.rc is defined
 
     - name: "[Phase 4] Analyze PCIe Kernel Errors (dmesg)"
       shell: |
         echo -e "\n--- [Phase 4] PCIe Uncorrectable Errors (dmesg) ---" >> {{ detail_log }}
-        # Check dmesg for "uncorrectable"
         CMD="dmesg | grep -i uncorrectable"
         echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Zero PCIe uncorrectable errors" >> {{ detail_log }}
         errs=$(eval "$CMD" | tail -n 50)
 
         if [ -n "$errs" ]; then
            echo "Found Uncorrectable Errors:" >> {{ detail_log }}
            echo "$errs" >> {{ detail_log }}
-           echo "DMESG_FAIL"
+           echo "FAIL - PCIe errors in dmesg - Exp: 0, Cur: detected"
         else
            echo "No uncorrectable errors found in dmesg." >> {{ detail_log }}
-           echo "DMESG_PASS"
+           echo "PASS - Kernel logs verified - Exp: clean, Cur: clean"
         fi
       register: dmesg_check
       tags: [phase4, pcie]
@@ -1676,7 +1722,6 @@
     - name: "[Phase 4] Analyze ECN Activity"
       shell: |
         echo -e "\n--- [Phase 4] ECN Activity on Active QPs ---" >> {{ detail_log }}
-        # Check active QPs for ECN marks
         CMD="nicctl show rdma queue-pair --state active"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Minimal ECN marking" >> {{ detail_log }}
@@ -1685,10 +1730,10 @@
         if [ -n "$ecn_marks" ]; then
            echo "Active QPs with ECN marks:" >> {{ detail_log }}
            echo "$ecn_marks" >> {{ detail_log }}
-           echo "ECN_WARN"
+           echo "WARN - ECN activity detected - Exp: minimal, Cur: detected"
         else
            echo "No excessive ECN activity detected." >> {{ detail_log }}
-           echo "ECN_PASS"
+           echo "PASS - ECN check - Exp: minimal, Cur: 0"
         fi
       register: ecn_check
       tags: [phase4, performance]
@@ -1698,7 +1743,7 @@
     - name: "[Phase 4] Log dmesg/ECN Warning Diagnostics"
       shell: |
         # Log dmesg warnings
-        if [[ "{{ dmesg_check.stdout }}" == *"DMESG_FAIL"* ]]; then
+        if [[ "{{ dmesg_check.stdout }}" == *"FAIL"* ]]; then
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: PCIe Uncorrectable Errors in dmesg ==="
@@ -1718,7 +1763,7 @@
         fi
 
         # Log ECN warnings
-        if [[ "{{ ecn_check.stdout }}" == *"ECN_WARN"* ]]; then
+        if [[ "{{ ecn_check.stdout }}" == *"WARN"* ]]; then
           {
             echo ""
             echo "=== WARN DIAGNOSTIC: ECN Activity Detected ==="
@@ -1741,13 +1786,13 @@
 
     - name: "[Phase 4] Update Summary (dmesg)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' ~ ('WARN - PCIe errors in dmesg, check hardware' if 'DMESG_FAIL' in dmesg_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: PCIe Uncorrectable Errors (dmesg): ' + (dmesg_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase4, pcie]
       when: dmesg_check.stdout is defined
 
     - name: "[Phase 4] Update Summary (ECN)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: ECN Activity (Active QPs): ' ~ ('WARN - ECN marks detected, check congestion' if 'ECN_WARN' in ecn_check.stdout else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 4: ECN Activity (Active QPs): ' + (ecn_check.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Parse Error', true))] }}"
       tags: [phase4, performance]
       when: ecn_check.stdout is defined
 
@@ -1776,7 +1821,7 @@
           echo "Using rdma text output for QPs" >> {{ detail_log }}
           CMD="rdma res show qp -d"
           echo "CMD: $CMD" >> {{ detail_log }}
-        echo "EXPECT: Active QPs within limits (<100) and no orphans" >> {{ detail_log }}
+          echo "EXPECT: Active QPs within limits (<100) and no orphans" >> {{ detail_log }}
           eval "$CMD" >> {{ detail_log }} 2>&1
 
           # QP Counts from text
@@ -1810,6 +1855,11 @@
              warn=1
         fi
 
+        if [ $warn -eq 0 ]; then
+             echo "PASS - Resources healthy - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/0 orphans"
+        else
+             echo "FAIL - Resource exhaustion - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/Orphans detected"
+        fi
         exit $warn
       register: resource_check
       tags: [phase5, health]
@@ -1858,7 +1908,7 @@
 
     - name: "[Phase 5] Update Summary (Resource Health)"
       set_fact:
-        nic_debug_summary: "{{ nic_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + ('FAIL - high QPs or orphaned procs, clean up' if resource_check.rc != 0 else 'PASS')] }}"
+        nic_debug_summary: "{{ nic_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + (resource_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase5, health]
       when: resource_check.rc is defined
 
