@@ -385,6 +385,14 @@ def analyze_fabric(hostvars):
                         elif l['target'] == hostname and l['target_port'] == ifname:
                             l['rail'] = rid
 
+            # Ingest additional Node JSON artifacts
+            model.devices[hostname]['metadata']['qos'] = vars.get('node_qos', {})
+            model.devices[hostname]['metadata']['counters'] = vars.get('node_counters', {})
+            model.devices[hostname]['metadata']['xcvr'] = vars.get('node_xcvr', {})
+            model.devices[hostname]['metadata']['ports_cfg'] = vars.get('node_ports', {})
+            model.devices[hostname]['metadata']['rdma_stats'] = vars.get('node_rdma_stats', {})
+
+
         # Phase 2: Ingest Switches
         elif 'switch_servers' in group_names:
             role = 'switch'

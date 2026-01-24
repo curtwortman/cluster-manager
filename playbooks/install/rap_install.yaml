@@ -16,7 +16,7 @@
   hosts: node_servers
   become: yes
   vars:
-    local_rap_dir: "{{ playbook_dir }}/rap"
+    local_rap_dir: "{{ playbook_dir }}/../../scripts/rap"
     remote_rap_dir: "/opt/rap"
 
   tasks:

@@ -63,6 +63,79 @@
         ip_info: "{{ (ip_addr_out.stdout | default('[]')) | from_json }}"
         lldp_info: "{{ (lldp_out.stdout | default('{}')) | from_json }}"
 
+    - name: Create Remote Temp Directory (Nodes)
+      file:
+        path: /tmp/fabric_discovery
+        state: directory
+        mode: "0777"
+
+
+    - name: Capture NIC Data (JSON)
+      shell: |
+        nicctl show port statistics --json > /tmp/fabric_discovery/counters.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/counters.json
+        nicctl show qos --json > /tmp/fabric_discovery/qos_config.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/qos_config.json
+        nicctl show port transceiver --json > /tmp/fabric_discovery/xcvr.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/xcvr.json
+        nicctl show port --json > /tmp/fabric_discovery/ports.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/ports.json
+
+        # Capture RDMA LLDP (Parsed to Standard JSON Array via JQ)
+        RDMA_DEVICES=$(ls -1 /sys/class/infiniband/*/device/net/ 2>/dev/null | xargs -n 1 basename | sort -u | tr '\n' ' ')
+        if [ -n "$RDMA_DEVICES" ]; then
+            lldpctl $RDMA_DEVICES -f json | jq -r '[.lldp.interface | (if type=="array" then .[] else . end) | to_entries[] | .key as $k | .value | {local_if: $k, remote_device: (.chassis.name.value // .chassis.name // .chassis["sys-name"].value // .chassis["sys-name"] // .chassis.id.value // .chassis.id), remote_port: (.port.id.value // .port.id // .port.descr.value // .port.descr), remote_desc: (.chassis.descr.value // .chassis.descr), mgmt_ip: (.chassis["mgmt-ip"].value // .chassis["mgmt-ip"]), details: .}]' > /tmp/fabric_discovery/lldp.json 2>/dev/null || echo "[]" > /tmp/fabric_discovery/lldp.json
+        else
+            echo "[]" > /tmp/fabric_discovery/lldp.json
+        fi
+
+        nicctl show dcqcn --json > /tmp/fabric_discovery/dcqcn_cfg.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/dcqcn_cfg.json
+        nicctl show card profile --json > /tmp/fabric_discovery/profile.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/profile.json
+        nicctl show acs --json > /tmp/fabric_discovery/acs_cfg.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/acs_cfg.json
+        rdma statistic -j | jq . > /tmp/fabric_discovery/rdma_stats.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/rdma_stats.json
+      become: yes
+      ignore_errors: yes
+
+    - name: Fetch NIC Data Artifacts
+      fetch:
+        src: "/tmp/fabric_discovery/{{ item }}"
+        dest: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/fabric_discovery/{{ inventory_hostname }}/{{ item }}"
+        flat: yes
+      loop:
+        - counters.json
+        - qos_config.json
+        - xcvr.json
+        - ports.json
+        - lldp.json
+        - dcqcn_cfg.json
+        - profile.json
+        - acs_cfg.json
+        - rdma_stats.json
+
+    - name: Read Captured Node Data
+      slurp:
+        src: "/tmp/fabric_discovery/{{ item }}"
+      register: node_files
+      loop:
+        - counters.json
+        - qos_config.json
+        - xcvr.json
+        - ports.json
+        - lldp.json
+        - dcqcn_cfg.json
+        - profile.json
+        - acs_cfg.json
+        - rdma_stats.json
+      ignore_errors: yes
+
+    - name: Parse Node Data to Facts
+      set_fact:
+        node_counters: "{{ (node_files.results[0].content | b64decode | from_json) if node_files.results[0].content is defined else {} }}"
+        node_qos: "{{ (node_files.results[1].content | b64decode | from_json) if node_files.results[1].content is defined else {} }}"
+        node_xcvr: "{{ (node_files.results[2].content | b64decode | from_json) if node_files.results[2].content is defined else {} }}"
+        node_ports: "{{ (node_files.results[3].content | b64decode | from_json) if node_files.results[3].content is defined else {} }}"
+        node_lldp: "{{ (node_files.results[4].content | b64decode | from_json) if node_files.results[4].content is defined else [] }}"
+        node_dcqcn: "{{ (node_files.results[5].content | b64decode | from_json) if node_files.results[5].content is defined else {} }}"
+        node_profile: "{{ (node_files.results[6].content | b64decode | from_json) if node_files.results[6].content is defined else {} }}"
+        node_acs: "{{ (node_files.results[7].content | b64decode | from_json) if node_files.results[7].content is defined else {} }}"
+        node_rdma_stats: "{{ (node_files.results[8].content | b64decode | from_json) if node_files.results[8].content is defined else {} }}"
+
 - name: Discovery on Switches
   hosts: switch_servers
   gather_facts: no

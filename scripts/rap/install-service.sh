@@ -11,10 +11,23 @@ echo "Installing RAP service..."
 # Ensure scripts are executable
 chmod +x "${SCRIPT_DIR}/dcqcn_cfg.sh"
 chmod +x "${SCRIPT_DIR}/disable_acs.sh"
+chmod +x "${SCRIPT_DIR}/disable_pfc.sh"
+chmod +x "${SCRIPT_DIR}/disable_dcqcn.sh"
 chmod +x "${SCRIPT_DIR}/qos_cfg.sh"
+chmod +x "${SCRIPT_DIR}/qos_cfg_uec.sh"
+chmod +x "${SCRIPT_DIR}/set_ulimits.sh"
 
 # Create service file with correct paths
 SERVICE_FILE="/etc/systemd/system/rap.service"
+
+UEC=${UEC:-true}
+if [ "${UEC}" = "true" ]; then
+  # UEC - disable ACS, PFC, DCQCN; set QoS UEC; set ulimits
+  EXEC_START="/bin/bash -c '/opt/rap/disable_acs.sh && /opt/rap/disable_pfc.sh && /opt/rap/disable_dcqcn.sh && /opt/rap/qos_cfg_uec.sh && /opt/rap/set_ulimits.sh'"
+else
+  # ROCE - disable ACS; set QoS ROCE; set ulimits
+  EXEC_START="/bin/bash -c '/opt/rap/disable_acs.sh  /opt/rap/qos_cfg.sh && /opt/rap/set_ulimits.sh'"
+fi
 
 sudo tee "${SERVICE_FILE}" > /dev/null <<EOF
 [Unit]
@@ -25,7 +38,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash -c '${SCRIPT_DIR}/disable_acs.sh && ${SCRIPT_DIR}/qos_cfg.sh && ${SCRIPT_DIR}/dcqcn_cfg.sh'
+ExecStart=$EXEC_START
 StandardOutput=journal
 StandardError=journal
 Restart=no

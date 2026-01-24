@@ -149,6 +149,7 @@ class FabricValidator:
         self.rail_topo_checks = []
         self.congestion_checks = []
         self.identity_checks = []
+        self.fixation_plan = []
 
         # Pre-process data
         self._build_indices()
@@ -1322,6 +1323,820 @@ class FabricValidator:
             'details': 'ECN thresholds not captured'
         })
 
+    def validate_qos_consistency(self):
+        """
+        Validate QoS Consistency across all nodes.
+        Ensures uniform DCQCN/QoS profiles are applied to all NICs.
+        Ignores device-specific IDs/UUIDs.
+        """
+        self.qos_checks = []
+
+        # Helper to recursively strip identifiers
+        def clean_config(obj):
+            if isinstance(obj, dict):
+                return {
+                    k: clean_config(v)
+                    for k, v in obj.items()
+                    if k not in ['id', 'uuid', 'guid', 'bdf', 'mac_address']
+                }
+            elif isinstance(obj, list):
+                res = [clean_config(x) for x in obj]
+                # Try to sort list to ensure order independence
+                try:
+                    return sorted(res, key=lambda x: json.dumps(x, sort_keys=True))
+                except:
+                    return res
+            else:
+                return obj
+
+        configs = defaultdict(list)
+
+        for host in self.hosts:
+            data = self.model.devices.get(host, {})
+            qos_raw = data.get('metadata', {}).get('qos', {})
+
+            if not qos_raw:
+                configs["MISSING"].append(host)
+                continue
+
+            qos_list = qos_raw.get('nic', qos_raw.get('qos_config', []))
+            if not qos_list:
+                configs["EMPTY"].append(host)
+                continue
+
+            # Extract ports and clean them
+            normalized_list = []
+
+            for nic in qos_list:
+                ports = nic.get('port', [])
+                cleaned_ports = clean_config(ports)
+                normalized_list.append(cleaned_ports)
+
+            # Sort the NICs entries
+            normalized_list.sort(key=lambda x: json.dumps(x, sort_keys=True))
+
+            config_sig = json.dumps(normalized_list, sort_keys=True)
+            configs[config_sig].append(host)
+
+            # Analyze results
+        if not configs:
+            self.qos_checks.append({'status': '⚠️ SKIP', 'details': 'No QoS data found on any host'})
+            return
+
+        sorted_groups = sorted(configs.items(), key=lambda x: len(x[1]), reverse=True)
+        majority_sig, majority_hosts = sorted_groups[0]
+
+        # Helper to get cleaned config for a host
+        def get_host_config(h):
+            data = self.model.devices.get(h, {})
+            qos_raw = data.get('metadata', {}).get('qos', {})
+            qos_list = qos_raw.get('nic', qos_raw.get('qos_config', []))
+            normalized = []
+            for nic in qos_list:
+                cleaned_ports = clean_config(nic.get('port', []))
+                normalized.append(cleaned_ports)
+            normalized.sort(key=lambda x: json.dumps(x, sort_keys=True))
+            return normalized
+
+        majority_config = get_host_config(majority_hosts[0])
+
+        def generate_diff(base, current):
+            # Returns tuple: (summary_string, structured_list)
+            # structured_list = [{'context': 'NIC[0]', 'param': 'DSCP 48', 'maj': '3', 'var': '6'}, ...]
+            diffs = []
+            structured = []
+
+            if len(base) != len(current):
+                msg = f"NIC count mismatch: {len(current)} vs {len(base)}"
+                return msg, [{'context': 'Global', 'param': 'NIC Count', 'maj': len(base), 'var': len(current)}]
+
+            for i, (b_nic, c_nic) in enumerate(zip(base, current)):
+                if len(b_nic) != len(c_nic):
+                    msg = f"NIC[{i}] Port count: {len(c_nic)} vs {len(b_nic)}"
+                    diffs.append(msg)
+                    structured.append({'context': f"NIC[{i}]", 'param': 'Port Count', 'maj': str(len(b_nic)), 'var': str(len(c_nic))})
+                    continue
+
+                for j, (b_port, c_port) in enumerate(zip(b_nic, c_nic)):
+                    ctx = f"NIC[{i}] Port[{j}]"
+
+                    # Check key priorities
+                    b_prio = [x['priority'] for x in b_port.get('no_drop_priorities', [])]
+                    c_prio = [x['priority'] for x in c_port.get('no_drop_priorities', [])]
+                    if b_prio != c_prio:
+                         diffs.append(f"{ctx} Lossless Priorities: {c_prio} (Maj: {b_prio})")
+                         structured.append({'context': ctx, 'param': 'Lossless Priorities', 'maj': str(b_prio), 'var': str(c_prio)})
+
+                    # Check DSCP mappings
+                    b_dscp = {x['dscp']: x['priority'] for x in b_port.get('dscp_priority_mapping', [])}
+                    c_dscp = {x['dscp']: x['priority'] for x in c_port.get('dscp_priority_mapping', [])}
+
+                    mismatched_dscp = []
+                    all_dscps = set(b_dscp.keys()) | set(c_dscp.keys())
+                    sorted_dscps = sorted(all_dscps, key=lambda x: int(x))
+
+                    for d in sorted_dscps:
+                        bp = b_dscp.get(d, 'N/A')
+                        cp = c_dscp.get(d, 'N/A')
+                        if bp != cp:
+                            mismatched_dscp.append(f"DSCP {d}->Prio {cp} (Maj: {bp})")
+                            structured.append({'context': ctx, 'param': f"DSCP {d} Map", 'maj': str(bp), 'var': str(cp)})
+
+                    if mismatched_dscp:
+                        if len(mismatched_dscp) > 3:
+                             diffs.append(f"{ctx} DSCP Mismatch: {'; '.join(mismatched_dscp[:3])} (+{len(mismatched_dscp)-3} more)")
+                        else:
+                             diffs.append(f"{ctx} DSCP Mismatch: {'; '.join(mismatched_dscp)}")
+
+                    # Check PCP mappings
+                    b_pcp = {x['pcp']: x['priority'] for x in b_port.get('pcp_priority_mapping', [])}
+                    c_pcp = {x['pcp']: x['priority'] for x in c_port.get('pcp_priority_mapping', [])}
+                    mismatched_pcp = []
+                    for p in sorted(set(b_pcp.keys()) | set(c_pcp.keys())):
+                         bp = b_pcp.get(p, 'N/A')
+                         cp = c_pcp.get(p, 'N/A')
+                         if bp != cp:
+                             mismatched_pcp.append(f"PCP {p}->{cp} (Maj: {bp})")
+                             structured.append({'context': ctx, 'param': f"PCP {p} Map", 'maj': str(bp), 'var': str(cp)})
+
+                    if mismatched_pcp:
+                        diffs.append(f"{ctx} PCP Mismatch: {'; '.join(mismatched_pcp)}")
+
+                    # Check scheduling
+                    b_sched = b_port.get('scheduling', [])
+                    c_sched = c_port.get('scheduling', [])
+                    if json.dumps(b_sched, sort_keys=True) != json.dumps(c_sched, sort_keys=True):
+                         diffs.append(f"{ctx} scheduling mismatch")
+                         structured.append({'context': ctx, 'param': 'Scheduling', 'maj': 'Ref', 'var': 'Mismatch'})
+
+            if not diffs:
+                return "Unknown difference (structure match)", []
+
+            # Check for uniform mismatch (deduplication for string summary)
+            core_errors = [d.split('] ', 1)[-1] if '] ' in d else d for d in diffs]
+            summary_str = "; ".join(diffs)
+            if len(set(core_errors)) == 1:
+                summary_str = f"All Interfaces: {core_errors[0]}"
+
+            return summary_str, structured
+
+        def generate_diff_summary(base, current):
+            diffs = []
+            if len(base) != len(current):
+                return f"NIC count mismatch: {len(current)} vs {len(base)}"
+
+            for i, (b_nic, c_nic) in enumerate(zip(base, current)):
+                # b_nic and c_nic are lists of ports (from normalized structure)
+                if len(b_nic) != len(c_nic):
+                    diffs.append(f"NIC[{i}] Port count: {len(c_nic)} vs {len(b_nic)}")
+                    continue
+
+                for j, (b_port, c_port) in enumerate(zip(b_nic, c_nic)):
+                    # Check key priorities
+                    b_prio = [x['priority'] for x in b_port.get('no_drop_priorities', [])]
+                    c_prio = [x['priority'] for x in c_port.get('no_drop_priorities', [])]
+                    if b_prio != c_prio:
+                         diffs.append(f"NIC[{i}] Port[{j}] Lossless Priorities: {c_prio} (Maj: {b_prio})")
+
+                    # Check DSCP mappings (Focus on differences)
+                    b_dscp = {x['dscp']: x['priority'] for x in b_port.get('dscp_priority_mapping', [])}
+                    c_dscp = {x['dscp']: x['priority'] for x in c_port.get('dscp_priority_mapping', [])}
+
+                    # Check for key DSCP values or just different keys
+                    mismatched_dscp = []
+                    all_dscps = set(b_dscp.keys()) | set(c_dscp.keys())
+                    for d in sorted(all_dscps, key=lambda x: int(x)):
+                        bp = b_dscp.get(d, 'N/A')
+                        cp = c_dscp.get(d, 'N/A')
+                        if bp != cp:
+                            mismatched_dscp.append(f"DSCP {d}->Prio {cp} (Maj: {bp})")
+                    if mismatched_dscp:
+                        # Limit output length
+                        if len(mismatched_dscp) > 3:
+                            diffs.append(f"NIC[{i}] Port[{j}] DSCP Mismatch: {'; '.join(mismatched_dscp[:3])} (+{len(mismatched_dscp)-3} more)")
+                        else:
+                            diffs.append(f"NIC[{i}] Port[{j}] DSCP Mismatch: {'; '.join(mismatched_dscp)}")
+
+                    # Check PCP mappings
+                    b_pcp = {x['pcp']: x['priority'] for x in b_port.get('pcp_priority_mapping', [])}
+                    c_pcp = {x['pcp']: x['priority'] for x in c_port.get('pcp_priority_mapping', [])}
+                    mismatched_pcp = []
+                    for p in sorted(set(b_pcp.keys()) | set(c_pcp.keys())):
+                         bp = b_pcp.get(p, 'N/A')
+                         cp = c_pcp.get(p, 'N/A')
+                         if bp != cp:
+                             mismatched_pcp.append(f"PCP {p}->{cp} (Maj: {bp})")
+                    if mismatched_pcp:
+                        diffs.append(f"NIC[{i}] Port[{j}] PCP Mismatch: {'; '.join(mismatched_pcp)}")
+
+                    # Check scheduling
+                    b_sched = b_port.get('scheduling', [])
+                    c_sched = c_port.get('scheduling', [])
+                    if json.dumps(b_sched, sort_keys=True) != json.dumps(c_sched, sort_keys=True):
+                         diffs.append(f"NIC[{i}] Port[{j}] scheduling mismatch")
+
+            if not diffs:
+                return "Unknown difference (structure match)"
+
+            # Check for uniform mismatch
+            core_errors = [d.split('] ', 1)[-1] if '] ' in d else d for d in diffs]
+            if len(set(core_errors)) == 1:
+                return f"All Interfaces: {core_errors[0]}"
+
+            return "; ".join(diffs)
+
+        if len(configs) == 1:
+             self.qos_checks.append({
+                 'check': 'QoS Configuration',
+                 'status': '✅ PASS',
+                 'details': f"Consistent across {len(majority_hosts)} nodes"
+             })
+        else:
+             self.qos_checks.append({
+                 'check': 'QoS Configuration',
+                 'status': '❌ FAIL',
+                 'details': f"Inconsistent QoS Detected! Found {len(configs)} configuration groups."
+             })
+
+             for i, (sig, hosts) in enumerate(sorted_groups):
+                 label = "Majority" if i == 0 else f"Variant {i}"
+                 status = "✅" if i == 0 else "❌"
+                 if sig == "MISSING":
+                     label = "Missing Data"
+                     status = "⚠️"
+                     diff_details = "Data not captured"
+                 elif sig == "EMPTY":
+                     label = "Empty Config"
+                     status = "⚠️"
+                     diff_details = "Config is empty"
+                 else:
+                     # Calculate diff against majority
+                     if i == 0:
+                         diff_details = "Golden Reference"
+                         diff_struct = []
+                     else:
+                         current_config = get_host_config(hosts[0])
+                         diff_details, diff_struct = generate_diff(majority_config, current_config)
+
+                 self.qos_checks.append({
+                     'group': label,
+                     'status': status,
+                     'count': len(hosts),
+                     'hosts': hosts,
+                     'details': diff_details,
+                     'diff_data': diff_struct
+                 })
+
+                 # If variant, generate fix plan
+                 if i > 0:
+                     for h in hosts:
+                         self.fixation_plan.append({
+                             'node': h,
+                             'action': 'QOS_MISMATCH',
+                             'desc': f"QoS config mismatch on {h}. Align with majority configuration (e.g. {majority_hosts[0]})"
+                         })
+
+    def validate_dcqcn_consistency(self):
+        self.dcqcn_checks = []
+
+        # Helper to recursively strip identifiers
+        def clean_config(obj):
+            if isinstance(obj, dict):
+                return {
+                    k: clean_config(v)
+                    for k, v in obj.items()
+                    if k not in ['id', 'uuid', 'guid', 'bdf', 'mac_address', 'lif']
+                }
+            elif isinstance(obj, list):
+                res = [clean_config(x) for x in obj]
+                # Try to sort list to ensure order independence
+                try:
+                    return sorted(res, key=lambda x: json.dumps(x, sort_keys=True))
+                except:
+                    return res
+            else:
+                return obj
+
+        configs = defaultdict(list)
+
+        # 1. Load Data
+        host_configs = {} # Cache for diff generation
+
+        for host in self.hosts:
+             cfg_path = os.path.join(self.output_dir, host, "dcqcn_cfg.json")
+             if not os.path.exists(cfg_path):
+                 configs["MISSING"].append(host)
+                 continue
+
+             try:
+                 with open(cfg_path, 'r') as f:
+                     raw_data = json.load(f)
+             except Exception:
+                 configs["ERROR"].append(host)
+                 continue
+
+             if not raw_data or 'nic' not in raw_data:
+                 configs["EMPTY"].append(host)
+                 continue
+
+             # normalize
+             nics = raw_data.get('nic', [])
+             cleaned_nics = clean_config(nics)
+             # Sort NICs (maybe by name inside inner lists? clean_config sorts lists)
+
+             config_sig = json.dumps(cleaned_nics, sort_keys=True)
+             configs[config_sig].append(host)
+             host_configs[host] = cleaned_nics
+
+        if not configs:
+            self.dcqcn_checks.append({'status': '⚠️ SKIP', 'details': 'No DCQCN data found'})
+            return
+
+        sorted_groups = sorted(configs.items(), key=lambda x: len(x[1]), reverse=True)
+        majority_sig, majority_hosts = sorted_groups[0]
+
+        majority_config = host_configs.get(majority_hosts[0], [])
+
+        def generate_dcqcn_diff(base, current):
+            diffs = []
+            structured = []
+
+            # Base/Current are lists of NICs
+            if len(base) != len(current):
+                return f"NIC count: {len(current)} vs {len(base)}", [{'context': 'Global', 'param': 'NIC Count', 'maj': len(base), 'var': len(current)}]
+
+            for i, (b_nic, c_nic) in enumerate(zip(base, current)):
+                # Each NIC has 'roce_device' list
+                b_devs = b_nic.get('roce_device', [])
+                c_devs = c_nic.get('roce_device', [])
+
+                if len(b_devs) != len(c_devs):
+                    ctx = f"NIC[{i}]"
+                    diffs.append(f"{ctx} RoCE Dev Count: {len(c_devs)} vs {len(b_devs)}")
+                    structured.append({'context': ctx, 'param': 'RoCE Device Count', 'maj': len(b_devs), 'var': len(c_devs)})
+                    continue
+
+                for j, (b_dev, c_dev) in enumerate(zip(b_devs, c_devs)):
+                    dev_name = b_dev.get('name', f"dev_{j}")
+                    ctx = f"NIC[{i}] {dev_name}"
+
+                    b_prof = b_dev.get('dcqcn_profile', [])
+                    c_prof = c_dev.get('dcqcn_profile', [])
+
+                    if not b_prof or not c_prof:
+                         # Handle empty profile
+                         if b_prof != c_prof:
+                             diffs.append(f"{ctx} Profile Missing")
+                         continue
+
+                    # Usually one profile per device?
+                    b_p = b_prof[0]
+                    c_p = c_prof[0]
+
+                    # Compare keys
+                    all_keys = set(b_p.keys()) | set(c_p.keys())
+                    for k in sorted(all_keys):
+                        # skip ignored keys if any remained
+                        if k in ['id']: continue
+
+                        bv = b_p.get(k, 'N/A')
+                        cv = c_p.get(k, 'N/A')
+                        if bv != cv:
+                             diffs.append(f"{ctx} {k}: {cv} (Maj: {bv})")
+                             structured.append({'context': ctx, 'param': k, 'maj': str(bv), 'var': str(cv)})
+
+            if not diffs:
+                return "Unknown difference", []
+
+            # Dedup
+            core_errors = [d.split('] ', 1)[-1] if '] ' in d else d for d in diffs]
+            summary_str = "; ".join(diffs)
+            if len(set(core_errors)) == 1:
+                summary_str = f"All Interfaces: {core_errors[0]}"
+
+            return summary_str, structured
+
+        if len(configs) == 1:
+             self.dcqcn_checks.append({
+                 'check': 'DCQCN Configuration',
+                 'status': '✅ PASS',
+                 'details': f"Consistent across {len(majority_hosts)} nodes"
+             })
+        else:
+             self.dcqcn_checks.append({
+                 'check': 'DCQCN Configuration',
+                 'status': '❌ FAIL',
+                 'details': f"Inconsistent DCQCN! Found {len(configs)} groups."
+             })
+
+             for i, (sig, hosts) in enumerate(sorted_groups):
+                 label = "Majority" if i == 0 else f"Variant {i}"
+                 status = "✅" if i == 0 else "❌"
+
+                 if sig in ["MISSING", "ERROR", "EMPTY"]:
+                     diff_details = f"Issue: {sig}"
+                     diff_struct = []
+                     status = "⚠️"
+                 else:
+                     if i == 0:
+                         diff_details = "Golden Reference"
+                         diff_struct = []
+                     else:
+                         curr = host_configs.get(hosts[0], [])
+                         diff_details, diff_struct = generate_dcqcn_diff(majority_config, curr)
+
+                 self.dcqcn_checks.append({
+                     'group': label,
+                     'status': status,
+                     'count': len(hosts),
+                     'hosts': hosts,
+                     'details': diff_details,
+                     'diff_data': diff_struct
+                 })
+
+
+    def validate_pfc_consistency(self):
+        self.pfc_checks = []
+
+        # ----------------------------------------------------------------------
+        # 1. Node PFC Check
+        # ----------------------------------------------------------------------
+        node_configs = defaultdict(list)
+        node_cache = {}
+
+        for host in self.hosts:
+             # Load qos_config.json directly
+             cfg_path = os.path.join(self.output_dir, host, "qos_config.json")
+             cfg = []
+             if os.path.exists(cfg_path):
+                 try:
+                     with open(cfg_path, 'r') as f:
+                         # 'nic' key contains the list
+                         data = json.load(f)
+                         cfg = data.get('nic', [])
+                 except:
+                     pass
+
+             if not cfg:
+                 node_configs["MISSING"].append(host)
+                 continue
+
+             # Extract No-Drop Priorities Signature
+             # We want to know if *any* port has different settings, or generally what the setting is.
+             # Signature format: "NIC[0]:[3,7]; NIC[1]:[3]"
+
+             sigs = []
+             for i, nic in enumerate(cfg):
+                 for j, port in enumerate(nic.get('port', [])):
+                     prio_list = sorted([x['priority'] for x in port.get('no_drop_priorities', [])], key=lambda x: int(x))
+                     sigs.append(f"NIC[{i}] Port[{j}]: {prio_list}")
+
+             full_sig = "; ".join(sigs)
+             node_configs[full_sig].append(host)
+             node_cache[host] = sigs # List of strings
+
+        if not node_configs:
+             self.pfc_checks.append({'scope': 'Node', 'status': '⚠️ SKIP', 'details': 'No Node PFC data found'})
+        else:
+             sorted_nodes = sorted(node_configs.items(), key=lambda x: len(x[1]), reverse=True)
+
+             if len(node_configs) == 1:
+                  self.pfc_checks.append({
+                      'check': 'Node PFC Configuration',
+                      'scope': 'Node',
+                      'status': '✅ PASS',
+                      'details': f"Consistent across {len(self.hosts)} nodes"
+                  })
+             else:
+                  self.pfc_checks.append({
+                      'check': 'Node PFC Configuration',
+                      'scope': 'Node',
+                      'status': '❌ FAIL',
+                      'details': f"Inconsistent Node PFC! Found {len(node_configs)} groups."
+                  })
+
+                  maj_sig, maj_hosts = sorted_nodes[0]
+                  maj_data = node_cache.get(maj_hosts[0], [])
+
+                  for i, (sig, hosts) in enumerate(sorted_nodes):
+                      label = "Majority" if i == 0 else f"Variant {i}"
+                      status = "✅" if i == 0 else "❌"
+
+                      diff_struct = []
+                      diff_details = ""
+
+                      if i == 0:
+                          diff_details = "Golden Reference"
+                      elif sig == "MISSING":
+                          status = "⚠️"
+                          diff_details = "Missing Data"
+                      else:
+                          # Generate Diff
+                          curr_data = node_cache.get(hosts[0], [])
+                          # Compare lists of "NIC[0] Port[0]: ['3']"
+                          # Simple line-by-line mismatch check
+                          for md, cd in zip(maj_data, curr_data):
+                               if md != cd:
+                                   # parsing "NIC[0] Port[0]: ['3']"
+                                   # We want structured: Context, Param (PFC), Maj, Var
+                                   try:
+                                       ctx, val = cd.split(': ', 1)
+                                       _, maj_val = md.split(': ', 1)
+                                       diff_struct.append({
+                                           'context': ctx,
+                                           'param': 'Lossless Priorities',
+                                           'maj': maj_val,
+                                           'var': val
+                                       })
+                                   except:
+                                       diff_struct.append({'context': 'ParseError', 'param': 'PFC', 'maj': md, 'var': cd})
+
+                          if not diff_struct and len(maj_data) != len(curr_data):
+                               diff_struct.append({'context': 'Global', 'param': 'Port Count', 'maj': len(maj_data), 'var': len(curr_data)})
+
+                      self.pfc_checks.append({
+                          'group': label,
+                          'scope': 'Node',
+                          'status': status,
+                          'count': len(hosts),
+                          'hosts': hosts,
+                          'details': diff_details,
+                          'diff_data': diff_struct
+                      })
+
+        # ----------------------------------------------------------------------
+        # 2. Switch PFC Check
+        # ----------------------------------------------------------------------
+        switch_configs = defaultdict(list)
+        switch_cache = {}
+
+        # Identify switches from model
+        switches = [d for d, info in self.model.devices.items() if info.get('role', '').lower() in ['leaf', 'spine', 'superspine', 'super-spine']]
+
+        for sw in switches:
+            path = os.path.join(self.output_dir, sw, 'pfc_config.json')
+            if not os.path.exists(path):
+                switch_configs["MISSING"].append(sw)
+                continue
+
+            try:
+                with open(path, 'r') as f:
+                    data = json.load(f) # List of dicts {interface, admin_mode, priority}
+            except:
+                switch_configs["ERROR"].append(sw)
+                continue
+
+            # Normalize: Sort by interface (numeric sort preferred but alpha ok for consistency check)
+            # We want to detect "Disabled" vs "Enabled" mainly
+            # Signature: "Ethernet0:Disabled:N/A; ..."
+            if not data:
+                switch_configs["EMPTY"].append(sw)
+                continue
+
+            sigs = []
+            # We only care about consistency, so exact string match of whole config is fine
+            # But let's verify if order is issues.
+            # Assuming 'data' is list of interfaces.
+
+            # Helper to extract numeric for sort
+            def text_sort(k): return k.get('interface', '')
+
+            sorted_data = sorted(data, key=text_sort)
+
+            # Create a compressed signature
+            # Optimization: If ALL are Disabled, sig="ALL:Disabled"
+            all_disabled = all(x.get('admin_mode') == 'Disabled' for x in sorted_data)
+            if all_disabled:
+                sig = "ALL PORTS: Disabled"
+            else:
+                # Detailed sig
+                sig_parts = []
+                for x in sorted_data:
+                    # Filter out purely N/A or default? No, explicit is better.
+                    # Just keep enabled ones?
+                    if x.get('admin_mode') == 'Enabled':
+                        sig_parts.append(f"{x['interface']}:Enabled:{x.get('priority','N/A')}")
+
+                if not sig_parts:
+                     # Should have been caught by all_disabled unless 'Enabled' but no priority?
+                     sig = "All Disabled (Anomaly)"
+                else:
+                     sig = "; ".join(sig_parts)
+
+            switch_configs[sig].append(sw)
+            switch_cache[sw] = sorted_data
+
+        if not switches:
+             pass # No switches in topo
+        elif not switch_configs:
+             self.pfc_checks.append({'scope': 'Switch', 'status': '⚠️ SKIP', 'details': 'No Switch PFC data found'})
+        else:
+             sorted_sw = sorted(switch_configs.items(), key=lambda x: len(x[1]), reverse=True)
+
+             if len(switch_configs) == 1:
+                  self.pfc_checks.append({
+                      'check': 'Switch PFC Configuration',
+                      'scope': 'Switch',
+                      'status': '✅ PASS',
+                      'details': f"Consistent across {len(switches)} switches"
+                  })
+             else:
+                  self.pfc_checks.append({
+                      'check': 'Switch PFC Configuration',
+                      'scope': 'Switch',
+                      'status': '❌ FAIL',
+                      'details': f"Inconsistent Switch PFC! Found {len(switch_configs)} groups."
+                  })
+
+                  maj_sig, maj_hosts = sorted_sw[0]
+                  # For diff, we need the full objects
+                  maj_data = {x['interface']: x for x in switch_cache.get(maj_hosts[0], [])} # Dict for lookup
+
+                  for i, (sig, hosts) in enumerate(sorted_sw):
+                      label = "Majority" if i == 0 else f"Variant {i}"
+                      status = "✅" if i == 0 else "❌"
+                      diff_struct = []
+                      diff_details = ""
+
+                      if i == 0:
+                          diff_details = "Golden Reference"
+                      elif sig in ["MISSING", "ERROR", "EMPTY"]:
+                           status = "⚠️"
+                           diff_details = sig
+                      else:
+                           curr_data = switch_cache.get(hosts[0], [])
+                           for item in curr_data:
+                               iface = item.get('interface')
+                               maj_item = maj_data.get(iface)
+
+                               if not maj_item:
+                                   diff_struct.append({'context': iface, 'param': 'Existence', 'maj': 'Missing', 'var': 'Present'})
+                                   continue
+
+                               # Compare fields
+                               m_admin = maj_item.get('admin_mode')
+                               c_admin = item.get('admin_mode')
+                               m_prio = maj_item.get('priority')
+                               c_prio = item.get('priority')
+
+                               if m_admin != c_admin:
+                                   diff_struct.append({'context': iface, 'param': 'Admin Mode', 'maj': m_admin, 'var': c_admin})
+                               if m_prio != c_prio:
+                                    diff_struct.append({'context': iface, 'param': 'Priority', 'maj': m_prio, 'var': c_prio})
+
+                      self.pfc_checks.append({
+                          'group': label,
+                          'scope': 'Switch',
+                          'status': status,
+                          'count': len(hosts),
+                          'hosts': hosts,
+                          'details': diff_details,
+                          'diff_data': diff_struct
+                      })
+
+    def validate_cross_layer_consistency(self):
+        """
+        Verify consistency across fabric layers (Node <-> Switch).
+        Currently focuses on PFC handshake consistency.
+        """
+        self.cross_layer_checks = []
+
+        # 1. Build a map of Host Interface -> Switch Interface
+        # LinkID: "Host:Eth0<->Switch:Eth1"
+
+        # We need to look at self.model.links
+        for link in self.model.links:
+            # Check if this is a Host-Switch link
+            src = link['source']
+
+            dst = link['target']
+
+            # Identify which is host and which is switch
+            # We assume hosts are in self.hosts (list of hostnames)
+            # Switches are in self.model.devices with role leaf/spine
+
+            host = None
+            switch = None
+            host_port = None
+            switch_port = None
+
+            if src in self.hosts:
+                host, host_port = src, link['source_port']
+                switch, switch_port = dst, link['target_port']
+            elif dst in self.hosts:
+                host, host_port = dst, link['target_port']
+                switch, switch_port = src, link['source_port']
+
+            if not host or not switch:
+                continue # Link between switches or unknown devices
+
+            # Only care about Leaf switches for host connections usually
+            sw_info = self.model.devices.get(switch, {})
+            if sw_info.get('role', '').lower() not in ['leaf', 'tor']:
+                 continue
+
+            # Load Host Config (Lossless Priorities)
+            # We need to map 'host_port' (e.g. eth0) to the specific NIC config
+            # 'qos_config.json' structure: nic -> port -> name/interface?
+            # Usually host ports in links are 'roce0', 'enp1s0f0' etc.
+            # qos_config.json ports have 'name' or we rely on order?
+            # Let's try to match by name if possible, or Order?
+            # fabric_discovery normalize_port might have changed names.
+
+            # Optimization: Load Node Config ONCE per host?
+            # For now, just load here, premature optimization.
+
+            host_pfc_prios = []
+
+            # Load qos_config
+            cfg_path = os.path.join(self.output_dir, host, "qos_config.json")
+            if os.path.exists(cfg_path):
+                try:
+                    with open(cfg_path, 'r') as f:
+                         data = json.load(f)
+                         # Search all ports in all nics for matching name
+                         for nic in data.get('nic', []):
+                             for port in nic.get('port', []):
+                                 # We need to know if this 'port' corresponds to 'host_port'
+                                 # Currently fabric_discovery uses interface name.
+                                 # qos_config usually has 'interface_name' or similar?
+                                 # Looking at previous view, it has "name": "enp225s0f0np0" etc?
+                                 # Actually the snippets showed 'no_drop_priorities' lists but not the key for name
+                                 # Let's assume there is a name match or if single NIC, it's easy.
+                                 # Fallback: Assume if 'host_port' matches or if we just verify ALL host ports
+                                 # against their connected peers.
+
+                                 # Use naive approach: Get ANY enabled priority on host and check if switch matches.
+                                 # Refined: qos_config doesn't explicitly link to 'EthernetX' of switch obviously.
+                                 # But 'link' obj does.
+
+                                 # Let's look for 'name' in port obj
+                                 p_name = port.get('name', '')
+                                 if not p_name and 'interface' in port: p_name = port['interface']
+
+                                 # normalize host_port (remove logical sub-interfaces?)
+                                 if p_name == host_port or not p_name:
+                                      # Match! (or blind match if no name)
+                                      host_pfc_prios = sorted([x['priority'] for x in port.get('no_drop_priorities', [])], key=lambda x: int(x))
+                except:
+                    pass
+
+            # Load Switch Config (PFC priority)
+            switch_pfc_enabled = []
+            sw_cfg_path = os.path.join(self.output_dir, switch, 'pfc_config.json')
+            if os.path.exists(sw_cfg_path):
+                 try:
+                      with open(sw_cfg_path, 'r') as f:
+                           sw_data = json.load(f)
+                           # Find item for switch_port (e.g. Ethernet12)
+                           for item in sw_data:
+                               if item.get('interface') == switch_port:
+                                   if item.get('admin_mode') == 'Enabled':
+                                       # Priority might be "3" or "3,4" string?
+                                       p = item.get('priority', 'N/A')
+                                       if p != 'N/A':
+                                            switch_pfc_enabled = p.split(',') # simplified
+                 except:
+                      pass
+
+            # Comparison
+            # 1. If Host has Lossless Prio X, Switch must have Prio X enabled.
+            # 2. If Host has NO Lossless, Switch should ideally be Disabled or irrelevant (but not unsafe).
+
+            # Status:
+            # PASS: Match
+            # FAIL: Host Enabled, Switch Disabled
+            # WARN: Host Disabled, Switch Enabled (Mismatch but not drop-inducing for lossless flows that don't exist)
+
+            status = "✅ PASS"
+            issues = []
+
+            for hp in host_pfc_prios:
+                if hp not in switch_pfc_enabled:
+                    status = "❌ FAIL"
+                    issues.append(f"Host expects Prio {hp}, Switch Disabled")
+
+            if not host_pfc_prios and switch_pfc_enabled:
+                 status = "⚠️ WARN"
+                 issues.append(f"Host Lossy, Switch has PFC {switch_pfc_enabled}")
+
+            if status != "✅ PASS":
+                 self.cross_layer_checks.append({
+                     'host': host,
+                     'host_port': host_port,
+                     'switch': switch,
+                     'switch_port': switch_port,
+                     'status': status,
+                     'host_cfg': str(host_pfc_prios),
+                     'switch_cfg': str(switch_pfc_enabled),
+                     'details': "; ".join(issues)
+                 })
+
+        # Summary verification
+        if not self.cross_layer_checks:
+             self.cross_layer_checks.append({'status': '✅ PASS', 'details': 'All Node-Switch links consistent'})
+
+
     def run_all_checks(self):
         """Execute all validation modules."""
         self.validate_leaf_spine()
@@ -1335,6 +2150,10 @@ class FabricValidator:
         self.validate_node_identity() # NEW: Identity/SSD Swap Check
         self.validate_leaf_host_ip() # NEW: Netplan/IP Alignment Check
         self.validate_historical_integrity() # NEW: Baseline Comparison
+        self.validate_qos_consistency() # NEW: QoS Check
+        self.validate_dcqcn_consistency() # NEW: DCQCN Check
+        self.validate_pfc_consistency() # NEW: PFC Check
+        self.validate_cross_layer_consistency() # NEW: Cross-Layer Check
         self.audit_congestion_management() # NEW
         self.analyze_minimum_graph_difference() # NEW
 
@@ -1363,6 +2182,10 @@ class FabricValidator:
             'identity_checks': getattr(self, 'identity_checks', []),
             'ip_checks': getattr(self, 'ip_checks', []),
             'history_checks': getattr(self, 'history_checks', []),
+            'qos_checks': getattr(self, 'qos_checks', []),
+            'dcqcn_checks': getattr(self, 'dcqcn_checks', []),
+            'pfc_checks': getattr(self, 'pfc_checks', []),
+            'cross_layer_checks': getattr(self, 'cross_layer_checks', []),
             'rail_topo_checks': getattr(self, 'rail_topo_checks', []),
             'fixation_plan': getattr(self, 'fixation_plan', []),
             'mgd_data': getattr(self, 'mgd_data', {}),

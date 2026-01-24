@@ -150,6 +150,10 @@ class ValidationData:
         self.ip_checks = data.get('ip_checks', [])
         self.congestion_checks = data.get('congestion_checks', [])
         self.rail_topo_checks = data.get('rail_topo_checks', [])
+        self.qos_checks = data.get('qos_checks', [])
+        self.dcqcn_checks = data.get('dcqcn_checks', [])
+        self.pfc_checks = data.get('pfc_checks', [])
+        self.cross_layer_checks = data.get('cross_layer_checks', [])
 
 # ==============================================================================
 # Report Generators
@@ -1321,20 +1325,39 @@ def generate_validation_report(model, validation, output_dir):
     temp_violations_count = len(temp_violations)
     temp_status = "✅ PASS" if temp_violations_count == 0 else f"⚠️ WARN ({temp_violations_count})"
 
-    content += "| Check Category | Status | Pass | Warn | Fail | Details |\n"
-    content += "|---|---|---|---|---|---|\n"
-    content += f"| Physical Layer (Speed, FEC, Errors) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} | See [Physical Layer Validation](#physical-layer-validation) |\n"
-    content += f"| Missing Links | {missing_links_status} | - | - | {missing_links_total} | See [Missing Links](#missing-links) |\n"
-    content += f"| Cable Swap Detection | {swap_status} | - | - | {len(swap_issues)} | See [Cable Swap Analysis](#cable-swap-analysis) |\n"
-    content += f"| Architecture & Rail Topology | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} | See [Rail Topology](#rail-topology) |\n"
-    content += f"| Topology Consistency (Graph Rules) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} | See [Topology Consistency](#topology-consistency) |\n"
-    content += f"| Rail Balance Analysis | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} | See [Rail Balance Analysis](#rail-balance-analysis) |\n"
-    content += f"| Capacity & Oversubscription | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} | See [Capacity & Oversubscription](#capacity--oversubscription) |\n"
-    content += f"| IP Configuration (RDMA/BDF) | {config_status} | - | {len(config_issues)} | - | See [IP Configuration](#ip-configuration) |\n"
-    content += f"| Leaf-Host IP Pattern | {ip_status} | - | - | {ip_failures} | See [Leaf-Host IP Pattern](#leaf-host-ip-pattern) |\n"
-    content += f"| BGP Routing Sessions | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} | See [BGP Configuration](#bgp-configuration) |\n"
-    content += f"| Temperature Violations | {temp_status} | - | {temp_violations_count} | - | See [Temperature Violations](#temperature-violations) |\n"
-    content += f"| Congestion Audit (DCQCN) | {congestion_status} | - | {congestion_total} | - | See [Congestion Audit](#congestion-audit) |\n"
+    # QoS Status
+    # Count only Variant groups that failed (exclude summary item)
+    qos_fail_items = [c for c in getattr(validation, 'qos_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
+    qos_fail = len(qos_fail_items)
+    qos_status = "✅ PASS" if qos_fail == 0 else f"❌ FAIL"
+
+    # DCQCN Status
+    dcqcn_fail_items = [c for c in getattr(validation, 'dcqcn_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
+    dcqcn_fail = len(dcqcn_fail_items)
+    dcqcn_status = "✅ PASS" if dcqcn_fail == 0 else f"❌ FAIL"
+
+    # PFC Status
+    pfc_fail_items = [c for c in getattr(validation, 'pfc_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
+    pfc_fail = len(pfc_fail_items)
+    pfc_status = "✅ PASS" if pfc_fail == 0 else f"❌ FAIL"
+
+    content += "| Check Category | Status | Pass | Warn | Fail |\n"
+    content += "|---|---|---|---|---|\n"
+    content += f"| [Physical Layer (Speed, FEC, Errors)](#physical-layer-validation) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} |\n"
+    content += f"| [Missing Links](#missing-links) | {missing_links_status} | - | - | {missing_links_total} |\n"
+    content += f"| [Cable Swap Detection](#cable-swap-analysis) | {swap_status} | - | - | {len(swap_issues)} |\n"
+    content += f"| [Architecture & Rail Topology](#architecture--rail-topology) | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} |\n"
+    content += f"| [Topology Consistency (Graph Rules)](#topology-consistency) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} |\n"
+    content += f"| [Rail Balance Analysis](#rail-balance-analysis) | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} |\n"
+    content += f"| [Capacity & Oversubscription](#capacity--oversubscription) | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} |\n"
+    content += f"| [IP Configuration (RDMA/BDF)](#ip-configuration) | {config_status} | - | {len(config_issues)} | - |\n"
+    content += f"| [Leaf-Host IP Pattern](#leaf-host-ip-pattern) | {ip_status} | - | - | {ip_failures} |\n"
+    content += f"| [BGP Routing Sessions](#bgp-configuration) | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} |\n"
+    content += f"| [Temperature Violations](#temperature-violations) | {temp_status} | - | {temp_violations_count} | - |\n"
+    content += f"| [Switch Congestion (ECN/WRED)](#congestion-audit-dcqcn) | {congestion_status} | - | {congestion_total} | - |\n"
+    content += f"| [QoS Configuration Consistency](#qos-configuration-check) | {qos_status} | - | - | {qos_fail} |\n"
+    content += f"| [Node DCQCN Config](#dcqcn-configuration-check) | {dcqcn_status} | - | - | {dcqcn_fail} |\n"
+    content += f"| [PFC Configuration Consistency](#pfc-configuration-consistency) | {pfc_status} | - | - | {pfc_fail} |\n"
     content += "\n"
 
     content += "### Rail Status Summary\n\n"
@@ -1658,8 +1681,261 @@ def generate_validation_report(model, validation, output_dir):
         content += "|---|---|---|\n"
         for c in validation.congestion_checks:
             content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+        content += "\n"
     else:
         content += "✅ **No available data for audit**\n"
+        content += "\n"
+
+    # ------------------------------------------
+    # Section: QoS Configuration
+    # ------------------------------------------
+    content += "### QoS Configuration Check\n\n"
+    if getattr(validation, 'qos_checks', []):
+        content += "Consistency check of QoS/DCQCN configurations across all nodes.\n\n"
+
+        # Check overall status
+        failed = [c for c in validation.qos_checks if '❌' in c.get('status', '')]
+        if failed:
+             content += "> [!CAUTION]\n"
+             content += "> **Inconsistent QoS Profiles**: Different nodes have different QoS settings. This can lead to unpredictable traffic handling and congestion control issues.\n\n"
+
+        content += "| Group/Check | Status | Count | Details |\n"
+        content += "|---|---|---|---|\n\n"
+        # QoS Check Special Handling
+        qos_summary_rows = []
+        qos_diff_rows = []
+
+        for c in validation.qos_checks:
+            # Handle Group variants
+            if 'group' in c:
+                row_name = c['group']
+                status = ""
+                count = c.get('count', 0)
+
+                # Summary Table Logic
+                host_list_str = ""
+                if 'hosts' in c and c['hosts']:
+                    host_list_str = "<br>".join(c['hosts'])
+                else:
+                    host_list_str = f"Example: {c.get('example_host', 'N/A')}"
+
+                qos_summary_rows.append(f"| {row_name} | {count} | {host_list_str} |")
+
+                # Diff Table Logic
+                if 'diff_data' in c and c['diff_data']:
+                    # c['diff_data'] is a list of dicts: {'context':..., 'param':..., 'maj':..., 'var':...}
+                    # We might want to deduplicate here too if there are too many rows?
+                    # For now, listing them all is accurate.
+
+                    # Heuristic: If "All Interfaces" was detected in the summary string, maybe we collapse?
+                    # The analyzer summary string logic handles that "All Interfaces" text for the legacy view.
+                    # For this table, let's group by Param+Values to avoid spanning 100 rows if they are all same mismatch.
+
+                    # Dedup Logic for Table
+                    dedupped_diffs = {} # Key=(Param,Maj,Var) -> List of Contexts
+
+                    for d in c['diff_data']:
+                         key = (d['param'], d['maj'], d['var'])
+                         ctx = d['context']
+                         if key not in dedupped_diffs:
+                             dedupped_diffs[key] = []
+                         dedupped_diffs[key].append(ctx)
+
+                    for (param, maj, var), contexts in dedupped_diffs.items():
+                        # If contexts contain all NICs/Ports, we can simplify
+                        # For now, just truncating list if distinct
+                        if len(contexts) > 5:
+                            ctx_str = "All/Multiple"
+                        else:
+                            ctx_str = "<br>".join(contexts)
+
+                        qos_diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
+
+            else:
+                # Main check, just general status
+                content += f"| {c.get('check', 'QoS Check')} | {c['status']} | - | {c['details']} |\n"
+
+        if qos_summary_rows:
+            content += "\n#### Configuration Groups\n"
+            content += "| Group | Count | Hosts |\n"
+            content += "|---|---|---|\n"
+            content += "\n".join(qos_summary_rows)
+            content += "\n"
+
+        if qos_diff_rows:
+            content += "\n#### Configuration Differences\n"
+            content += "| Variant Group | Scope | Parameter | Majority Value | Variant Value |\n"
+            content += "|---|---|---|---|---|\n"
+            content += "\n".join(qos_diff_rows)
+            content += "\n"
+
+        # ----------------------------------------------------------------------
+        # DCQCN Configuration Check
+        # ----------------------------------------------------------------------
+        content += "\n### DCQCN Configuration Check\n\n"
+        content += "Consistency check of DCQCN (Congestion Control) profiles across all nodes.\n\n"
+
+        failed_dcqcn = [c for c in validation.dcqcn_checks if '❌' in c.get('status', '')]
+
+        content += "| Group/Check | Status | Count | Details |\n"
+        content += "|---|---|---|---|\n\n"
+
+        dcqcn_summary_rows = []
+        dcqcn_diff_rows = []
+
+        for c in validation.dcqcn_checks:
+            if 'group' in c:
+                row_name = c['group']
+                count = c.get('count', 0)
+
+                # Summary Table
+                host_list_str = ""
+                if 'hosts' in c and c['hosts']:
+                    host_list_str = "<br>".join(c['hosts'])
+                else:
+                    host_list_str = "N/A"
+
+                dcqcn_summary_rows.append(f"| {row_name} | {count} | {host_list_str} |")
+
+                # Diff Table
+                if 'diff_data' in c and c['diff_data']:
+                    dedupped_diffs = {}
+                    for d in c['diff_data']:
+                         key = (d['param'], d['maj'], d['var'])
+                         ctx = d['context']
+                         if key not in dedupped_diffs:
+                             dedupped_diffs[key] = []
+                         dedupped_diffs[key].append(ctx)
+
+                    for (param, maj, var), contexts in dedupped_diffs.items():
+                        if len(contexts) > 5:
+                            ctx_str = "All/Multiple"
+                        else:
+                            ctx_str = "<br>".join(contexts)
+                        dcqcn_diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
+
+            else:
+                content += f"| {c.get('check', 'DCQCN Check')} | {c['status']} | - | {c['details']} |\n"
+
+        if dcqcn_summary_rows:
+            content += "\n#### Configuration Groups\n"
+            content += "| Group | Count | Hosts |\n"
+            content += "|---|---|---|\n"
+            content += "\n".join(dcqcn_summary_rows)
+            content += "\n"
+
+        if dcqcn_diff_rows:
+            content += "\n#### Configuration Differences\n"
+            content += "| Variant Group | Scope | Parameter | Majority Value | Variant Value |\n"
+            content += "|---|---|---|---|---|\n"
+            content += "\n".join(dcqcn_diff_rows)
+            content += "\n"
+
+        # ----------------------------------------------------------------------
+        # PFC Configuration Check
+        # ----------------------------------------------------------------------
+        content += "\n### PFC Configuration Consistency\n\n"
+        content += "Consistency check of Priority Flow Control (PFC) settings on both Nodes (Lossless Priorities) and Switches (Admin Mode & Priorities).\n\n"
+
+        # Helper for tables
+        def render_pfc_table(scope_name, checks):
+             c_checks = [x for x in checks if x.get('scope') == scope_name]
+             if not c_checks: return ""
+
+             buffer = ""
+             # Find status check
+             main_status = next((x for x in c_checks if 'check' in x), None)
+             if main_status:
+                 buffer += f"**{scope_name} Status**: {main_status.get('status')} {main_status.get('details')}\n\n"
+
+             sum_rows = []
+             diff_rows = []
+
+             for c in c_checks:
+                 if 'group' in c:
+                     row_name = c['group']
+                     count = c.get('count', 0)
+                     hl = "<br>".join(c['hosts']) if c.get('hosts') and len(c['hosts']) < 15 else f"{len(c.get('hosts',[]))} hosts"
+                     if len(c.get('hosts', [])) <= 10: hl = "<br>".join(c['hosts'])
+
+                     sum_rows.append(f"| {row_name} | {count} | {hl} |")
+
+                     if c.get('diff_data'):
+                         # Dedup
+                         dedupped = {}
+                         for d in c['diff_data']:
+                             k = (d['param'], d['maj'], d['var'])
+                             ctx = d['context']
+                             if k not in dedupped: dedupped[k] = []
+                             dedupped[k].append(ctx)
+
+                         for (param, maj, var), contexts in dedupped.items():
+                             if len(contexts) > 5: ctx_str = "All/Multiple"
+                             else: ctx_str = "<br>".join(contexts)
+                             diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
+
+             if sum_rows:
+                 buffer += f"#### {scope_name} Groups\n"
+                 buffer += "| Group | Count | Hosts |\n|---|---|---|\n" + "\n".join(sum_rows) + "\n\n"
+
+             if diff_rows:
+                 buffer += f"#### {scope_name} Differences\n"
+                 buffer += "| Variant Group | Context | Parameter | Majority | Variant |\n|---|---|---|---|---|\n" + "\n".join(diff_rows) + "\n\n"
+
+             return buffer
+
+        content += render_pfc_table("Node", validation.pfc_checks)
+        content += "---\n\n"
+        content += render_pfc_table("Switch", validation.pfc_checks)
+
+
+        if failed:
+             content += "\n**💡 Recommendations**:\n"
+             content += "1. **Review Variants**: Identify the unintended configuration groups above.\n"
+             content += "2. **Standardize**: Apply the 'Majority' configuration to all nodes using the fabric playbook.\n"
+             content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n"
+
+        # ----------------------------------------------------------------------
+        # Cross-Layer PFC Check
+        # ----------------------------------------------------------------------
+        cross_checks = getattr(validation, 'cross_layer_checks', [])
+        # Only show if there are issues or explicit pass record
+
+        # If list has one item and it's just status=PASS summary
+        simple_pass = False
+        if len(cross_checks) == 1 and 'host' not in cross_checks[0] and cross_checks[0].get('status') == '✅ PASS':
+            simple_pass = True
+
+        content += "\n### Cross-Layer PFC Consistency\n\n"
+        content += "Verification of end-to-end Priority Flow Control handshake between Nodes and Switches.\n\n"
+
+        if simple_pass:
+            content += "**Status**: ✅ PASS All Node-Switch links have consistent PFC settings.\n\n"
+        elif not cross_checks:
+             content += "**Status**: ⚠️ SKIP No cross-layer data generated.\n\n"
+        else:
+             content += "**Status**: ❌ FAIL Inconsistencies detected.\n\n"
+             content += "| Host | Interface | Host Priorities | Switch | Port | Switch Priorities | Status | Details |\n"
+             content += "|---|---|---|---|---|---|---|---|\n"
+
+             count = 0
+             for c in cross_checks:
+                 if 'host' not in c: continue # Skip summary items if any
+                 if count > 50:
+                      content += f"| ... | | | | | | | (+{len(cross_checks)-count} more) |\n"
+                      break
+
+                 content += f"| {c.get('host')} | {c.get('host_port')} | {c.get('host_cfg')} | {c.get('switch')} | {c.get('switch_port')} | {c.get('switch_cfg')} | {c.get('status')} | {c.get('details')} |\n"
+                 count += 1
+             content += "\n"
+
+             content += "**💡 Recommendations**:\n"
+             content += "1. **Enable Switch PFC**: If Host has Lossless Priorities (e.g. [3]), enable PFC on the switch port for that priority.\n"
+             content += "2. **Disable Host PFC**: If Switch is not capable or configured for PFC, ensure Host is set to Lossy mode to avoid head-of-line blocking expectations.\n"
+
+             content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
+    else:
+        content += "✅ **No available QoS data**\n\n"
 
     # ------------------------------------------
     # Section: BGP Configuration
@@ -1808,35 +2084,7 @@ def generate_validation_report(model, validation, output_dir):
     else:
         content += "✅ **No Action Required**: All link temperatures are within acceptable thresholds.\n\n"
 
-    # ------------------------------------------
-    # Conclusion: Prioritized Action Checklist
-    # ------------------------------------------
-    content += "\n---\n\n"
-    content += "## Conclusion: Prioritized Action Checklist\n\n"
 
-    action_items = []
-
-    # Physical Issues
-    if hasattr(validation, 'phy_checks'):
-         for check in validation.phy_checks:
-             action_items.append({'priority': 'HIGH', 'category': 'Physical Layer', 'device': 'Link', 'action': f"Investigate {check['link']} ({check['issues']})"})
-
-    # Missing Links
-    for link in validation.issues:
-        action_items.append({
-            'priority': 'HIGH',
-            'category': 'Missing Connection',
-            'device': link['device_a'],
-            'action': f"Verify physical cable {link['device_a']}:{link['a_interface']} ↔ {link['device_b']}"
-        })
-
-    if action_items:
-        content += "| Priority | Category | Device | Action |\n"
-        content += "|---|---|---|---|\n"
-        for item in action_items:
-            content += f"| {item['priority']} | {item['category']} | {item['device']} | {item['action']} |\n"
-    else:
-        content += "✅ **No action items** - All validation checks passed!\n"
 
     with open(path, 'w') as f:
         f.write(content)
