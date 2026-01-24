@@ -1,6 +1,11 @@
 #!/bin/bash
-# Usage: ./network.sh [info|discovery|config|metrics|debug|all] (default: all)
+# Usage: ./network.sh [info|discovery|config|metrics|debug|all] [extra-args...] (default: all)
 MODE=${1:-all}
+
+# Handle flag-only invocation (default to all)
+[[ "$MODE" == -* ]] && MODE="all" || shift
+
+ARGS="$@"
 
 # Category definitions
 info="playbooks/network/nic_info.yaml playbooks/network/switch_info.yaml"
@@ -16,11 +21,11 @@ if [[ " $LIST all " =~ " $MODE " ]]; then
         if [[ "$MODE" == "all" ]]; then
             # In "all" mode, we skip config and debug by default for safety/brevity
             [[ "$r" == "config" || "$r" == "debug" ]] && continue
-            for p in ${!r}; do ansible-playbook $p; done
+            for p in ${!r}; do ansible-playbook $p $ARGS; done
         elif [[ "$MODE" == "$r" ]]; then
-            for p in ${!r}; do ansible-playbook $p; done
+            for p in ${!r}; do ansible-playbook $p $ARGS; done
         fi
     done
 else
-    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+    echo "Usage: $0 [${LIST// /|}|all] [extra-args...]"; exit 1
 fi

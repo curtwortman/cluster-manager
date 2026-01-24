@@ -227,62 +227,103 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
     # Strict Health Score Calculation
     # --------------------------------------------------------------------------
 
-    # 1. Calculate Ignored Count (Topology-based)
-    # Count ALL links connected to excepted hosts, regardless of status
+    # --------------------------------------------------------------------------
+    # Strict Health Score Calculation
+    # --------------------------------------------------------------------------
+
+    # Helper: strict link assessment matching Dashboard logic
+    def assess_link_health(link):
+        """Return 'critical', 'warning', or 'healthy' based on deep stats."""
+        # 1. Critical: Status Down
+        status = str(link.get('status', 'Unknown')).lower()
+        if status not in ['up', 'active', 'connected', 'good']:
+            return 'critical'
+
+        # 2. Critical: Port Errors (RX/TX Err, Drops)
+        # Check explicit port_errors list matching this link?
+        # Or check link details if available.
+        # For report generator, we often rely on pre-processed 'health' or 'port_errors'
+        # BUT 'link.health' might be stale.
+        # Let's check 'details' if present (from topology json)
+        details = link.get('details', {})
+        if details:
+            for side in ['Host Statistics', 'Switch Statistics', 'Switch Port']:
+                stats = details.get(side, {})
+                # Errors
+                if int(float(stats.get('RX_ERR', 0))) > 0: return 'critical'
+                if int(float(stats.get('TX_ERR', 0))) > 0: return 'critical'
+                if int(float(stats.get('RX_DRP', 0))) > 0: return 'critical'
+                if int(float(stats.get('TX_DRP', 0))) > 0: return 'critical'
+                if int(float(stats.get('FEC Uncorr', 0))) > 0: return 'critical'
+                if int(float(stats.get('TxBad', 0))) > 0: return 'critical'
+                if int(float(stats.get('RxBad', 0))) > 0: return 'critical'
+
+        # 3. Critical: Speed Checks (if possible)
+        speed = str(link.get('speed', 'Unknown'))
+        if '400' not in speed and 'Unknown' not in speed and 'Active' not in speed:
+            # Simple heuristic, dashboard assumes 400G
+            return 'critical'
+
+        # 4. Warning: Temperature
+        # We can scan issues for temp, or check details
+        if details:
+            # Check temp
+            def is_hot(d):
+                t = d.get('Temperature', 'N/A')
+                if t == 'N/A': return False
+                try:
+                    val = float(re.sub(r'[^\d\.]', '', str(t)))
+                    return val > 65
+                except: return False
+
+            if is_hot(details.get('Host Interface', {})) or is_hot(details.get('Switch Port', {})):
+                return 'warning'
+
+        # 5. Warning via Summary Issues
+        # If link ID is involved in a warning issue
+        link_id = link.get('id', '')
+        for issue in summary.get('issues', []):
+            if link_id in str(issue) and '⚠️' in str(issue):
+                return 'warning'
+
+        return 'healthy'
+
+    # Recalculate Counters
     ignored_links_count = 0
     ignored_link_ids = set()
 
-    if host_exceptions:
-        for l in model.links:
-            src = l.get('source', '')
-            tgt = l.get('target', '')
-            # Check if source or target contains any exception string
-            if any(ex in src or ex in tgt for ex in host_exceptions):
-                ignored_links_count += 1
-                ignored_link_ids.add(l.get('id'))
-    else:
-        # Fallback if no exceptions passed (should obey summary if matched?)
-        # But we prefer strict counting -> 0
-        ignored_links_count = 0
-
-    # 2. Count Critical (Status-based) excluding ignored
-    critical_count = 0
-    for l in model.links:
-        if l.get('id') in ignored_link_ids: continue
-
-        # Discovery: 'health'='critical' usually means Link Down
-        if l.get('health') == 'critical':
-            critical_count += 1
-
-    # 3. Count Warnings (Issue-based) excluding ignored
-    # Scan issues list for Warnings (⚠️) or Temperature Violations
-    # Filter out issues related to ignored hosts
-    warning_links_count = 0
-
-    # We assume 1 issue roughly maps to 1 link for counting purposes
-    # (matching user expectation of 6 warnings = 6 temp violations)
-    issues = summary.get('issues', [])
-    for issue in issues:
-        # Skip if ignored host
-        if any(ex in str(issue) for ex in host_exceptions): continue
-
-        # Skip if critical (already counted via link status)
-        if '❌' in str(issue): continue
-
-        # Count Warnings
-        if '⚠️' in str(issue) or 'Temperature' in str(issue):
-             warning_links_count += 1
-
-    # 4. Calculate Healthy (Remainder)
     total_links = len(model.links)
+
+    # Track which links we've accounted for
+    critical_count = 0
+    warning_links_count = 0
+    healthy_count = 0
+
+    for l in model.links:
+        # Check Exclusion
+        src = l.get('source', '')
+        tgt = l.get('target', '')
+        if host_exceptions and any(ex in src or ex in tgt for ex in host_exceptions):
+            ignored_links_count += 1
+            ignored_link_ids.add(l.get('id'))
+            continue
+
+        # Assess Health
+        health = assess_link_health(l)
+
+        if health == 'critical':
+            critical_count += 1
+        elif health == 'warning':
+            warning_links_count += 1
+        else:
+            healthy_count += 1
+
     effective_total = total_links - ignored_links_count
 
-    # Healthy = Effective - Critical - Warning
-    # Clamp to 0 to avoid negative if issues overlap
-    healthy_count = max(0, effective_total - critical_count - warning_links_count)
+    # Sanity check totals
+    # healthy + warning + critical should == effective_total
 
-    # Unknown (Should be 0 if logic holds)
-    unknown_count = max(0, effective_total - (healthy_count + critical_count + warning_links_count))
+    unknown_count = 0 # Deprecated concept in strict mode, mapped to critical or healthy
 
     # Calculate Percentages
     if effective_total > 0:
@@ -1341,6 +1382,22 @@ def generate_validation_report(model, validation, output_dir):
     pfc_fail = len(pfc_fail_items)
     pfc_status = "✅ PASS" if pfc_fail == 0 else f"❌ FAIL"
 
+    # Cross-Layer PFC Status
+    cross_checks = getattr(validation, 'cross_layer_checks', [])
+    simple_pass = False
+    if len(cross_checks) == 1 and 'host' not in cross_checks[0] and cross_checks[0].get('status') == '✅ PASS':
+        simple_pass = True
+
+    if simple_pass:
+        cross_status = "✅ PASS"
+        cross_fail = 0
+    elif not cross_checks:
+        cross_status = "⚠️ SKIP"
+        cross_fail = 0
+    else:
+        cross_status = "❌ FAIL"
+        cross_fail = sum(1 for c in cross_checks if 'host' in c)
+
     content += "| Check Category | Status | Pass | Warn | Fail |\n"
     content += "|---|---|---|---|---|\n"
     content += f"| [Physical Layer (Speed, FEC, Errors)](#physical-layer-validation) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} |\n"
@@ -1355,9 +1412,10 @@ def generate_validation_report(model, validation, output_dir):
     content += f"| [BGP Routing Sessions](#bgp-configuration) | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} |\n"
     content += f"| [Temperature Violations](#temperature-violations) | {temp_status} | - | {temp_violations_count} | - |\n"
     content += f"| [Switch Congestion (ECN/WRED)](#congestion-audit-dcqcn) | {congestion_status} | - | {congestion_total} | - |\n"
-    content += f"| [QoS Configuration Consistency](#qos-configuration-check) | {qos_status} | - | - | {qos_fail} |\n"
-    content += f"| [Node DCQCN Config](#dcqcn-configuration-check) | {dcqcn_status} | - | - | {dcqcn_fail} |\n"
+    content += f"| [QoS Configuration Consistency](#qos-configuration-consistency) | {qos_status} | - | - | {qos_fail} |\n"
+    content += f"| [DCQCN Configuration Consistency](#dcqcn-configuration-consistency) | {dcqcn_status} | - | - | {dcqcn_fail} |\n"
     content += f"| [PFC Configuration Consistency](#pfc-configuration-consistency) | {pfc_status} | - | - | {pfc_fail} |\n"
+    content += f"| [Cross-Layer PFC Consistency](#cross-layer-pfc-consistency) | {cross_status} | - | - | {cross_fail} |\n"
     content += "\n"
 
     content += "### Rail Status Summary\n\n"
@@ -1689,7 +1747,7 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: QoS Configuration
     # ------------------------------------------
-    content += "### QoS Configuration Check\n\n"
+    content += "### QoS Configuration Consistency\n\n"
     if getattr(validation, 'qos_checks', []):
         content += "Consistency check of QoS/DCQCN configurations across all nodes.\n\n"
 
@@ -1772,7 +1830,7 @@ def generate_validation_report(model, validation, output_dir):
         # ----------------------------------------------------------------------
         # DCQCN Configuration Check
         # ----------------------------------------------------------------------
-        content += "\n### DCQCN Configuration Check\n\n"
+        content += "\n### DCQCN Configuration Consistency\n\n"
         content += "Consistency check of DCQCN (Congestion Control) profiles across all nodes.\n\n"
 
         failed_dcqcn = [c for c in validation.dcqcn_checks if '❌' in c.get('status', '')]

@@ -94,249 +94,111 @@ FabricValidator
 
 ## Validation Checks
 
-The analyzer performs validates across multiple dimensions:
+The analyzer performs validation across multiple dimensions, ensuring both physical integrity and logical consistency.
 
 ### 1. Connectivity Validation
 
-**Purpose**: Verify expected link counts between tiers
+**Purpose**: Verify expected link counts between architecture tiers.
 
 **Checks**:
-- L1 Leaf → Spine link count
-- L2 Leaf → Spine link count
-- Spine → Superspine link count
-- Host → Leaf link count
+- L1 Leaf ↔ Spine link counts
+- Spine ↔ Superspine link counts
+- Host ↔ Leaf link counts
+- Isolated Node Detection
 
-**Example Check**:
-```json
-{
-  "id": "LS-001",
-  "conn": "Rail1-L1 ↔ Spines",
-  "exp": 8,
-  "act": 8,
-  "status": "✅ PASS",
-  "details": "OK"
-}
-```
-
-**Failure Modes**:
-- Missing links (act < exp)
-- Extra links (act > exp)
+**Status**: Links are compared against `fabric_rules.yaml` expectations.
 
 ### 2. Physical Layer Validation
 
-**Purpose**: Detect mis configurations and hardware issues
+**Purpose**: Detect misconfigurations, hardware faults, and signal degradation.
 
 **Checks**:
-- Speed mismatches (both ends should report same speed)
-- FEC mismatches (RS-FEC expected for 400G)
-- Symbol errors (indicates cable/transceiver issues)
-- CRC errors
-- Interface flaps
-
-**Example Check**:
-```json
-{
-  "link": "Rail1-L1:Ethernet0 ↔ Rail1-S1:Ethernet256",
-  "status": "❌ FAIL",
-  "issues": "Speed mismatch: 400G vs 200G, FEC mismatch: rs vs none"
-}
-```
+- **Link Speed**: Verifies 400G (or configured speed) across all signaling lanes.
+- **FEC Mode**: Enforces RS-FEC for 400G compliance.
+- **Link Integrity**: Checks for **FEC Uncorrectable Errors** (See [FABRIC_TROUBLESHOOTING.md](FABRIC_TROUBLESHOOTING.md#link-integrity-fec-uncorr)).
+- **Signal Quality**: Monitors Symbol Errors (`RX_SYM`) and CRC Errors (`RX_CRC`).
+- **Transceiver Health**: Validates temperature and power levels.
+- **Stability**: flags excessive interface flapping.
 
 ### 3. Topology Consistency
 
-**Purpose**: Validate graph structure and rail topology
+**Purpose**: Validate graph structure and rail topology adherence.
 
 **Checks**:
-- Rail-Only vs Standard architecture detection
-- Multi-plane consistency
-- Leaf-spine connectivity patterns
-- Superspine redundancy
+- **Architecture Detection**: Rail-Only vs Standard (All-to-All).
+- **Adjacency Rules**: Enforces strict tiering (e.g., Leaf must connect to Spine, not another Leaf).
+- **Rail Isolation**: Ensures no cross-rail leakage in Rail-Optimized designs.
 
-**Architecture Detection**:
-```python
-# Rail-Only: Each host connects only to switches in its assigned rail
-# Standard: Hosts may connect across multiple rails
-```
+### 4. Capacity & Oversubscription
 
-### 4. Capacity & Oversubscription Analysis
-
-**Purpose**: Analyze bandwidth ratios
+**Purpose**: Analyze bandwidth ratios and blockage probability.
 
 **Checks**:
-- Uplink/Downlink ratio for each switch
-- Oversubscription detection
-- Link aggregation validation
-
-**Example Check**:
-```json
-{
-  "tier": "Leaf",
-  "device": "Rail1-L1",
-  "uplink": "6400G",
-  "downlink": "6400G",
-  "ratio": "1.00:1",
-  "status": "✅ PASS (1:1)"
-}
-```
-
-**Status Indicators**:
-- ✅ 1:1 or better - No oversubscription
-- ℹ️ 2:1 to 3:1 - Acceptable oversubscription
-- ⚠️ >3:1 - High oversubscription
-- ❌ No uplinks - Critical
+- **Oversubscription Ratio**: Calculates Downlink (Host) vs Uplink (Spine) bandwidth.
+- **Link Aggregation**: Verifies total trunk capacity.
+- **Blocking Assessment**: Flags ratios exceeding design specifications (e.g., >1:1).
 
 ### 5. Rail Balance Analysis
 
-**Purpose**: Validate host distribution across leaves
+**Purpose**: Validate uniform host distribution across the fabric.
 
 **Checks**:
-- Hosts per leaf count
-- Distribution within allowed range
-- Rail landing validation
-
-**Example Check**:
-```json
-{
-  "leaf": "Rail1-L1",
-  "exp": 4,
-  "act": 4,
-  "status": "✅ BALANCED"
-}
-```
-
-**Allowed Range**:
-Defined in `fabric_rules.yaml`:
-```yaml
-rails:
-  balance:
-    allowed_host_counts: [4, 5]  # Accept 4 or 5 hosts per leaf
-```
+- **Host Density**: Ensures hosts are evenly distributed across leaves (e.g., 4 hosts/leaf).
+- **Rail Landing**: Verifies hosts connect to the correct rail interface.
 
 ### 6. BGP Session Validation
 
-**Purpose**: Verify routing protocol health
+**Purpose**: Verify routing protocol health and consistency.
 
 **Checks**:
-- Total BGP sessions
-- Established vs Idle sessions
-- AS number validation
-- Missing BGP on physical interfaces
-
-**Example Check**:
-```json
-{
-  "device": "Rail1-S1",
-  "status": "⚠️ WARN",
-  "total": 20,
-  "established": 18,
-  "idle": 2,
-  "details": "2 idle sessions"
-}
-```
-
-**Link-BGP Mismatch Detection**:
-```json
-{
-  "device": "Rail1-S1",
-  "interfaces": ["Ethernet256", "Ethernet260"],
-  "count": 2
-}
-```
+- **Session State**: Monitors `Established` vs `Idle`/`Active`.
+- **Neighbor Completeness**: Compares configured neighbors vs physical links.
+- **AS Validation**: Enforces ASN assignment rules.
+- **Link-BGP Consistency**: Flags physical links missing BGP sessions.
 
 ### 7. Congestion Management Audit
 
-**Purpose**: Validate flow control and ECN configuration
+**Purpose**: Validate RDMA flow control and transport settings.
 
 **Checks**:
-- PFC (Priority Flow Control) configuration
-- ECN marking thresholds
-- Buffer profiles
-- DCQCN parameters
+- **PFC (Priority Flow Control)**: Verified against Transport Mode (`roce_lossless` requires Enabled, `uec` requires Disabled).
+- **ECN Thresholds**: Checks marking parameters.
+- **Headroom**: Validates buffer configuration against cable length/speed.
 
-**Transport Modes**:
-- `roce_lossless` - PFC required
-- `uec` - PFC should be disabled
-- `roce_lossy` - PFC should be disabled
+### 8. IP & Routing Consistency
 
-### 8. IP Configuration Validation
-
-**Purpose**: Detect RDMA/IP inconsistencies
+**Purpose**: Detect RDMA/IP layer inconsistencies.
 
 **Checks**:
-- RDMA device to subnet mapping
-- IP pattern compliance
-- BDF address consistency across hosts
+- **Subnet Matching**: Ensures RDMA interfaces sit in correct subnets.
+- **IP Pattern**: Validates IP addressing schema (e.g., `192.168.X.Y`).
+- **Cross-Layer Integrity**: Correlates Physical Links ↔ IP Adjacency ↔ BGP Session.
 
-### 9. BGP Session Validation
+### 9. Host Redundancy & Identity
 
-**Purpose**: Verify routing protocol health across the fabric core
-
-**Checks**:
-- Total BGP sessions vs expected neighbors
-- Session states (Established vs Idle/Active)
-- AS Number validation
-- Link-to-BGP mapping (Ensure every physical link has a BGP session)
-
-**Failure Modes**:
-- Idle/Active sessions (Connectivity or config issue)
-- Missing BGP sessions on discovered physical links
-- Incorrect AS numbers
-
-### 10. Congestion Management Audit
-
-**Purpose**: Validate flow control and ECN configuration for RDMA traffic
+**Purpose**: Validate server-side networking and naming.
 
 **Checks**:
-- PFC (Priority Flow Control) configuration based on transport mode
-- ECN marking thresholds
-- DCQCN parameters
-- Headroom and buffer profiles
+- **Bonding/Teaming**: Verifies LACP (802.3ad) mode and member count.
+- **Node Identity**: Enforces hostname conventions (e.g., `rack-unit-role`).
 
-**Transport Rules**:
-- `uec`: PFC must be **Disabled**
-- `roce_lossless`: PFC must be **Enabled**
+### 10. Missing Links Analysis
 
-### 11. Missing Links Analysis
-
-**Purpose**: Identify and diagnose connectivity gaps
+**Purpose**: Identify and diagnose connectivity gaps.
 
 **Diagnosis Types**:
-- **Physical Layer**: Admin UP, Oper DOWN → Bad cable/transceiver
-- **Configuration**: Admin DOWN → Port disabled
-- **Neighbor Mismatch**: LLDP neighbor doesn't match expected
+- **Physical Layer**: Admin UP, Oper DOWN → Bad cable/transceiver.
+- **Configuration**: Admin DOWN → Port disabled.
+- **Neighbor Mismatch**: LLDP neighbor doesn't match expected.
 
-**Example Issue**:
-```json
-{
-  "device_a": "Rail1-L1",
-  "device_b": "smci355-06",
-  "connection_type": "Leaf ↔ Host",
-  "diagnosis": "Physical Layer Issue (Bad Cable/Transceiver)",
-  "a_admin": "up",
-  "a_oper": "down",
-  "capacity_impact": 1.2,
-  "rail": "Rail1"
-}
-```
+### 11. Cable Swap Detection (MGD)
 
-### 12. Cable Swap Detection (MGD)
+**Purpose**: Identify precise physical cabling errors using Minimum Graph Difference (MGD).
 
-**Purpose**: Identify precise physical cabling errors using the Minimum Graph Difference algorithm
-
-**Algorithm (MGD)**:
-1.  **Identify Gaps**: Find all "Missing" links (Expected L ↔ R where no link exists).
-2.  **Identify Noise**: Find all "Unexpected" links (Actual L ↔ X where X is not the expected neighbor).
-3.  **Correlate**: If Node L has a missing link to R and an unexpected link to X originating from the same physical sub-unit/port-block:
-    -   Propose a **Cable Swap**: "Move cable on Node L from Port X to Port R".
-4.  **Rank**: Propose the minimum set of swaps required to reach the Golden State.
-
-**Example**:
-```
-Host: smci355-06, Interface: enp1s0 (ionic_4)
-Current: Connected to Rail2-L1 (Unexpected)
-Expected: Should connect to Rail1-L1 (Missing)
-Recommendation: Swap cable from Rail2-L1 to Rail1-L1
-```
+**Logic**:
+- **Input**: Current Topology vs Design Intent.
+- **Output**: Minimum set of cable moves (Swaps) to fix the cabling.
+- **Example**: "Swap cable on Node A from Port 1 to Port 2".
 
 ---
 

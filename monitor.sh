@@ -1,6 +1,11 @@
 #!/bin/bash
-# Usage: ./monitor.sh [sys|gpu|ipmi|net|switch|logs|all] (default: all)
+# Usage: ./monitor.sh [sys|gpu|ipmi|net|switch|logs|all] [extra-args...] (default: all)
 MODE=${1:-all}
+
+# Handle flag-only invocation (default to all)
+[[ "$MODE" == -* ]] && MODE="all" || shift
+
+ARGS="$@"
 
 # Category definitions
 sys="playbooks/monitor/sys_info.yaml"
@@ -15,9 +20,9 @@ LIST="sys gpu ipmi net switch logs"
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do
         if [[ "$MODE" == "all" || "$MODE" == "$r" ]]; then
-            for p in ${!r}; do ansible-playbook $p; done
+            for p in ${!r}; do ansible-playbook $p $ARGS; done
         fi
     done
 else
-    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+    echo "Usage: $0 [${LIST// /|}|all] [extra-args...]"; exit 1
 fi

@@ -1,6 +1,11 @@
 #!/bin/bash
-# Usage: ./install.sh [update|grub|packages|server|user|rocm|networking|ainic|metrics|perf|all] (default: all)
+# Usage: ./install.sh [update|grub|packages|server|user|rocm|networking|ainic|metrics|perf|all] [extra-args...] (default: all)
 MODE=${1:-all}
+
+# Handle flag-only invocation (default to all)
+[[ "$MODE" == -* ]] && MODE="all" || shift
+
+ARGS="$@"
 
 # Category definitions (for "all" sequence and group selection)
 update="playbooks/install/update_upgrade.yaml"
@@ -19,8 +24,8 @@ LIST="update grub packages server nvme user rocm networking ainic metrics perf"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do
-        [[ $MODE == "all" || $MODE == "$r" ]] && ansible-playbook ${!r}
+        [[ $MODE == "all" || $MODE == "$r" ]] && ansible-playbook ${!r} $ARGS
     done
 else
-    echo "Usage: $0 [${LIST// /|}|all]"; exit 1
+    echo "Usage: $0 [${LIST// /|}|all] [extra-args...]"; exit 1
 fi

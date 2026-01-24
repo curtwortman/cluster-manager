@@ -1784,36 +1784,62 @@ if __name__ == "__main__":
     # Strict Health Score Calculation (Matching fabric_report.py)
     # --------------------------------------------------------------------------
 
-    # 1. Recalculate Ignored Count strictly from topology
-    ignored_links_count = 0
-    ignored_ids = set()
-    if host_exceptions:
-        for l in links:
-            s_id = l.get('source', '')
-            t_id = l.get('target', '')
-            if isinstance(s_id, dict): s_id = s_id.get('id', '')
-            if isinstance(t_id, dict): t_id = t_id.get('id', '')
+    # --------------------------------------------------------------------------
+    # Strict Health Score Calculation (Link-Iterative)
+    # --------------------------------------------------------------------------
+    # Instead of relying on potentially incomplete 'summary' stats from discovery,
+    # we iterate every link and apply the centralized status logic (Red/Yellow/Green).
+    # This aligns the Health Score with the Graph visual state.
 
+    recalc_critical = 0
+    recalc_warning = 0
+    recalc_healthy = 0
+    recalc_ignored = 0
+
+    # Track ignored IDs to prevent double counting if needed
+    ignored_ids = set()
+
+    for l in links:
+        # 1. Check for Host Exception (Ignored)
+        s_id = l.get('source', '')
+        t_id = l.get('target', '')
+        if isinstance(s_id, dict): s_id = s_id.get('id', '')
+        if isinstance(t_id, dict): t_id = t_id.get('id', '')
+
+        is_ignored = False
+        if host_exceptions:
             if any(ex in str(s_id) or ex in str(t_id) for ex in host_exceptions):
-                ignored_links_count += 1
+                is_ignored = True
+                recalc_ignored += 1
                 ignored_ids.add(l.get('id'))
 
-    # Update summary with correct ignored count
-    summary['ignored_links'] = ignored_links_count
+        # 2. Determine Link Status
+        if is_ignored:
+            continue
 
-    # 2. Derive Healthy Count
-    total_links_count = len(links)
-    effective_total = total_links_count - ignored_links_count
+        color = calculate_link_status_color(l, rules)
 
-    # Healthy = Effective - Critical - Warning
-    # (Assuming critical/warning counts don't include ignored links, which we filtered above)
-    healthy_count = max(0, effective_total - critical_count - warning_count)
-    summary['healthy_links'] = healthy_count # Update for dashboard usage
+        if color == 'red':
+            recalc_critical += 1
+        elif color == 'yellow':
+            recalc_warning += 1
+        else:
+            recalc_healthy += 1
 
-    if effective_total > 0:
-        summary['healthy_percentage'] = (healthy_count / effective_total) * 100
+    # Update Summary with Recalculated Stats
+    summary['critical'] = recalc_critical
+    summary['warnings'] = recalc_warning
+    summary['ignored_links'] = recalc_ignored
+    summary['healthy_links'] = recalc_healthy
+
+    total_active_links = recalc_healthy + recalc_warning + recalc_critical
+
+    if total_active_links > 0:
+        summary['healthy_percentage'] = (recalc_healthy / total_active_links) * 100
     else:
         summary['healthy_percentage'] = 0.0
+
+    print(f"Recalculated Health Score: {summary['healthy_percentage']:.1f}% (Healthy: {recalc_healthy}, Warn: {recalc_warning}, Crit: {recalc_critical}, Ignored: {recalc_ignored})")
 
     # Generate dashboard
     print(f"Regenerating dashboard with validation report...")

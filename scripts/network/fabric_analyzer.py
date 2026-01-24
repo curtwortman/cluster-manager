@@ -1043,6 +1043,25 @@ class FabricValidator:
                 if v_d > threshold:
                      issues.append(f"{label} on {d} ({v_d_raw})")
 
+            # 5. Link Integrity (FEC Uncorr)
+            # Custom check with remediation advice
+            # Summarized from detailed troubleshooting guide
+            rec_fix = (
+                "Possible physical contamination, low optical power, or cable defect. "
+                "Action: 1) Clean connectors & ports 2) Reseat modules 3) Check Rx power (target -2 to -8 dBm) "
+                "4) Swap components to isolate."
+            )
+
+            # Check source
+            uncorr_s = to_num(info_s.get("fec_uncorr", 0)) + to_num(info_s.get("FEC Uncorr", 0))
+            if uncorr_s > 0:
+                issues.append(f"Link Integrity Failure: {uncorr_s} FEC Uncorrectable errors on {s}. {rec_fix}")
+
+            # Check target
+            uncorr_d = to_num(info_d.get("fec_uncorr", 0)) + to_num(info_d.get("FEC Uncorr", 0))
+            if uncorr_d > 0:
+                issues.append(f"Link Integrity Failure: {uncorr_d} FEC Uncorrectable errors on {d}. {rec_fix}")
+
             # Store result if issues found
             if issues:
                 self.phy_checks.append({
