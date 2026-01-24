@@ -171,7 +171,7 @@ class FabricModel:
         self._link_map[link_id] = link_data
 
 # ==============================================================================
-# Analysis Logic
+# Logic
 # ==============================================================================
 
 def analyze_fabric(hostvars):
@@ -1351,7 +1351,7 @@ def validate_fabric(model, output_dir=None):
                 summary['issues'].append(f"⚠️ Speed Mismatch: {issue}")
                 summary['warnings'] += 1
 
-    # 2.5 Missing Link Analysis - Check connectivity counts
+    # 2.5 Missing Link - Check connectivity counts
     device_link_counts = defaultdict(int)
     host_link_total = 0
     switch_link_total = 0

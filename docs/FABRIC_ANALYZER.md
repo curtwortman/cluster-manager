@@ -1,7 +1,5 @@
 # Fabric Analyzer Documentation
 
-**Intelligence & Validation Engine for HPC Fabric Analysis**
-
 ---
 
 ## Table of Contents
@@ -23,7 +21,7 @@
 ### Key Features
 
 - **Design-Driven Validation**: Compares actual topology against expected design
--  **Comprehensive Checks**: 10+ validation categories covering all fabric layers
+- **Comprehensive Checks**: 10+ validation categories covering all fabric layers
 - **Impact Assessment**: Analyzes how failures affect redundancy and bandwidth
 - **Actionable Results**: Structured JSON output for downstream reporting
 - **Configurable Specs**: External YAML-based validation rules
@@ -35,7 +33,8 @@
 
 ### Processing Flow
 
-```
+```text
+
 ┌─────────────────────────┐
 │  fabric_topology.json   │  ← Input: Discovered topology
 └────────────┬────────────┘
@@ -101,6 +100,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Verify expected link counts between architecture tiers.
 
 **Checks**:
+
 - L1 Leaf ↔ Spine link counts
 - Spine ↔ Superspine link counts
 - Host ↔ Leaf link counts
@@ -113,6 +113,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Detect misconfigurations, hardware faults, and signal degradation.
 
 **Checks**:
+
 - **Link Speed**: Verifies 400G (or configured speed) across all signaling lanes.
 - **FEC Mode**: Enforces RS-FEC for 400G compliance.
 - **Link Integrity**: Checks for **FEC Uncorrectable Errors** (See [FABRIC_TROUBLESHOOTING.md](FABRIC_TROUBLESHOOTING.md#link-integrity-fec-uncorr)).
@@ -125,6 +126,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Validate graph structure and rail topology adherence.
 
 **Checks**:
+
 - **Architecture Detection**: Rail-Only vs Standard (All-to-All).
 - **Adjacency Rules**: Enforces strict tiering (e.g., Leaf must connect to Spine, not another Leaf).
 - **Rail Isolation**: Ensures no cross-rail leakage in Rail-Optimized designs.
@@ -134,15 +136,17 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Analyze bandwidth ratios and blockage probability.
 
 **Checks**:
+
 - **Oversubscription Ratio**: Calculates Downlink (Host) vs Uplink (Spine) bandwidth.
 - **Link Aggregation**: Verifies total trunk capacity.
 - **Blocking Assessment**: Flags ratios exceeding design specifications (e.g., >1:1).
 
-### 5. Rail Balance Analysis
+### 5. Rail Balance
 
 **Purpose**: Validate uniform host distribution across the fabric.
 
 **Checks**:
+
 - **Host Density**: Ensures hosts are evenly distributed across leaves (e.g., 4 hosts/leaf).
 - **Rail Landing**: Verifies hosts connect to the correct rail interface.
 
@@ -151,6 +155,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Verify routing protocol health and consistency.
 
 **Checks**:
+
 - **Session State**: Monitors `Established` vs `Idle`/`Active`.
 - **Neighbor Completeness**: Compares configured neighbors vs physical links.
 - **AS Validation**: Enforces ASN assignment rules.
@@ -161,6 +166,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Validate RDMA flow control and transport settings.
 
 **Checks**:
+
 - **PFC (Priority Flow Control)**: Verified against Transport Mode (`roce_lossless` requires Enabled, `uec` requires Disabled).
 - **ECN Thresholds**: Checks marking parameters.
 - **Headroom**: Validates buffer configuration against cable length/speed.
@@ -170,6 +176,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Detect RDMA/IP layer inconsistencies.
 
 **Checks**:
+
 - **Subnet Matching**: Ensures RDMA interfaces sit in correct subnets.
 - **IP Pattern**: Validates IP addressing schema (e.g., `192.168.X.Y`).
 - **Cross-Layer Integrity**: Correlates Physical Links ↔ IP Adjacency ↔ BGP Session.
@@ -179,14 +186,16 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Validate server-side networking and naming.
 
 **Checks**:
+
 - **Bonding/Teaming**: Verifies LACP (802.3ad) mode and member count.
 - **Node Identity**: Enforces hostname conventions (e.g., `rack-unit-role`).
 
-### 10. Missing Links Analysis
+### 10. Missing Links
 
 **Purpose**: Identify and diagnose connectivity gaps.
 
 **Diagnosis Types**:
+
 - **Physical Layer**: Admin UP, Oper DOWN → Bad cable/transceiver.
 - **Configuration**: Admin DOWN → Port disabled.
 - **Neighbor Mismatch**: LLDP neighbor doesn't match expected.
@@ -196,6 +205,7 @@ The analyzer performs validation across multiple dimensions, ensuring both physi
 **Purpose**: Identify precise physical cabling errors using Minimum Graph Difference (MGD).
 
 **Logic**:
+
 - **Input**: Current Topology vs Design Intent.
 - **Output**: Minimum set of cable moves (Swaps) to fix the cabling.
 - **Example**: "Swap cable on Node A from Port 1 to Port 2".
@@ -390,7 +400,7 @@ for rail, stats in validation['rail_stats'].items():
 
 ---
 
-## Customization
+## User Customization
 
 ### Adding Custom Checks
 
@@ -507,6 +517,7 @@ python3 scripts/networking/fabric_discovery.py \
 **Diagnosis**: `fabric_rules.yaml` may have incorrect expectations
 
 **Solution**:
+
 1. Delete `fabric_rules.yaml` to regenerate
 2. Run discovery again to auto-detect correct values
 3. Review and customize as needed

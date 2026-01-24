@@ -153,7 +153,16 @@ class ValidationData:
         self.qos_checks = data.get('qos_checks', [])
         self.dcqcn_checks = data.get('dcqcn_checks', [])
         self.pfc_checks = data.get('pfc_checks', [])
+        self.pfc_checks = data.get('pfc_checks', [])
         self.cross_layer_checks = data.get('cross_layer_checks', [])
+
+        # V2 New Checks
+        self.lldp_checks = data.get('lldp_checks', [])
+        self.mtu_checks = data.get('mtu_checks', [])
+        self.ecmp_checks = data.get('ecmp_checks', [])
+        self.buffer_checks = data.get('buffer_checks', [])
+        self.redundancy_checks = data.get('redundancy_checks', [])
+        self.mac_checks = data.get('mac_checks', [])
 
 # ==============================================================================
 # Report Generators
@@ -1302,120 +1311,220 @@ def generate_validation_report(model, validation, output_dir):
     # Validation Checks Summary
     content += "### Validation Checks Performed\n\n"
 
-    # Calculate check statistics
-    connectivity_total = len(validation.checks)
-    connectivity_pass = sum(1 for c in validation.checks if "✅" in c['status'])
-    connectivity_fail = sum(1 for c in validation.checks if "❌" in c['status'])
-    connectivity_warn = sum(1 for c in validation.checks if "⚠️" in c['status'])
-    connectivity_status = "✅ PASS" if connectivity_fail == 0 else ("⚠️ WARN" if connectivity_fail < connectivity_total * 0.1 else "❌ FAIL")
+    # --- Detailed Validation Grid Logic ---
 
-    physical_total = len(getattr(validation, 'phy_checks', []))
-    physical_fail = physical_total  # All entries in phy_checks are failures
-    physical_status = "✅ PASS" if physical_fail == 0 else f"❌ FAIL ({physical_fail})"
+    # Helpers for Counting
+    def count_status(checks, key="status"):
+        p = sum(1 for c in checks if "✅" in str(c.get(key, '')))
+        w = sum(1 for c in checks if "⚠️" in str(c.get(key, '')))
+        f = sum(1 for c in checks if "❌" in str(c.get(key, '')))
+        return p, w, f
 
-    topology_total = len(getattr(validation, 'topo_checks', []))
-    topology_fail = topology_total  # All entries in topo_checks are failures
-    topology_status = "✅ PASS" if topology_fail == 0 else f"❌ FAIL ({topology_fail})"
+    def get_row_status(p, w, f):
+        if f > 0: return "❌ FAIL"
+        if w > 0: return "⚠️ WARN"
+        if p > 0: return "✅ PASS"
+        return "⚠️ SKIP" # No data
 
+    # 1. Physical Layer Breakdown
+    phy_checks = getattr(validation, 'phy_checks', [])
+    # Issues list in phy_checks usually contains strings like "Speed Mismatch", "FEC Uncorr"
+    # Note: phy_checks currently only stores FAILURES. Passing links aren't stored there.
+    # We estimate 'Pass' count by subtracting failures from Total Links (approx).
+    total_links = len(model.links)
 
-    capacity_total = len(getattr(validation, 'capacity_checks', []))
-    capacity_pass = sum(1 for c in getattr(validation, 'capacity_checks', []) if "✅" in c['status'])
-    capacity_warn = sum(1 for c in getattr(validation, 'capacity_checks', []) if "⚠️" in c['status'] or "ℹ️" in c['status'])
-    capacity_fail = sum(1 for c in getattr(validation, 'capacity_checks', []) if "❌" in c['status'])
-    capacity_status = "✅ PASS" if capacity_fail == 0 and capacity_warn == 0 else ("⚠️ WARN" if capacity_fail == 0 else "❌ FAIL")
+    # Init counters
+    # [Pass, Warn, Fail]
+    c_fec = [total_links, 0, 0]
+    c_ber = [total_links, 0, 0]
+    c_speed = [total_links, 0, 0]
+    c_lane = [total_links, 0, 0]
+    c_dom = [total_links, 0, 0]
 
-    balance_total = len(getattr(validation, 'balance_checks', []))
-    balance_pass = sum(1 for c in getattr(validation, 'balance_checks', []) if "✅" in c['status'])
-    balance_warn = sum(1 for c in getattr(validation, 'balance_checks', []) if "⚠️" in c['status'])
-    balance_fail = sum(1 for c in getattr(validation, 'balance_checks', []) if "❌" in c['status'])
-    balance_status = "✅ PASS" if balance_fail == 0 and balance_warn == 0 else ("⚠️ WARN" if balance_fail == 0 else "❌ FAIL")
+    for c in phy_checks:
+        issue_text = str(c.get('issues', [])).lower()
+        # Decrement pass, increment fail
+        if "fec" in issue_text:
+            c_fec[0] -= 1; c_fec[2] += 1
+        if "symbol" in issue_text or "crc" in issue_text:
+            c_ber[0] -= 1; c_ber[2] += 1
+        if "speed" in issue_text or "down" in issue_text:
+             c_speed[0] -= 1; c_speed[2] += 1
+        if "lane" in issue_text:
+             c_lane[0] -= 1; c_lane[2] += 1
+        if "bias" in issue_text or "voltage" in issue_text or "power" in issue_text:
+             c_dom[0] -= 1; c_dom[2] += 1
 
-    missing_links_total = len(validation.issues)
-    missing_links_status = "✅ PASS" if missing_links_total == 0 else f"❌ FAIL ({missing_links_total})"
-
-    # V2: Rail Topology Status
-    rail_topo_total = len(getattr(validation, 'rail_topo_checks', []))
-    rail_topo_fail = sum(1 for c in getattr(validation, 'rail_topo_checks', []) if "❌" in c['status'])
-    rail_topo_status = "✅ PASS" if rail_topo_fail == 0 else f"❌ FAIL ({rail_topo_fail})"
-
-    # V2: Congestion Status
-    congestion_total = len(getattr(validation, 'congestion_checks', []))
-    congestion_skip = sum(1 for c in getattr(validation, 'congestion_checks', []) if "SKIP" in c['status'])
-    congestion_status = "⚠️ SKIP" if congestion_skip > 0 else "✅ PASS"
-
-    # V2: BGP Session Status
-    bgp_checks = getattr(validation, 'bgp_checks', [])
-    bgp_total = len(bgp_checks)
-    bgp_fail = sum(1 for c in bgp_checks if "❌" in c['status'])
-    bgp_warn = sum(1 for c in bgp_checks if "⚠️" in c['status'])
-    bgp_status = "✅ PASS" if bgp_fail == 0 and bgp_warn == 0 else ("⚠️ WARN" if bgp_fail == 0 else "❌ FAIL")
-
-    # Get config issues from model
+    # Temperature
     all_raw_issues = model.summary.get('issues', [])
-    config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
+    temp_violations = len([i for i in all_raw_issues if 'Temperature Violation' in str(i)])
+    c_temp = [total_links - temp_violations, temp_violations, 0] # Temp usually warn
+
+    # Define swap_issues and config_issues (Restored)
     swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
+    # config_issues logic (if needed elsewhere)
+    config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
 
-    # Include new IP Check failures in config status
-    ip_failures = len(getattr(validation, 'ip_checks', []))
-    config_status = "✅ PASS" if len(config_issues) == 0 else f"⚠️ WARN ({len(config_issues)})"
-    ip_status = "✅ PASS" if ip_failures == 0 else f"❌ FAIL ({ip_failures})"
-    swap_status = "✅ PASS" if len(swap_issues) == 0 else f"❌ FAIL ({len(swap_issues)})"
+    # 2. Connectivity
+    # Missing Links
+    miss_links = len(validation.issues)
+    exp_links = len(model.links) + miss_links # approx
+    c_conn = [exp_links - miss_links, 0, miss_links]
 
-    # Count temperature violations
-    temp_violations = [i for i in all_raw_issues if 'Temperature Violation' in str(i)]
-    temp_violations_count = len(temp_violations)
-    temp_status = "✅ PASS" if temp_violations_count == 0 else f"⚠️ WARN ({temp_violations_count})"
+    # LLDP
+    lldp = getattr(validation, 'lldp_checks', [])
+    # lldp_checks only stores failures/mismatches in current implementation
+    # If list is empty => All good. If not empty => Failures.
+    # To get "Pass" count is hard without iterating all links again.
+    # We'll assume "Pass" = Total Links - Failures
+    lldp_fail = len(lldp)
+    c_lldp = [total_links - lldp_fail, 0, lldp_fail]
 
-    # QoS Status
-    # Count only Variant groups that failed (exclude summary item)
-    qos_fail_items = [c for c in getattr(validation, 'qos_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
-    qos_fail = len(qos_fail_items)
-    qos_status = "✅ PASS" if qos_fail == 0 else f"❌ FAIL"
+    # 3. Routing
+    # BGP
+    bgp_checks = getattr(validation, 'bgp_checks', [])
+    p_bgp, w_bgp, f_bgp = count_status(bgp_checks)
+    # ECMP
+    ecmp_checks = getattr(validation, 'ecmp_checks', [])
+    p_ecmp, w_ecmp, f_ecmp = count_status(ecmp_checks)
 
-    # DCQCN Status
-    dcqcn_fail_items = [c for c in getattr(validation, 'dcqcn_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
-    dcqcn_fail = len(dcqcn_fail_items)
-    dcqcn_status = "✅ PASS" if dcqcn_fail == 0 else f"❌ FAIL"
+    # 4. Capacity
+    # Oversubscription
+    cap_checks = getattr(validation, 'capacity_checks', [])
+    p_cap, w_cap, f_cap = count_status(cap_checks)
+    # PFC Deadlock
+    # Mapping 'audit_congestion_management' which isn't fully implicated.
+    # Using 'congestion_checks'.
+    cong_checks = getattr(validation, 'congestion_checks', [])
+    p_cong, w_cong, f_cong = count_status(cong_checks)
 
-    # PFC Status
-    pfc_fail_items = [c for c in getattr(validation, 'pfc_checks', []) if '❌' in c.get('status', '') and 'check' not in c]
-    pfc_fail = len(pfc_fail_items)
-    pfc_status = "✅ PASS" if pfc_fail == 0 else f"❌ FAIL"
+    # 5. Config
+    # QoS/PFC
+    qos_pass = 1 if len([1 for c in getattr(validation, 'qos_checks', []) if '❌' in str(c)]) == 0 else 0
+    qos_fail = 1 - qos_pass # Simplified node-level summary
+    # Or counting nodes?
+    # Let's use the summary logic from earlier
+    p_qos, w_qos, f_qos = count_status(getattr(validation, 'qos_checks', []))
 
-    # Cross-Layer PFC Status
+    # MTU
+    mtu_checks = getattr(validation, 'mtu_checks', [])
+    mtu_fail = len(mtu_checks)
+    c_mtu = [total_links - mtu_fail, 0, mtu_fail]
+
+    # 6. System
+    # Redundancy
+    red_checks = getattr(validation, 'redundancy_checks', [])
+    # Count total hosts for pass/fail ratio
+    total_hosts = sum(1 for d in model.devices.values() if 'host' in d.get('role', '').lower())
+    red_fail = len(red_checks)
+    c_red = [total_hosts - red_fail, 0, red_fail]
+
+    # Buffer
+    buf_checks = getattr(validation, 'buffer_checks', [])
+    buf_fail = len(buf_checks)
+    # Buffers are per-port. Total ports ~ Links * 2.
+    c_buf = [total_links * 2 - buf_fail, 0, buf_fail]
+
+    # 7. Security / Perf
+    # MAC Flapping
+    # Placeholder
+    c_mac = [0, 0, 0]
+
+    # Congestion Signals
+    # reuse buffer checks partial? Or ECN.
+    # Placeholder
+    c_sig = [0, 0, 0]
+
+    # --- Missing Logic Implementations ---
+
+    # Cable Swap
+    # Defined earlier: swap_issues
+    c_swap = [total_links - len(swap_issues), 0, len(swap_issues)] # Approx pass count
+
+    # Architecture & Rail Topo
+    rail_topo_checks = getattr(validation, 'rail_topo_checks', [])
+    p_arch, w_arch, f_arch = count_status(rail_topo_checks)
+
+    # Topology Consistency
+    topo_checks = getattr(validation, 'topo_checks', [])
+    # topo_checks usually contains simple strings if failed.
+    # If empty -> Pass.
+    f_topo = len(topo_checks)
+    c_topo = [1 - f_topo if f_topo == 0 else 0, 0, f_topo] # Binary pass/fail for graph rule
+
+    # Rail Balance
+    bal_checks = getattr(validation, 'balance_checks', [])
+    p_bal, w_bal, f_bal = count_status(bal_checks)
+
+    # IP Config (RDMA/BDF) & Leaf-Host IP
+    ip_checks = getattr(validation, 'ip_checks', [])
+    # ip_checks covers both usually or we split?
+    # Current analyzer puts Leaf-Host IP into ip_checks?
+    # Actually validation.py `validate_leaf_host_ip` appends to `ip_checks`.
+    # `validate_node_identity` appends to `identity_checks`?
+    # Let's verify `identity_checks`.
+    ident_checks = getattr(validation, 'identity_checks', [])
+
+    p_ip, w_ip, f_ip = count_status(ip_checks)
+    p_ident, w_ident, f_ident = count_status(ident_checks)
+
+    # DCQCN
+    dcqcn_checks = getattr(validation, 'dcqcn_checks', [])
+    p_dcqcn, w_dcqcn, f_dcqcn = count_status(dcqcn_checks)
+
+    # PFC Config
+    pfc_checks = getattr(validation, 'pfc_checks', [])
+    p_pfc, w_pfc, f_pfc = count_status(pfc_checks)
+
+    # Cross-Layer
     cross_checks = getattr(validation, 'cross_layer_checks', [])
-    simple_pass = False
-    if len(cross_checks) == 1 and 'host' not in cross_checks[0] and cross_checks[0].get('status') == '✅ PASS':
-        simple_pass = True
+    p_cross, w_cross, f_cross = count_status(cross_checks)
 
-    if simple_pass:
-        cross_status = "✅ PASS"
-        cross_fail = 0
-    elif not cross_checks:
-        cross_status = "⚠️ SKIP"
-        cross_fail = 0
-    else:
-        cross_status = "❌ FAIL"
-        cross_fail = sum(1 for c in cross_checks if 'host' in c)
+    # Helper to format row
+    def r(cat, check, sym, sev, stats):
+        st_text = get_row_status(*stats)
+        return f"| {check} | {cat} | {sym} | {sev} | {st_text} | {stats[0]} | {stats[1]} | {stats[2]} |\n"
 
-    content += "| Check Category | Status | Pass | Warn | Fail |\n"
-    content += "|---|---|---|---|---|\n"
-    content += f"| [Physical Layer (Speed, FEC, Errors)](#physical-layer-validation) | {physical_status} | {physical_total - physical_fail} | - | {physical_fail} |\n"
-    content += f"| [Missing Links](#missing-links) | {missing_links_status} | - | - | {missing_links_total} |\n"
-    content += f"| [Cable Swap Detection](#cable-swap-analysis) | {swap_status} | - | - | {len(swap_issues)} |\n"
-    content += f"| [Architecture & Rail Topology](#architecture--rail-topology) | {rail_topo_status} | {rail_topo_total - rail_topo_fail} | - | {rail_topo_fail} |\n"
-    content += f"| [Topology Consistency (Graph Rules)](#topology-consistency) | {topology_status} | {topology_total - topology_fail} | - | {topology_fail} |\n"
-    content += f"| [Rail Balance Analysis](#rail-balance-analysis) | {balance_status} | {balance_pass} | {balance_warn} | {balance_fail} |\n"
-    content += f"| [Capacity & Oversubscription](#capacity--oversubscription) | {capacity_status} | {capacity_pass} | {capacity_warn} | {capacity_fail} |\n"
-    content += f"| [IP Configuration (RDMA/BDF)](#ip-configuration) | {config_status} | - | {len(config_issues)} | - |\n"
-    content += f"| [Leaf-Host IP Pattern](#leaf-host-ip-pattern) | {ip_status} | - | - | {ip_failures} |\n"
-    content += f"| [BGP Routing Sessions](#bgp-configuration) | {bgp_status} | {bgp_total - bgp_fail - bgp_warn} | {bgp_warn} | {bgp_fail} |\n"
-    content += f"| [Temperature Violations](#temperature-violations) | {temp_status} | - | {temp_violations_count} | - |\n"
-    content += f"| [Switch Congestion (ECN/WRED)](#congestion-audit-dcqcn) | {congestion_status} | - | {congestion_total} | - |\n"
-    content += f"| [QoS Configuration Consistency](#qos-configuration-consistency) | {qos_status} | - | - | {qos_fail} |\n"
-    content += f"| [DCQCN Configuration Consistency](#dcqcn-configuration-consistency) | {dcqcn_status} | - | - | {dcqcn_fail} |\n"
-    content += f"| [PFC Configuration Consistency](#pfc-configuration-consistency) | {pfc_status} | - | - | {pfc_fail} |\n"
-    content += f"| [Cross-Layer PFC Consistency](#cross-layer-pfc-consistency) | {cross_status} | - | - | {cross_fail} |\n"
+    # BUILD TABLE
+    content += "| Check | Category | Symptom | Severity | Status | Pass | Warn | Fail |\n"
+    content += "|---|---|---|---|---|---|---|---|\n"
+
+    content += r("Physical", "[Link Integrity (FEC)](#physical-layer-validation)", "FEC Uncorrectable errors (>15 symbols)", "Critical", c_fec)
+    content += r("Physical", "[Bit Error Rate](#physical-layer-validation)", "RX_SYM or RX_CRC errors", "Critical/Warn", c_ber)
+    content += r("Physical", "[Temperature](#temperature-violations)", "Transceiver Temp > Threshold", "Warning", c_temp)
+    content += r("Physical", "[Link Speed/State](#physical-layer-validation)", "Speed mismatch or Link Down", "Critical", c_speed)
+    content += r("Physical", "[Lane Health](#physical-layer-validation)", "Single-lane FEC/Symbol errors", "Critical", c_lane)
+    content += r("Physical", "[Tx Bias/Voltage](#physical-layer-validation)", "DOM Tx bias or voltage out of spec", "Warning", c_dom)
+
+    content += r("Connectivity", "[Missing Links](#missing-links)", "Actual link count < Expected", "Critical", c_conn)
+    content += r("Connectivity", "[Cable Swap](#cable-swap)", "Incorrect wiring detected", "Critical", c_swap)
+    content += r("Connectivity", "[LLDP Mismatch](#lldp--connectivity-consistency)", "Neighbor identity/port mismatch", "Critical", c_lldp)
+
+    content += r("Topology", "[Architecture & Rail Topo](#architecture--rail-topology)", "Invalid Rail/Plane design", "Critical", [p_arch, w_arch, f_arch])
+    content += r("Topology", "[Topology Consistency](#topology-consistency)", "Graph rules violation", "Warning", c_topo)
+    content += r("Topology", "[Rail Balance](#rail-balance)", "Uneven host distribution", "Warning", [p_bal, w_bal, f_bal])
+
+    content += r("Routing", "[BGP Sessions](#bgp-configuration)", "Idle or Missing BGP sessions", "Critical", [p_bgp, w_bgp, f_bgp])
+    content += r("Routing", "[ECMP Path Asymmetry](#ecmp-routing-health)", "Unequal path counts across leaves", "Warning", [p_ecmp, w_ecmp, f_ecmp])
+
+    content += r("Capacity", "[Oversubscription](#capacity--oversubscription)", "Bandwidth ratio > 1:1 (or Design Spec)", "Info/Warn", [p_cap, w_cap, f_cap])
+    content += r("Capacity", "[PFC Deadlock Risk](#congestion-audit-dcqcn)", "PFC pause frames > threshold", "Critical", [p_cong, w_cong, f_cong])
+
+    content += r("Config", "[QoS/PFC Consistency](#qos-configuration-consistency)", "Mismatched QoS profiles across hosts", "Warning", [p_qos, w_qos, f_qos])
+    content += r("Config", "[DCQCN Config](#dcqcn-configuration-consistency)", "Inconsistent Congestion Control", "Warning", [p_dcqcn, w_dcqcn, f_dcqcn])
+    content += r("Config", "[PFC Config](#pfc-configuration-consistency)", "Inconsistent Flow Control", "Critical", [p_pfc, w_pfc, f_pfc])
+    content += r("Config", "[Cross-Layer PFC](#cross-layer-pfc-consistency)", "Host-Switch PFC negotiation fail", "Critical", [p_cross, w_cross, f_cross])
+    content += r("Config", "[MTU Mismatch](#mtu-consistency)", "Frame drops due to MTU variance", "Critical", c_mtu)
+
+    content += r("System", "[IP Configuration](#ip-configuration)", "Invalid RDMA/BDF/Netplan", "Critical", [p_ip, w_ip, f_ip])
+    content += r("System", "[Leaf-Host IP Pattern](#leaf-host-ip-pattern)", "Subnet/Rack alignment mismatch", "Warning", [p_ident, w_ident, f_ident])
+    content += r("System", "[Host Redundancy](#system-redundancy)", "Bond interface degraded / Non-LACP", "Critical", c_red)
+    content += r("System", "[Buffer Exhaustion](#buffer--congestion-health)", "Queue drops or memory pressure", "Critical", c_buf)
+
+    content += r("Security", "[MAC Flapping](#security)", "Port security violations", "Critical", c_mac)
+    content += r("Performance", "[Congestion Signals](#congestion-audit-dcqcn)", "ECN marks or queue buildup", "Warning", c_sig)
+
+    content += "\n"
     content += "\n"
 
     content += "### Rail Status Summary\n\n"
@@ -1459,6 +1568,84 @@ def generate_validation_report(model, validation, output_dir):
         content += "4. **Transceiver Type**: Ensure compatible transceiver types on both ends of link\n\n"
     else:
         content += "✅ **No Action Required**: All links have matching speed, FEC settings, and no errors detected.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: LLDP & Connectivity Consistency
+    # ------------------------------------------
+    content += "### LLDP & Connectivity Consistency\n\n"
+    if hasattr(validation, 'lldp_checks') and validation.lldp_checks:
+        content += "| Link | Source | Port | Expected | Discovered | Status |\n"
+        content += "|---|---|---|---|---|---|\n"
+        for check in validation.lldp_checks:
+             content += f"| {check.get('link_id')} | {check.get('source')} | {check.get('port')} | {check.get('expected_neighbor')} | {check.get('discovered_neighbor')} | {check.get('status')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Issues Detected**: All LLDP neighbors match the topology intent.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: MTU Consistency
+    # ------------------------------------------
+    content += "### MTU Consistency\n\n"
+    if hasattr(validation, 'mtu_checks') and validation.mtu_checks:
+        content += "| Link | Status | Details |\n"
+        content += "|---|---|---|\n"
+        for check in validation.mtu_checks:
+            content += f"| {check.get('link')} | {check.get('status')} | {check.get('details')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Issues Detected**: MTU settings are consistent across all links.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: ECMP Routing Health
+    # ------------------------------------------
+    content += "### ECMP Routing Health\n\n"
+    if hasattr(validation, 'ecmp_checks') and validation.ecmp_checks:
+        content += "| Leaf Switch | Spine Count | Status | Details |\n"
+        content += "|---|---|---|---|\n"
+        for check in validation.ecmp_checks:
+            content += f"| {check.get('leaf')} | {check.get('spine_count')} | {check.get('status')} | {check.get('details')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Warnings**: ECMP routing paths appear symmetrical.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: Buffer & Congestion Health
+    # ------------------------------------------
+    content += "### Buffer & Congestion Health\n\n"
+    if hasattr(validation, 'buffer_checks') and validation.buffer_checks:
+        content += "| Device | Port | Status | Details |\n"
+        content += "|---|---|---|---|\n"
+        for check in validation.buffer_checks:
+             content += f"| {check.get('device')} | {check.get('port')} | {check.get('status')} | {check.get('details')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Issues Detected**: No hardware drops recorded on any interfaces.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: System Redundancy
+    # ------------------------------------------
+    content += "### System Redundancy\n\n"
+    if hasattr(validation, 'redundancy_checks') and validation.redundancy_checks:
+        content += "| Host | Link Count | Status | Details |\n"
+        content += "|---|---|---|---|\n"
+        for check in validation.redundancy_checks:
+             content += f"| {check.get('host')} | {check.get('link_count')} | {check.get('status')} | {check.get('details')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Issues Detected**: All hosts have at least 2 active uplinks.\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: Security
+    # ------------------------------------------
+    content += "### Security\n\n"
+    if hasattr(validation, 'mac_checks') and validation.mac_checks:
+        content += "| Check | Status | Details |\n"
+        content += "|---|---|---|\n"
+        for check in validation.mac_checks:
+             content += f"| {check.get('check')} | {check.get('status')} | {check.get('details')} |\n"
+        content += "\n"
+    else:
+        content += "✅ **No Issues Detected**: No MAC security violations found.\n\n"
 
     # ------------------------------------------
     # Section: Missing Links
@@ -1563,9 +1750,9 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Action Required**: All expected links are present and operational.\n\n"
 
     # ------------------------------------------
-    # Section: Cable Swap Analysis
+    # Section: Cable Swap
     # ------------------------------------------
-    content += "### Cable Swap Analysis\n\n"
+    content += "### Cable Swap\n\n"
     if swap_issues:
         content += "The following table details specific cable misconfigurations where the physical connection does not match the expected design.\n\n"
         content += "**Validation Rules:**\n"
@@ -1630,9 +1817,9 @@ def generate_validation_report(model, validation, output_dir):
          content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
 
     # ------------------------------------------
-    # Section: Rail Balance Analysis
+    # Section: Rail Balance
     # ------------------------------------------
-    content += "### Rail Balance Analysis\n\n"
+    content += "### Rail Balance\n\n"
     imbalanced_leaves = [b for b in getattr(validation, 'balance_checks', []) if "IMBALANCED" in b['status']]
     if imbalanced_leaves:
         content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"

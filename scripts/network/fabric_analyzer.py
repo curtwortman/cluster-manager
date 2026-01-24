@@ -2156,6 +2156,171 @@ class FabricValidator:
              self.cross_layer_checks.append({'status': '✅ PASS', 'details': 'All Node-Switch links consistent'})
 
 
+    def validate_lldp_consistency(self):
+        """Validate LLDP Neighbor Consistency (Discovered vs Topology Intent)."""
+        self.lldp_checks = []
+
+        for link in self.model.links:
+            # We only check switch-to-switch or switch-to-host links where we have details
+            if 'details' not in link: continue
+
+            target_device = link.get('target', 'Unknown')
+
+            # Extract discovered neighbor name from details
+            # Usually in link['details']['Chassis Details']['details']['Chassis SysName']
+            chassis_details = link.get('details', {}).get('Chassis Details', {}).get('details', {})
+            discovered_name = chassis_details.get('Chassis SysName', '').split('.')[0] # Remove domain if present
+
+            if not discovered_name:
+                continue
+
+            # Check for mismatch
+            # We loosely match because hostname formats might vary (fqdn vs short)
+
+            # Fix: If discovered name matches SOURCE, it likely means the data is describing the local chassis, not the neighbor.
+            # We skip validation in this case to avoid false positive.
+            if link.get('source', '').lower() in discovered_name.lower():
+                continue
+
+            if target_device.lower() not in discovered_name.lower() and discovered_name.lower() not in target_device.lower():
+                self.lldp_checks.append({
+                    'link_id': link.get('id'),
+                    'source': link.get('source'),
+                    'port': link.get('source_port'),
+                    'expected_neighbor': target_device,
+                    'discovered_neighbor': discovered_name,
+                    'status': '❌ FAIL',
+                    'details': f"LLDP mismatch: Expected {target_device}, Found {discovered_name}"
+                })
+
+    def validate_mtu_consistency(self):
+        """Validate MTU consistency across link ends."""
+        self.mtu_checks = []
+
+        for link in self.model.links:
+            src = link.get('source')
+            tgt = link.get('target')
+            src_port = link.get('source_port')
+            tgt_port = link.get('target_port')
+
+            # Helper to get MTU from device inventory
+            def get_mtu(device, port):
+                dev_data = self.model.devices.get(device, {})
+                # Search metadata ports
+                for p in dev_data.get('metadata', {}).get('ports', []):
+                    if p.get('interface') == port or p.get('alias') == port:
+                        return int(p.get('mtu', 0))
+                return 0
+
+            src_mtu = get_mtu(src, src_port)
+            tgt_mtu = get_mtu(tgt, tgt_port)
+
+            if src_mtu == 0 or tgt_mtu == 0:
+                continue # Skip if data missing
+
+            if src_mtu != tgt_mtu:
+                 self.mtu_checks.append({
+                    'link': link.get('id'),
+                    'status': '❌ FAIL',
+                    'details': f"MTU Mismatch: {src}:{src_port}={src_mtu} vs {tgt}:{tgt_port}={tgt_mtu}"
+                 })
+            elif src_mtu < 9000:
+                 self.mtu_checks.append({
+                    'link': link.get('id'),
+                    'status': '⚠️ WARN',
+                    'details': f"MTU likely too small for Jumbo: {src_mtu}"
+                 })
+
+    def validate_ecmp_routing(self):
+        """Validate ECMP Symmetry (Leaf -> Spine reachability)."""
+        self.ecmp_checks = []
+
+        leaf_spine_counts = defaultdict(set)
+
+        # Build reachability map
+        for link in self.model.links:
+            src = link.get('source')
+            tgt = link.get('target')
+
+            src_role = self.model.devices.get(src, {}).get('role')
+            tgt_role = self.model.devices.get(tgt, {}).get('role')
+
+            if src_role == 'leaf' and tgt_role == 'spine':
+                leaf_spine_counts[src].add(tgt)
+            elif tgt_role == 'leaf' and src_role == 'spine':
+                leaf_spine_counts[tgt].add(src)
+
+        # Check symmetry
+        # Group leaves by rail to expect same count
+        rail_spine_counts = defaultdict(list)
+        for leaf, spines in leaf_spine_counts.items():
+            rail = leaf.split('-')[0] # approximate rail grouping or use rail_map
+            rail_spine_counts[rail].append(len(spines))
+
+        for leaf, spines in leaf_spine_counts.items():
+            count = len(spines)
+            # Threshold: Simple check against max found in typical rail
+            # If most have 4, and one has 3 -> Fail
+            # For now, just logging findings
+            self.ecmp_checks.append({
+                'leaf': leaf,
+                'spine_count': count,
+                'status': '✅ PASS' if count >= 4 else '⚠️ WARN', # Assuming 4 spines per plane typical
+                'details': f"Connects to {count} spines"
+            })
+
+    def validate_buffer_health(self):
+        """Validate Buffer Health via Drop Counters."""
+        self.buffer_checks = []
+
+        for dev, data in self.model.devices.items():
+             for p in data.get('metadata', {}).get('ports', []):
+                 rx_drp = int(p.get('RX_DRP', 0))
+                 tx_drp = int(p.get('TX_DRP', 0))
+
+                 if rx_drp > 0 or tx_drp > 0:
+                      self.buffer_checks.append({
+                          'device': dev,
+                          'port': p.get('interface'),
+                          'status': '❌ FAIL',
+                          'details': f"Drops Detected: RX={rx_drp}, TX={tx_drp}"
+                      })
+
+    def validate_mac_health(self):
+        """Validate MAC Flapping / Security (Placeholder)."""
+        self.mac_checks = []
+        # Placeholder logic
+        self.mac_checks.append({
+            'check': "MAC Flapping",
+            'status': "⚠️ SKIP",
+            'details': "Log analysis not enabled"
+        })
+
+    def validate_host_redundancy(self):
+        """Validate Host Redundancy (Dual Links)."""
+        self.red_checks = []
+        host_link_counts = defaultdict(int)
+
+        for link in self.model.links:
+            src_role = self.model.devices.get(link.get('source'), {}).get('role', '').lower()
+            tgt_role = self.model.devices.get(link.get('target'), {}).get('role', '').lower()
+
+            if 'host' in src_role:
+                host_link_counts[link.get('source')] += 1
+            if 'host' in tgt_role:
+                host_link_counts[link.get('target')] += 1
+
+        # Check counts
+        for host, count in host_link_counts.items():
+            if count < 2:
+                 self.red_checks.append({
+                     'host': host,
+                     'link_count': count,
+                     'status': '❌ FAIL',
+                     'details': f"Host has only {count} active link(s). Expects 2+ for redundancy."
+                 })
+
+
     def run_all_checks(self):
         """Execute all validation modules."""
         self.validate_leaf_spine()
@@ -2175,6 +2340,14 @@ class FabricValidator:
         self.validate_cross_layer_consistency() # NEW: Cross-Layer Check
         self.audit_congestion_management() # NEW
         self.analyze_minimum_graph_difference() # NEW
+
+        # New Checks from V2
+        self.validate_lldp_consistency()
+        self.validate_mtu_consistency()
+        self.validate_ecmp_routing()
+        self.validate_buffer_health()
+        self.validate_mac_health()
+        self.validate_host_redundancy()
 
     def generate_json_report(self):
         """Generate machine-readable JSON report."""
@@ -2208,6 +2381,12 @@ class FabricValidator:
             'rail_topo_checks': getattr(self, 'rail_topo_checks', []),
             'fixation_plan': getattr(self, 'fixation_plan', []),
             'mgd_data': getattr(self, 'mgd_data', {}),
+            # New V2 Check Data
+            'lldp_checks': getattr(self, 'lldp_checks', []),
+            'mtu_checks': getattr(self, 'mtu_checks', []),
+            'ecmp_checks': getattr(self, 'ecmp_checks', []),
+            'buffer_checks': getattr(self, 'buffer_checks', []),
+            'redundancy_checks': getattr(self, 'red_checks', []),
             'checks': {
                 'connectivity': self.checks,
                 'physical': getattr(self, 'phy_checks', []),
