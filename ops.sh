@@ -2,6 +2,10 @@
 # Usage: ./ops.sh [shell|sync|rsync|scp|reboot|archive|all] (default: all)
 MODE=${1:-all}
 
+# Handle flag-only invocation (default to all)
+[[ "$MODE" == -* ]] && MODE="all" || shift
+ARGS="$@"
+
 # Category definitions
 shell="playbooks/ops/shell_command.yaml"
 sync="playbooks/ops/sync_files.yaml"

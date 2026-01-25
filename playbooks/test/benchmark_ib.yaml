@@ -28,24 +28,43 @@
     remote_results_dir: "/data/results/{{ playname }}"
     datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
     bw_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.log"
-    bw_json: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-bw.{{ datetime }}.json"
+    bw_json: "{{ remote_results_dir }}/{{ playname }}-bw-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname | default('unknown') }}.{{ datetime }}.json"
     lat_log: "{{ remote_results_dir }}/{{ playname }}-{{ ansible_hostname }}-lat.{{ datetime }}.log"
+    lat_json: "{{ remote_results_dir }}/{{ playname }}-lat-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname | default('unknown') }}.{{ datetime }}.json"
 
     # Benchmark parameters
-    duration: 60
-    q_depth: 4
-    msg_size: 1M
+    duration: 5
+    q_depth: 2
+    msg_size: 65536
     port_num: 5001
     gid_index: 1
     tclass: 96
 
     # Inputs - must be passed in extra vars
-    eth_int: "eno0"
+    # Inputs - must be passed in extra vars
+    eth_int: "{{ ansible_default_ipv4.interface | default('eno0') }}"
     roce_int: "rdma0"
-    server_mgmt: "1270.0.0.1"
+    server_mgmt: "127.0.0.1"
     role: ""
+    peer_hostname: ""
 
   pre_tasks:
+    - name: "Auto-configure roles if not provided (Pair-wise: 1st Server, 2nd Client)"
+      set_fact:
+        role: >-
+          {% if inventory_hostname == play_hosts[0] %}server{% elif inventory_hostname == play_hosts[1] %}client{% else %}skipped{% endif %}
+        peer_hostname: >-
+          {% if inventory_hostname == play_hosts[0] %}{{ play_hosts[1] }}{% elif inventory_hostname == play_hosts[1] %}{{ play_hosts[0] }}{% else %}skipped{% endif %}
+        server_mgmt: "{{ hostvars[play_hosts[0]]['ansible_host'] }}"
+      when: role == "" and (play_hosts | length >= 2)
+      tags: [always]
+
+    - name: Warn if running with insufficient hosts for auto-config
+      debug:
+        msg: "Warning: Auto-configuration requires at least 2 hosts. Current hosts: {{ play_hosts | length }}"
+      when: role == "" and (play_hosts | length < 2)
+      tags: [always]
+
     - name: Set deterministic timestamp for filenames
       set_fact:
         datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
@@ -54,6 +73,7 @@
 
     - name: Ensure local results directory exists on controller
       delegate_to: localhost
+      become: no
       file:
         path: "{{ local_results_dir }}"
         state: directory
@@ -92,9 +112,44 @@
       changed_when: false
       tags: prechecks
 
+    - name: Detect active RDMA device and netdev
+      shell: |
+        rdma link show | grep 'state ACTIVE' | head -n 1 | awk '{print $2, $8}'
+      register: rdma_info
+      changed_when: false
+      tags: prechecks
+
+    - name: Set eth_int and roce_int from detection
+      set_fact:
+        roce_int: "{{ rdma_info.stdout.split('/')[0] }}"
+        eth_int: "{{ rdma_info.stdout.split(' ')[1] }}"
+      when: rdma_info.stdout != ""
+      tags: prechecks
+
+    - name: Fail if no active RDMA device found
+      fail:
+        msg: "No active RDMA device found."
+      when: rdma_info.stdout == ""
+      tags: prechecks
+
+    - name: Display Selected IB Interface
+      debug:
+        msg: "Selected Device: {{ roce_int }}, NetDev: {{ eth_int }}"
+      tags: prechecks
+
     - name: Display NIC status for all interfaces
       debug:
         msg: "{{ nic_status.results | map(attribute='stdout_lines') | list }}"
+      tags: prechecks
+
+    - name: Set server_rdma_ip
+      set_fact:
+        server_rdma_ip: "{{ hostvars[play_hosts[0]]['ansible_' + eth_int]['ipv4']['address'] }}"
+      tags: prechecks
+
+    - name: Display Server RDMA IP
+      debug:
+        msg: "Server RDMA IP: {{ server_rdma_ip }}"
       tags: prechecks
 
     - name: Verify ib_write_bw and ib_write_lat binaries exist
@@ -116,22 +171,25 @@
     - name: Run IB bandwidth server (duration-based)
       shell: >
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
-        -q {{ q_depth }} --tclass {{ tclass }} -s {{ msg_size }} --report_gbits -b -p {{ port_num }}
-        | tee {{ bw_log }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
+        -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }}
+        --out_json --out_json_file={{ bw_json }}
+        2>&1 | tee {{ bw_log }}
       when: role == "server"
       async: "{{ duration + 10 }}"
       poll: 0
       register: bw_server_job
       tags: benchmark
 
-    - name: Run IB bandwidth client with JSON output
+    - name: Run IB bandwidth client
       shell: >
         sleep 2;
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -d {{ roce_int }} -i 1 -D {{ duration }} -F -x {{ gid_index }}
-        -q {{ q_depth }} -b --tclass {{ tclass }} -s {{ msg_size }} --report_gbits --out_json -p {{ port_num }} {{ server_mgmt }}
-        | tee {{ bw_log }} > {{ bw_json }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
+        -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }}
+        --out_json --out_json_file={{ bw_json }}
+        {{ server_rdma_ip }}
+        2>&1 | tee {{ bw_log }}
       when: role == "client"
       register: bw_client_result
       tags: benchmark
@@ -139,9 +197,10 @@
     - name: Run IB latency server
       shell: >
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -d {{ roce_int }} -F -x {{ gid_index }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
         -s {{ msg_size }} -p {{ port_num | int + 1 }}
-        | tee {{ lat_log }}
+        --out_json --out_json_file={{ lat_json }}
+        2>&1 | tee {{ lat_log }}
       when: role == "server"
       async: 120
       poll: 0
@@ -152,9 +211,11 @@
       shell: >
         sleep 2;
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
-        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -d {{ roce_int }} -F -x {{ gid_index }}
-        -s {{ msg_size }} -p {{ port_num | int + 1 }} {{ server_mgmt }}
-        | tee {{ lat_log }}
+        {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
+        -s {{ msg_size }} -p {{ port_num | int + 1 }}
+        --out_json --out_json_file={{ lat_json }}
+        {{ server_rdma_ip }}
+        2>&1 | tee {{ lat_log }}
       when: role == "client"
       register: lat_client_result
       tags: benchmark
@@ -174,53 +235,41 @@
     - name: Fetch bandwidth log back to controller
       fetch:
         src: "{{ bw_log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-bw-{{ inventory_hostname }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-bw-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
+      when: role == "server" or role == "client"
       tags: fetch
 
-    - name: Fetch bandwidth JSON back to controller
+    - name: Fetch bandwidth json back to controller
       fetch:
         src: "{{ bw_json }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-bw-{{ inventory_hostname }}.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-bw-{{ role }}-{{ inventory_hostname }}-peer-{{ peer_hostname | default('unknown') }}.{{ datetime }}.json"
         flat: yes
-      when: role == "client"
+      when: role == "server" or role == "client"
       tags: fetch
 
     - name: Fetch latency log back to controller
       fetch:
         src: "{{ lat_log }}"
-        dest: "{{ local_results_dir }}/{{ playname }}-lat-{{ inventory_hostname }}.{{ datetime }}.log"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-lat-{{ inventory_hostname }}.{{ datetime }}.log"
         flat: yes
+      when: role == "server" or role == "client"
+      tags: fetch
+
+    - name: Fetch latency json back to controller
+      fetch:
+        src: "{{ lat_json }}"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-lat-{{ role }}-{{ inventory_hostname }}-peer-{{ peer_hostname | default('unknown') }}-lat.{{ datetime }}.json"
+        flat: yes
+      when: role == "server" or role == "client"
       tags: fetch
 
   post_tasks:
     - name: Generate benchmark results summary
       delegate_to: localhost
       run_once: yes
-      shell: |
-        echo "=== InfiniBand Benchmark Results Summary ===" > {{ local_results_dir }}/summary.{{ datetime }}.txt
-        echo "Timestamp: {{ datetime }}" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-        echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-
-        echo "=== Bandwidth Results ===" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-        for file in {{ local_results_dir }}/{{ playname }}-bw-*.{{ datetime }}.log; do
-          if [ -f "$file" ]; then
-            echo "File: $(basename $file)" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-            grep -E "bytes|BW average" "$file" | tail -5 >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-            echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-          fi
-        done
-
-        echo "=== Latency Results ===" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-        for file in {{ local_results_dir }}/{{ playname }}-lat-*.{{ datetime }}.log; do
-          if [ -f "$file" ]; then
-            echo "File: $(basename $file)" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-            grep -E "bytes|typical|average" "$file" | tail -5 >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-            echo "" >> {{ local_results_dir }}/summary.{{ datetime }}.txt
-          fi
-        done
-
-        cat {{ local_results_dir }}/summary.{{ datetime }}.txt
+      shell: >
+        {{ playbook_dir }}/generate_ib_summary.sh "{{ local_results_dir }}" "{{ playname }}" "{{ datetime }}"
       register: summary_output
       tags: summary
 

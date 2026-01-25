@@ -4,7 +4,6 @@ MODE=${1:-all}
 
 # Handle flag-only invocation (default to all)
 [[ "$MODE" == -* ]] && MODE="all" || shift
-
 ARGS="$@"
 
 # Category definitions (for "all" sequence and group selection)

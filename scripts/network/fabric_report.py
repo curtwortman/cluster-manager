@@ -1292,7 +1292,7 @@ def generate_discovery_report(model, validation, output_dir):
 
 def generate_validation_report(model, validation, output_dir):
     path = os.path.join(output_dir, "fabric_validation.md")
-    content = f"# Fabric Validation & Recommendations \n\n"
+    content = f"# Fabric Validation & Recommendations\n\n"
     content += f"**Generated**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
 
     # ------------------------------------------
@@ -1508,7 +1508,7 @@ def generate_validation_report(model, validation, output_dir):
     content += r("Routing", "[ECMP Path Asymmetry](#ecmp-routing-health)", "Unequal path counts across leaves", "Warning", [p_ecmp, w_ecmp, f_ecmp])
 
     content += r("Capacity", "[Oversubscription](#capacity--oversubscription)", "Bandwidth ratio > 1:1 (or Design Spec)", "Info/Warn", [p_cap, w_cap, f_cap])
-    content += r("Capacity", "[PFC Deadlock Risk](#congestion-audit-dcqcn)", "PFC pause frames > threshold", "Critical", [p_cong, w_cong, f_cong])
+    content += r("Capacity", "[PFC Deadlock Risk](#congestion-audit)", "PFC pause frames > threshold", "Critical", [p_cong, w_cong, f_cong])
 
     content += r("Config", "[QoS/PFC Consistency](#qos-configuration-consistency)", "Mismatched QoS profiles across hosts", "Warning", [p_qos, w_qos, f_qos])
     content += r("Config", "[DCQCN Config](#dcqcn-configuration-consistency)", "Inconsistent Congestion Control", "Warning", [p_dcqcn, w_dcqcn, f_dcqcn])
@@ -1522,7 +1522,7 @@ def generate_validation_report(model, validation, output_dir):
     content += r("System", "[Buffer Exhaustion](#buffer--congestion-health)", "Queue drops or memory pressure", "Critical", c_buf)
 
     content += r("Security", "[MAC Flapping](#security)", "Port security violations", "Critical", c_mac)
-    content += r("Performance", "[Congestion Signals](#congestion-audit-dcqcn)", "ECN marks or queue buildup", "Warning", c_sig)
+    content += r("Performance", "[Congestion Signals](#congestion-audit)", "ECN marks or queue buildup", "Warning", c_sig)
 
     content += "\n"
     content += "\n"
@@ -1549,7 +1549,7 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Validation Checks
     # ------------------------------------------
-    content += "## Validation Checks \n\n"
+    content += "## Validation Checks\n\n"
 
     # ------------------------------------------
     # Sub-Section: Physical Layer Validation
@@ -1919,7 +1919,7 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Congestion Audit
     # ------------------------------------------
-    content += "### Congestion Audit (DCQCN/PFC)\n\n"
+    content += "### Congestion Audit\n\n"
     if getattr(validation, 'congestion_checks', []):
         content += "Audit of Flow Control, ECN thresholds, and Headroom calculations.\n\n"
         content += "| Check | Status | Details |\n"
