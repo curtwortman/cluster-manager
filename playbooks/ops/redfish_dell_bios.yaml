@@ -1,0 +1,716 @@
+---
+# Playbook: BIOS Firmware Update via Redfish
+#
+# Description:
+#   This Ansible playbook automates the update of BIOS firmware using Redfish APIs.
+#   It covers:
+#   - Authentication to BMC Redfish interface
+#   - Validation of power supply status and system state
+#   - Upload and installation of BIOS firmware file
+#   - System reset/reboot with configurable wait times
+#   - Verification of BIOS firmware version update completion
+#
+# Usage:
+#   Run the full update workflow (will prompt for required variables):
+#     ansible-playbook redfish_dell_bios.yaml
+#
+#   Run only specific tasks via tags:
+#     Dump current BIOS settings (Default action):
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_dump
+#
+#     Load BIOS settings from file (config/bios-delta-attributes.json):
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_load
+#
+#     Update specific BIOS attributes via CLI (e.g. NumLock) without immediate reboot:
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_set -e "NumLock=Off" -e "bios_do_reboot=false"
+#
+#     Update specific BIOS attributes via CLI (e.g. NumLock) and reboot (default):
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_set -e "NumLock=Off"
+#
+#     Check BIOS version only:
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_version
+#
+#     Perform BIOS firmware upload and update steps only:
+#       ansible-playbook redfish_dell_bios.yaml --tags bios_update
+#
+#     Perform only system reboot:
+#       ansible-playbook redfish_dell_bios.yaml --tags system_reboot
+#
+#     Reset BMC (iDRAC) to clear stuck states:
+#       ansible-playbook redfish_dell_bios.yaml --tags bmc_reset
+#
+# Tags:
+#   bios_dump        - Dump current BIOS settings to JSON file (default)
+#   bios_load        - Load and apply BIOS settings from a file
+#   bios_set         - Set specific BIOS attributes via CLI arguments
+#   bios_version     - Check and display BIOS firmware version
+#   bios_update      - Tasks that upload and verify BIOS firmware update
+#   system_reboot    - System reboot tasks
+#   bmc_reset        - Reset the BMC (iDRAC)
+#   power_check      - Validate power supply health status
+#
+# Requirements:
+#   - Python 3 and requests library on control node
+#   - Valid BMC IP address and credentials with appropriate Redfish access
+#   - BIOS firmware file accessible to the control node
+#
+# Notes:
+#   - Wait times for system reboot are configurable via variables
+#   - BIOS-specific Redfish API paths are parameterized for flexibility
+#   - System must be powered on for BIOS update to apply
+
+- name: Update BIOS Firmware via Redfish
+  hosts: dell_bmc_servers
+  connection: local
+  gather_facts: true
+
+  pre_tasks:
+    - name: Ensure results directory exists on local host controller
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+  vars:
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/redfish"
+    inventory_savefile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
+    bios_savefile: "{{ local_results_dir}}/bios-{{ inventory_hostname }}.json"
+    bios_goldenfile: "../../config/bios-golden-file.json"
+    bios_loadfile: "../../config/bios-delta-attributes.json"
+    bios_reset_action: false
+    bios_do_reboot: true
+    # Use UTC time, ISO8601 format; modify as needed
+    current_datetime: "{{ lookup('pipe', 'date +%Y-%m-%dT%H:%M:%SZ') }}"
+    datetime_local_offset: "+00:00"
+
+    redfish_base_url: "{{ bmc_ip if bmc_ip.startswith('https://') else 'https://' + bmc_ip }}"
+    retry_delay: 5
+    retry_attempts: 5
+    system_reboot_wait: 180
+    system_online_wait: 900
+
+    # BIOS firmware configuration
+    # Note: bios_firmware_file must be accessible on the Ansible CONTROLLER node,
+    #       not on the target BMC or host system.
+    # The file path can be:
+    #   - Absolute path: /data/firmware/BIOS_1.5.bin
+    #   - Relative to playbook: ../../firmware/BIOS_1.5.bin
+    #   - Relative to current directory: ./BIOS_1.5.bin
+    # Example firmware configurations:
+    #bios_target_version: "1.4"
+    #bios_firmware_file: "/data/firmware/BIOS_H14DSU_1.4.bin"
+    bios_target_version: "1.8"
+    bios_firmware_file: "../../firmware/BIOS_H14DSG-OD-1D72_20251217_1.8_STDsp.bin"
+    system_id: "{{ systems_id | default('System.Embedded.1') }}"
+    bios_attributes:
+        NumLock: "{{ NumLock | default('Off') }}"
+
+  tasks:
+
+    ### ----------------------------------------------------------
+    ### PRE-CHECKS
+    ### ----------------------------------------------------------
+
+    # Verify BIOS firmware file exists on the Ansible controller node
+    # This file will be read and uploaded to the BMC via Redfish API
+    # The file must exist locally before the playbook can proceed
+    - name: Check if BIOS firmware file exists on controller
+      stat:
+        path: "{{ bios_firmware_file }}"
+      register: bios_file_stat
+      failed_when: not bios_file_stat.stat.exists
+      tags: [bios_update, never]
+
+    - name: Authenticate to BMC Redfish Manager
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: auth_response
+      retries: "{{ 0 if ansible_check_mode | default(false) else retry_attempts }}"
+      delay: "{{ retry_delay }}"
+      until: auth_response.status is defined and auth_response.status == 200
+      failed_when: auth_response.status is defined and auth_response.status != 200
+      ignore_errors: "{{ ansible_check_mode | default(false) }}"
+      tags: always
+
+    ### ----------------------------------------------------------
+    ### DUMP BIOS SETTINGS (Default)
+    ### ----------------------------------------------------------
+
+    - name: Get BIOS Attributes
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bios_attributes
+      tags: [bios_dump]
+
+    - name: Save BIOS Attributes to file
+      copy:
+        content: "{{ bios_attributes.json | to_nice_json }}"
+        dest: "{{ bios_savefile }}"
+      delegate_to: localhost
+      when: bios_attributes.json is defined
+      tags: [bios_dump]
+
+    - name: Display BIOS dump file location
+      debug:
+        msg: "BIOS dump saved to: {{ bios_savefile }}"
+      tags: [bios_dump]
+
+    ### ----------------------------------------------------------
+    ### BMC MANAGEMENT / RESET
+    ### ----------------------------------------------------------
+
+    - name: Reset BMC (iDRAC) to clear stuck states
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/iDRAC.Embedded.1/Actions/Manager.Reset"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "ResetType": "GracefulRestart"
+          }
+        body_format: json
+        status_code: [200, 204]
+      register: bmc_reset_result
+      when: ansible_run_tags is defined and 'bmc_reset' in ansible_run_tags
+      tags: bmc_reset
+
+    - name: Wait for BMC to come back online after reset
+      ansible.builtin.wait_for:
+        port: 443
+        host: "{{ bmc_ip }}"
+        delay: 60
+        timeout: 600
+      delegate_to: localhost
+      when: bmc_reset_result.changed
+      tags: bmc_reset
+
+    ### ----------------------------------------------------------
+    ### BIOS SETTINGS LOAD & UPDATE (File Based)
+    ### ----------------------------------------------------------
+
+    - name: Clear Pending BIOS/Job Queue (File Load)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellJobService/Actions/DellJobService.DeleteJobQueue"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "JobID": "JID_CLEARALL"
+          }
+        body_format: json
+        status_code: [200, 204]
+      ignore_errors: true
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
+      tags: bios_load
+
+    - name: Wait for Job Queue to clear (File Load)
+      pause:
+        seconds: 10
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
+      tags: bios_load
+
+    - name: Check if BIOS settings file exists for load
+      stat:
+        path: "{{ bios_loadfile }}"
+      register: stat_bios_load
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
+      tags: bios_load
+
+    - name: Load BIOS settings file for update
+      slurp:
+        src: "{{ bios_loadfile }}"
+      register: bios_load_json
+      when: stat_bios_load.stat.exists and 'bios_load' in ansible_run_tags
+      tags: bios_load
+
+    - name: Set BIOS attributes from file
+      set_fact:
+        bios_attributes: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags and stat_bios_load.stat.exists
+      tags: bios_load
+
+    - name: Update BIOS settings using uri (File Load)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios/Settings"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "Attributes": {{ bios_attributes | to_json }}
+          }
+        body_format: json
+        status_code: [200, 202]
+      register: bios_settings_file
+      when: ansible_run_tags is defined and 'bios_load' in ansible_run_tags
+      tags: bios_load
+
+    - name: Reboot system (File Load)
+      community.general.redfish_command:
+        category: Systems
+        command: PowerReboot
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      when: bios_settings_file.changed and bios_do_reboot | bool
+      register: reboot_result_file
+      tags: bios_load
+
+    ### ----------------------------------------------------------
+    ### BIOS SETTINGS UPDATE (CLI - bios_set)
+    ### ----------------------------------------------------------
+
+    - name: Clear Pending BIOS/Job Queue (CLI Set)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellJobService/Actions/DellJobService.DeleteJobQueue"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "JobID": "JID_CLEARALL"
+          }
+        body_format: json
+        status_code: [200, 204]
+      ignore_errors: true
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags
+      tags: bios_set
+
+    - name: Wait for Job Queue to clear (CLI Set)
+      pause:
+        seconds: 10
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags
+      tags: bios_set
+
+    - name: Build BIOS attributes from CLI (NumLock)
+      set_fact:
+        bios_attributes_cli:
+          NumLock: "{{ NumLock }}"
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags and NumLock is defined
+      tags: bios_set
+
+    - name: Update BIOS settings using uri (CLI Set)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios/Settings"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: true
+        validate_certs: false
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "Attributes": {{ bios_attributes_cli | to_json }}
+          }
+        body_format: json
+        status_code: [200, 202]
+      register: bios_settings_cli
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags and bios_attributes_cli is defined
+      tags: bios_set
+
+    - name: Reboot system (CLI Set)
+      community.general.redfish_command:
+        category: Systems
+        command: PowerReboot
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      when: bios_settings_cli.changed and bios_do_reboot | bool
+      register: reboot_result_cli
+      tags: bios_set
+
+    - name: Verify BIOS Attribute (NumLock) via Curl
+      shell: |
+        curl -s -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios" | \
+          jq -r '.Attributes.NumLock'
+      register: numlock_verify
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags and bios_do_reboot | bool
+      tags: bios_set
+
+    - name: Display Verified NumLock Status
+      debug:
+        msg: "Current NumLock Status: {{ numlock_verify.stdout }}"
+      when: ansible_run_tags is defined and 'bios_set' in ansible_run_tags and bios_do_reboot | bool
+      tags: bios_set
+    ### SYSTEM VALIDATION
+    ### ----------------------------------------------------------
+
+    - name: Get current BIOS Firmware Version
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bios_version_response
+      tags: [bios_version, never]
+
+    - name: Display current BIOS Version
+      debug:
+        msg: "Current BIOS Version: {{ bios_version_response.json.BiosVersion | default('unknown') }}"
+      when: bios_version_response.json is defined
+      tags: [bios_version, never]
+
+    ### ----------------------------------------------------------
+    ### BIOS SETTINGS CONFIGURATION
+    ### ----------------------------------------------------------
+
+    # ANSIBLE IMPLEMENTATION
+    - name: Set BIOS attributes (Ansible)
+      community.general.redfish_config:
+        category: Systems
+        command: SetBiosAttributes
+        bios_attributes: "{{ bios_attributes }}"
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      register: bios_attribute_ansible
+      tags: [bios_settings_ansible, never]
+
+    - name: Create BIOS configuration job (Ansible - iDRAC)
+      community.general.idrac_redfish_command:
+        category: Systems
+        command: CreateBiosConfigJob
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      when: bios_attribute_ansible.changed
+      tags: [bios_settings_ansible, never]
+
+    - name: Reboot system to apply BIOS settings (Ansible)
+      community.general.redfish_command:
+        category: Systems
+        command: PowerReboot
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+      when: bios_attribute_ansible.changed
+      tags: [bios_settings_ansible, never]
+
+    # CURL IMPLEMENTATION
+    - name: Set BIOS attributes (Curl)
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          -X PATCH "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios/Settings" \
+          -H "Content-Type: application/json" \
+          -d '{"Attributes": {{ bios_attributes | to_json }} }' \
+          -w '\n%{http_code}'
+      register: curl_bios_update
+      failed_when: curl_bios_update.stdout_lines[-1] not in ['200', '202', '204']
+      tags: [bios_settings_curl, never]
+
+    - name: Create BIOS configuration job (Curl - iDRAC)
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          -X POST "{{ redfish_base_url }}/redfish/v1/Managers/iDRAC.Embedded.1/Jobs" \
+          -H "Content-Type: application/json" \
+          -d '{"TargetSettingsURI": "/redfish/v1/Systems/{{ system_id }}/Bios/Settings"}' \
+          -w '\n%{http_code}'
+      register: curl_job_create
+      failed_when: curl_job_create.stdout_lines[-1] not in ['200', '202', '204']
+      when: curl_bios_update.changed
+      tags: [bios_settings_curl, never]
+
+    - name: Reboot system to apply BIOS settings (Curl)
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          -X POST "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Actions/ComputerSystem.Reset" \
+          -H "Content-Type: application/json" \
+          -d '{"ResetType": "On", "Action": "ComputerSystem.Reset"}' \
+          -w '\n%{http_code}'
+      # Note: ResetType: On is a reboot. GracefulRestart is cleaner but On/ForceRestart works.
+      tags: [bios_settings_curl, never]
+
+    ### ----------------------------------------------------------
+    ### SYSTEM VALIDATION
+
+    - name: Check if BIOS version matches target
+      debug:
+        msg: "BIOS already at target version {{ bios_target_version }}"
+      when: bios_version_response.json is defined and bios_version_response.json.BiosVersion == bios_target_version
+      tags: [bios_version, never]
+
+    - name: Get system power state
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: system_state_response
+      tags: [always, never]
+
+    - name: Display current system power state
+      debug:
+        msg: "System Power State: {{ system_state_response.json.PowerState | default('unknown') }}"
+      tags: [always, never]
+
+    - name: Check Power Supplies status
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Chassis/1/Power"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: power_response
+      tags: [power_check, never]
+
+    - name: Fail if more than half of power supplies are failing
+      fail:
+        msg: "More than half of the power supplies are failing or missing."
+      when: >
+        (power_response.json.PowerSupplies | selectattr('Status.Health', '!=', 'OK') | list | length) >
+        (power_response.json.PowerSupplies | length / 2)
+      tags: [power_check, never]
+
+    ### ----------------------------------------------------------
+    ### BIOS FIRMWARE UPDATE
+    ### ----------------------------------------------------------
+
+    # Upload BIOS firmware with "OnReset" apply time
+    # This targets /redfish/v1/UpdateService/FirmwareInventory/BIOS
+    # BIOS firmware will be staged and applied on next system reboot
+    # Note: Using curl directly because Ansible's form-multipart doesn't properly
+    # format the UpdateParameters field for Supermicro BMC
+
+    - name: Notify user about firmware upload duration
+      debug:
+        msg:
+          - "Starting BIOS firmware upload..."
+          - "-> This process may take up to 10 minutes"
+          - "-> Please wait for the upload to complete"
+      tags: [bios_update, never]
+
+    # Use curl directly since Ansible's form-multipart doesn't format UpdateParameters correctly for this BMC
+    - name: Upload BIOS firmware file via curl
+      shell: |
+        curl -k -u {{ bmc_user }}:{{ bmc_passwd }} \
+          --max-time 600 \
+          --connect-timeout 30 \
+          -X POST "{{ redfish_base_url }}/redfish/v1/UpdateService/upload" \
+          -F 'UpdateParameters={"Targets":["/redfish/v1/UpdateService/FirmwareInventory/BIOS"],"@Redfish.OperationApplyTime":"OnReset"};type=application/json' \
+          -F "UpdateFile=@{{ bios_firmware_file }};type=application/octet-stream" \
+          -w '\n%{http_code}' \
+          -o /tmp/bios_upload_response_{{ inventory_hostname }}.json
+      register: curl_result
+      retries: 3
+      delay: 60
+      until: curl_result.stdout_lines[-1] in ['200', '202']
+      tags: [bios_update, never]
+
+    - name: Get HTTP status code from curl output
+      set_fact:
+        upload_status_code: "{{ curl_result.stdout_lines[-1] }}"
+      tags: [bios_update, never]
+
+    - name: Show upload HTTP status
+      debug:
+        msg: "Upload HTTP Status: {{ upload_status_code }}"
+      tags: [bios_update, never]
+
+    - name: Fail if upload was not successful
+      fail:
+        msg: "BIOS firmware upload failed with HTTP status {{ upload_status_code }}"
+      when: upload_status_code not in ['200', '202']
+      tags: [bios_update, never]
+
+    - name: Read upload response
+      set_fact:
+        upload_response: "{{ lookup('file', '/tmp/bios_upload_response_' + inventory_hostname + '.json') | from_json }}"
+      ignore_errors: yes
+      tags: [bios_update, never]
+
+    - name: Show upload response JSON
+      debug:
+        var: upload_response
+      tags: [bios_update, never]
+
+    # Note: With "OnReset" apply time, the BIOS firmware is staged but not applied
+    # The staged BIOS update MUST be applied via system reboot
+    # System will flash new BIOS during POST on next boot
+
+    ### ----------------------------------------------------------
+    ### SYSTEM POWER CYCLE TO APPLY BIOS UPDATE
+    ### ----------------------------------------------------------
+    # Full power cycle is recommended for BIOS updates to ensure
+    # proper flash application and hardware re-initialization
+
+    - name: Power off system to apply BIOS firmware update - ForceOff
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"ResetType":"ForceOff"}'
+        body_format: json
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202, 204]
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Wait for system to power off
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: system_power_off_check
+      retries: 60  # Allow up to 10 minutes for system to power off
+      delay: 10
+      until: system_power_off_check.status == 200 and system_power_off_check.json.PowerState == 'Off'
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Get system power state
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: system_state_response
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Display current system power state
+      debug:
+        msg: "System Power State: {{ system_state_response.json.PowerState | default('unknown') }}"
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Wait 5 minutes for power capacitors to dissipate
+      pause:
+        seconds: 300
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Power on system to apply BIOS update
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Actions/ComputerSystem.Reset"
+        method: POST
+        body: '{"ResetType":"On"}'
+        body_format: json
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        status_code: [200, 202, 204]
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    - name: Wait for system to POST with new BIOS - 3 minutes
+      pause:
+        seconds: "{{ system_reboot_wait | int }}"
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+
+    ### ----------------------------------------------------------
+    ### VERIFICATION
+    ### ----------------------------------------------------------
+
+    - name: Wait for BMC to come back online - allow up to 10 minutes
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: system_online_check
+      retries: 60  # Allow up to 10 minutes for system to boot and POST
+      delay: 10
+      until: system_online_check.status == 200 and system_online_check.json.PowerState == 'On'
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+        - never
+
+    - name: Wait for HOST OS system to stabilize - 15 minutes
+      pause:
+        seconds: "{{ system_online_wait | int }}"
+      tags:
+        - system_reboot
+        - bios_update
+        - never
+        - never
+
+    - name: Verify BIOS firmware version was updated
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/BIOS"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+      register: bios_final_version_check
+      retries: 60  # Allow up to 10 minutes for system to boot and POST
+      delay: 10
+      until: bios_target_version in bios_final_version_check.json.Version
+      failed_when: bios_target_version not in bios_final_version_check.json.Version
+      tags: [bios_update, never]
+
+    - name: Display final BIOS version
+      debug:
+        msg: "BIOS firmware successfully updated to version {{ bios_final_version_check.json.Version }}"
+      tags: [bios_update, never]
+
+    - name: Log completion
+      debug:
+        msg:
+        - "BIOS firmware update completed successfully."
+        - "Note: Host OS may take up to 10 minutes to boot before user access"
+      tags: bios_update

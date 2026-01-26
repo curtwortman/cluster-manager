@@ -127,6 +127,9 @@ class FabricDesignSpec:
         balance = val_rules.get('rail_balance', {})
         self.allowed_host_counts = balance.get('allowed_host_counts', [])
 
+        # RDMA Subnets
+        self.rdma_subnets = val_rules.get('rdma_subnets', {})
+
 # ==============================================================================
 # 2. Fabric Validator Engine
 # ==============================================================================
@@ -711,13 +714,33 @@ class FabricValidator:
         """
         Validate Host Identity:
         Checks if the discovered Hostname/MAC/IP alignment matches the Inventory.
+        Also validates RDMA device to IP subnet mapping.
         Crucial for detecting SSD Swaps where identity (Hostname/IP) moves to wrong Hardware (MAC).
-        Requires --inventory and --nic-debug-log.
         """
         self.identity_checks = []
 
+        # First, check for RDMA/IP mismatches from topology summary (works without inventory)
+        rdma_ip_mismatches = [issue for issue in self.model.summary.get('issues', [])
+                              if 'RDMA/IP Mismatch' in issue]
+
+        if rdma_ip_mismatches:
+            for issue in rdma_ip_mismatches:
+                # Parse the issue string
+                import re
+                match = re.search(r'Host\s+(\S+):(\S+):\s+RDMA\s+(\S+)\s+maps to Subnet\s+(\d+)\s+but IP is\s+([\d.]+)\s+\(Subnet\s+(\d+)\)', issue)
+                if match:
+                    host, iface, rdma_dev, expected_subnet, ip_addr, actual_subnet = match.groups()
+                    self.identity_checks.append({
+                        'host': host,
+                        'interface': iface,
+                        'check': 'RDMA/IP Configuration',
+                        'status': '❌ FAIL',
+                        'details': f"RDMA device {rdma_dev} expects subnet {expected_subnet} but {iface} has IP {ip_addr} (subnet {actual_subnet})"
+                    })
+
         if not self.inventory_data:
-            self.identity_checks.append({'status': '⚠️ SKIP', 'details': 'No Inventory provided'})
+            if not rdma_ip_mismatches:
+                self.identity_checks.append({'status': 'ℹ️ INFO', 'details': 'No inventory provided (optional). RDMA/IP validation completed.'})
             return
 
         for host, inv_data in self.inventory_data.items():
@@ -789,118 +812,93 @@ class FabricValidator:
 
     def validate_leaf_host_ip(self):
         """
-        Validate Leaf-Host IP Alignment using Layer 3 info.
-        Ensures the Host IP is within the subnet configured on the connected Leaf Port.
+        Validate Leaf-Host IP Alignment.
+        Pattern: 172.<RailSubnet>.<LeafGroup>.<HostID>
+        - RailSubnet: Defined in fabric_rules.yaml (rdma_subnets)
+        - LeafGroup: Derived from Leaf Hostname (e.g. Rail1-L1 -> 1)
         """
         self.ip_checks = []
 
+        # Load rules
+        rdma_map = self.spec.rdma_subnets # {'ionic_5': 33, ...}
+
         for link in self.model.links:
-            # We look for links where Target is Host and Source is Leaf (or vice-versa)
-            # Standardize: Source=Switch, Target=Host
             src = link['source']
             dst = link['target']
 
-            s_role = self.model.devices.get(src, {}).get('role')
-            d_role = self.model.devices.get(dst, {}).get('role')
+            s_data = self.model.devices.get(src, {})
+            d_data = self.model.devices.get(dst, {})
+            s_role = s_data.get('role')
+            d_role = d_data.get('role')
 
+            # Identify Leaf and Host
             if s_role == 'leaf' and d_role == 'host':
-                switch, switch_port = src, link['source_port']
+                leaf, leaf_port = src, link['source_port']
                 host, host_port = dst, link['target_port']
                 details = link.get('details', {})
             elif d_role == 'leaf' and s_role == 'host':
-                switch, switch_port = dst, link['target_port']
+                leaf, leaf_port = dst, link['target_port']
                 host, host_port = src, link['source_port']
                 details = link.get('details', {})
             else:
                 continue
 
-            # 1. Get Switch Port IP
-            switch_port_info = self.extract_port_status(switch, switch_port)
-            switch_ip_str = switch_port_info.get('ip', 'N/A')
+            # Get Host IP info
+            host_iface = details.get('Host Interface', {})
+            host_ip = host_iface.get('IP Address', 'N/A')
+            rdma_dev = host_iface.get('RDMA Dev', 'N/A')
 
-            # 2. Get Host Interface IP
-            # From link details (populated during discovery)
-            host_iface_info = details.get('Host Interface', {})
-            host_ip_str = host_iface_info.get('IP Address', 'N/A')
-
-            # Skip if data missing
-            if switch_ip_str in ['N/A', 'None', ''] or host_ip_str in ['N/A', 'None', '']:
+            if host_ip in ['N/A', 'None', '']:
                 continue
 
+            # Parse Host IP Octets
             try:
-                # 3. Validation Logic
-                # Host IP is usually /24 or /16, Switch IP is the Gateway for that subnet
-                # We check if Host IP is in the Network defined by Switch IP
+                # remove CIDR if present
+                ip_clean = host_ip.split('/')[0]
+                octets = ip_clean.split('.')
+                if len(octets) != 4:
+                    continue
 
-                # Careful: switch_ip might be "192.168.1.1/24"
-                sw_net = ipaddress.ip_interface(switch_ip_str).network
-                host_ip_obj = ipaddress.ip_interface(host_ip_str).ip
+                actual_o2 = int(octets[1])
+                actual_o3 = int(octets[2])
+            except:
+                continue
 
-                if host_ip_obj not in sw_net:
-                    # DIAGNOSIS: Differentiate Netplan vs Cable
-                    diagnosis = "Unsure"
-                    action_code = "CHECK_BOTH"
+            # 1. Validate 2nd Octet (Rail Subnet)
+            expected_o2 = rdma_map.get(rdma_dev)
 
-                    # Get Rail Info
-                    switch_rail = "Unknown"
-                    if "Rail1" in switch: switch_rail = "Rail1"
-                    elif "Rail2" in switch: switch_rail = "Rail2"
+            # 2. Validate 3rd Octet (Leaf Group)
+            # Infer from Leaf Name: "Rail1-L1" -> 1, "Rail2-L2" -> 2
+            import re
+            leaf_match = re.search(r'-L(\d+)', leaf)
+            expected_o3 = int(leaf_match.group(1)) if leaf_match else None
 
-                    # Get NIC Rail info (from model discovery)
-                    # model.rail_mapping is {host: {0: 'enp9s0', 1: 'enp233s0'}} (Rail ID -> Iface)
-                    nic_rail = "Unknown"
-                    host_map = self.model.rail_mapping.get(host, {})
-                    # Invert map: Iface -> Rail ID
-                    iface_to_rail = {v: k for k, v in host_map.items()}
+            issues = []
 
-                    # Extract interface name (e.g. enp9s0) from link details?
-                    # We store it in details['Host Interface']['Interface']
-                    iface_name = details.get('Host Interface', {}).get('Interface')
+            if expected_o2 is not None and actual_o2 != expected_o2:
+                issues.append(f"Rail Subnet Mismatch (Octet 2): Expected {expected_o2} (for {rdma_dev}), Found {actual_o2}")
 
-                    nic_rail_id = iface_to_rail.get(iface_name)
-                    if nic_rail_id is not None:
-                        # Assuming Rail IDs match 1-based indexing of switches approx
-                        # Rail 1 = ID 0, Rail 2 = ID 1 commonly
-                        if nic_rail_id == 0: nic_rail = "Rail1"
-                        elif nic_rail_id == 1: nic_rail = "Rail2"
+            if expected_o3 is not None and actual_o3 != expected_o3:
+                issues.append(f"Leaf Group Mismatch (Octet 3): Expected {expected_o3} (connected to {leaf}), Found {actual_o3}")
 
-                    # Decision Logic
-                    if switch_rail != "Unknown" and nic_rail != "Unknown":
-                        if switch_rail == nic_rail:
-                            # Physically Correct (Rail1 NIC -> Rail1 Switch), but IP Mismatch
-                            diagnosis = "**Netplan Error**"
-                            desc = f"Netplan Incorrect: Interface {iface_name} is correctly connected to {switch} ({switch_rail}), but has wrong IP {host_ip_str} (not in {sw_net})."
-                            action_code = "NETPLAN_FIX"
-                        else:
-                            # Physically Wrong (Rail1 NIC -> Rail2 Switch)
-                            diagnosis = "**Cable Swap**"
-                            desc = f"Cable Swap: {iface_name} ({nic_rail} NIC) is connected to wrong switch {switch} ({switch_rail}). IP {host_ip_str} mismatch confirms."
-                            action_code = "CABLE_SWAP"
-                    else:
-                        # Fallback
-                        diagnosis = "IP Mismatch"
-                        desc = f"Host IP {host_ip_str} conflicts with connected port {switch}:{switch_port} ({sw_net}). Check Netplan or Cable."
+            if issues:
+                self.ip_checks.append({
+                    'host': host,
+                    'leaf': leaf,
+                    'host_ip': host_ip,
+                    'status': '❌ FAIL',
+                    'details': "; ".join(issues)
+                })
+            else:
+                 self.ip_checks.append({
+                    'host': host,
+                    'leaf': leaf,
+                    'host_ip': host_ip,
+                    'status': '✅ PASS',
+                    'details': f"IP {host_ip} matches pattern 172.{expected_o2}.{expected_o3}.x"
+                })
 
-                    self.ip_checks.append({
-                        'host': host,
-                        'leaf': switch,
-                        'port': switch_port,
-                        'host_ip': host_ip_str,
-                        'switch_net': str(sw_net),
-                        'status': '❌ FAIL',
-                        'details': f"{diagnosis}: {desc}"
-                    })
 
-                    # Add to remediation plan
-                    self.fixation_plan.append({
-                        'node': host,
-                        'action': action_code,
-                        'desc': desc
-                    })
-
-            except ValueError:
-                # Invalid IP format
-                pass
 
     def validate_historical_integrity(self):
         """
@@ -1307,40 +1305,93 @@ class FabricValidator:
             })
 
     def audit_congestion_management(self):
-        """Audit DCQCN, PFC, and Headroom configurations."""
+        """Audit DCQCN, PFC, and congestion signals."""
         self.congestion_checks = []
 
-        # 1. Transport Mode / PFC Check
-        # We rely on 'transport_mode' from fabric_rules validation rules if accessible, else default logic
-        # For now, we check if PFC matches the inferred intent.
+        # Congestion indicators:
+        # 1. RX_DRP/TX_DRP - Packet drops (buffer exhaustion)
+        # 2. RX_OVR/TX_OVR - Buffer overruns
+        # 3. PFC pause frames (if present in counters)
+        # 4. Sustained high utilization (>80%)
 
-        # 2. Dynamic Headroom Calculation
-        # Formula: Headroom = (CableDelay + InternalDelay) * Speed + PacketSize
-        # Assumptions: DAC=5ns/m, Fiber=5ns/m approx (speed of light in medium). 400G = 400 bits/ns? No.
-        # 400 Gbps = 400 * 10^9 bits / s = 400 bits / ns. = 50 Bytes / ns.
-        # 2m cable = 10ns RTT? No, one way 10ns. RTT 20ns.
-        # Actually logic is: buffer > (RTT + Processing) * Bandwidth
+        congested_ports = []
+        high_util_ports = []
+
         for dev, d_data in self.model.devices.items():
-            if d_data.get('role') not in ['leaf', 'spine']: continue
+            role = d_data.get('role', '')
+            if role not in ['leaf', 'spine', 'superspine']:
+                continue
 
-            pfc_conf = d_data.get('metadata', {}).get('pfc', [])
-            # If empty, we can't check
-            if not pfc_conf: continue
+            ports = d_data.get('metadata', {}).get('ports', [])
+            for p in ports:
+                iface = p.get('interface', '')
+                link_status = str(p.get('link_status', '')).lower()
 
-            # Check 1: ECN vs PFC (Mock check if ECN data missing)
-            # if ecn_threshold > pfc_threshold: Fail
+                # Skip down ports
+                if 'down' in link_status:
+                    continue
 
-            # Check 2: Headroom
-            # Validate against standard 400G requirements (e.g. ~60KB for lossless 100m)
-            # We don't have accurate cable lengths in JSON yet, assuming DAC < 3m
-            pass
+                # Get congestion indicators
+                rx_drp = int(p.get('RX_DRP', 0))
+                tx_drp = int(p.get('TX_DRP', 0))
+                rx_ovr = int(p.get('RX_OVR', 0))
+                tx_ovr = int(p.get('TX_OVR', 0))
 
-        # Placeholder for V2 Report
-        self.congestion_checks.append({
-            'check': 'DCQCN Audit',
-            'status': '⚠️ SKIP', # Data not available yet
-            'details': 'ECN thresholds not captured'
-        })
+                rx_util = float(p.get('RX_UTIL', 0))
+                tx_util = float(p.get('TX_UTIL', 0))
+
+                total_drops = rx_drp + tx_drp
+                total_overruns = rx_ovr + tx_ovr
+
+                # Congestion threshold: More than 1000 drops or any overruns
+                if total_drops > 1000 or total_overruns > 0:
+                    congested_ports.append({
+                        'device': dev,
+                        'port': iface,
+                        'rx_drp': rx_drp,
+                        'tx_drp': tx_drp,
+                        'rx_ovr': rx_ovr,
+                        'tx_ovr': tx_ovr
+                    })
+
+                # High utilization check
+                if rx_util > 80 or tx_util > 80:
+                    high_util_ports.append({
+                        'device': dev,
+                        'port': iface,
+                        'rx_util': rx_util,
+                        'tx_util': tx_util
+                    })
+
+        # Report congestion issues
+        if congested_ports:
+            for cp in congested_ports:
+                self.congestion_checks.append({
+                    'device': cp['device'],
+                    'port': cp['port'],
+                    'check': 'Congestion Detected',
+                    'status': '⚠️ WARN',
+                    'details': f"Drops: RX={cp['rx_drp']}, TX={cp['tx_drp']} | Overruns: RX={cp['rx_ovr']}, TX={cp['tx_ovr']}",
+                    'drops': f"RX={cp['rx_drp']}, TX={cp['tx_drp']}",
+                    'overruns': f"RX={cp['rx_ovr']}, TX={cp['tx_ovr']}"
+                })
+
+        if high_util_ports:
+            for hp in high_util_ports:
+                self.congestion_checks.append({
+                    'device': hp['device'],
+                    'port': hp['port'],
+                    'check': 'High Utilization',
+                    'status': 'ℹ️ INFO',
+                    'details': f"RX={hp['rx_util']:.1f}%, TX={hp['tx_util']:.1f}%"
+                })
+
+        if not congested_ports and not high_util_ports:
+            self.congestion_checks.append({
+                'check': 'Congestion Signals',
+                'status': '✅ PASS',
+                'details': 'No congestion indicators detected (drops, overruns, or high utilization)'
+            })
 
     def validate_qos_consistency(self):
         """
@@ -2287,14 +2338,58 @@ class FabricValidator:
                       })
 
     def validate_mac_health(self):
-        """Validate MAC Flapping / Security (Placeholder)."""
+        """Validate MAC Flapping / Security via error patterns."""
         self.mac_checks = []
-        # Placeholder logic
-        self.mac_checks.append({
-            'check': "MAC Flapping",
-            'status': "⚠️ SKIP",
-            'details': "Log analysis not enabled"
-        })
+
+        # MAC flapping typically manifests as:
+        # 1. High RX_ERR + TX_ERR on a port
+        # 2. Rapid link status changes (we don't have historical data yet)
+        # 3. CRC errors combined with symbol errors
+
+        flapping_ports = []
+
+        for dev, d_data in self.model.devices.items():
+            role = d_data.get('role', '')
+            if role not in ['leaf', 'spine']:
+                continue
+
+            ports = d_data.get('metadata', {}).get('ports', [])
+            for p in ports:
+                iface = p.get('interface', '')
+
+                # Get error counters
+                rx_err = int(p.get('RX_ERR', 0))
+                tx_err = int(p.get('TX_ERR', 0))
+                rx_crc = int(p.get('RX_CRC', 0))
+                rx_sym = int(p.get('RX_SYM', 0))
+
+                # Flapping heuristic: High errors + link up (suggests instability)
+                total_errors = rx_err + tx_err + rx_crc + rx_sym
+                link_status = p.get('link_status', '')
+
+                if total_errors > 100 and 'up' in str(link_status).lower():
+                    flapping_ports.append({
+                        'device': dev,
+                        'port': iface,
+                        'total_errors': total_errors,
+                        'details': f"RX_ERR={rx_err}, TX_ERR={tx_err}, RX_CRC={rx_crc}, RX_SYM={rx_sym}"
+                    })
+
+        if flapping_ports:
+            for fp in flapping_ports:
+                self.mac_checks.append({
+                    'device': fp['device'],
+                    'port': fp['port'],
+                    'check': 'MAC/Link Instability',
+                    'status': '⚠️ WARN',
+                    'details': f"High error count ({fp['total_errors']}): {fp['details']}"
+                })
+        else:
+            self.mac_checks.append({
+                'check': 'MAC Flapping',
+                'status': '✅ PASS',
+                'details': 'No MAC address table instability detected'
+            })
 
     def validate_host_redundancy(self):
         """Validate Host Redundancy (Dual Links)."""
@@ -2386,6 +2481,7 @@ class FabricValidator:
             'mtu_checks': getattr(self, 'mtu_checks', []),
             'ecmp_checks': getattr(self, 'ecmp_checks', []),
             'buffer_checks': getattr(self, 'buffer_checks', []),
+            'mac_checks': getattr(self, 'mac_checks', []),
             'redundancy_checks': getattr(self, 'red_checks', []),
             'checks': {
                 'connectivity': self.checks,

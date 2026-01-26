@@ -845,6 +845,85 @@ def generate_dynamic_rules(model, output_dir):
     num_rail_groups = len(discovered_rail_alignment) if discovered_rail_alignment else 2
 
     # Build dynamic rules structure
+    # Dynamic Port Range Calculation
+    topo_ports = defaultdict(list)
+    ssp_ports = []
+
+    for link in model.links:
+        s, d = link['source'], link['target']
+        sp, dp = link['source_port'], link['target_port']
+
+        # Helper to get numeric port
+        def get_p_int(p_str):
+            m = re.search(r'(\d+)', str(p_str))
+            return int(m.group(1)) if m else None
+
+        s_role = model.devices.get(s, {}).get('role', 'unknown')
+        d_role = model.devices.get(d, {}).get('role', 'unknown')
+
+        # Classify Leaf-Spine
+        leaf, spine, l_port = None, None, None
+        if s_role == 'leaf' and d_role == 'spine':
+            leaf, spine, l_port = s, d, sp
+        elif d_role == 'leaf' and s_role == 'spine':
+            leaf, spine, l_port = d, s, dp
+
+        if leaf and spine:
+            htype = "l1" if "L1" in leaf or "-1" in leaf else "l2"
+            stype = "s1" if "S1" in spine or "-1" in spine else "s2"
+
+            pval = get_p_int(l_port)
+            if pval is not None:
+                topo_ports[f"{htype}_{stype}"].append(pval)
+
+        # Classify Spine-SuperSpine (from Spine side)
+        spine_node, ssp_node, s_port_val = None, None, None
+        if s_role == 'spine' and d_role == 'superspine':
+             spine_node, ssp_node, s_port_val = s, d, get_p_int(sp)
+        elif d_role == 'spine' and s_role == 'superspine':
+             spine_node, ssp_node, s_port_val = d, s, get_p_int(dp)
+
+        if spine_node and s_port_val is not None:
+            ssp_ports.append(s_port_val)
+
+    # Build Topology Dict
+    topology_rules = {'leaf_spine_ports': {}, 'spine_superspine_ports': {}}
+
+    # Leaf-Spine
+    defaults_ls = {
+        'l1_s1': {'start': 256, 'end': 288, 'step': 4},
+        'l1_s2': {'start': 312, 'end': 344, 'step': 4},
+        'l2_s1': {'start': 256, 'end': 296, 'step': 4},
+        'l2_s2': {'start': 312, 'end': 352, 'step': 4},
+    }
+
+    for key in ['l1_s1', 'l1_s2', 'l2_s1', 'l2_s2']:
+        p_list = topo_ports.get(key)
+        if p_list:
+            # Dynamic Range
+            min_p = min(p_list)
+            max_p = max(p_list)
+            topology_rules['leaf_spine_ports'][key] = {
+                'start': min_p,
+                'end': max_p + 4, # Exclusive end, assuming step 4
+                'step': 4
+            }
+        else:
+            topology_rules['leaf_spine_ports'][key] = defaults_ls[key]
+
+    # Spine-SuperSpine
+    if ssp_ports:
+        min_p = min(ssp_ports)
+        max_p = max(ssp_ports)
+        topology_rules['spine_superspine_ports'] = {
+            'start': min_p,
+            'end': max_p + 4,
+            'step': 4
+        }
+    else:
+        topology_rules['spine_superspine_ports'] = {'start': 256, 'end': 328, 'step': 4}
+
+    # Build dynamic rules structure
     dynamic_rules = {
         'validation_rules': {
             'global': {
@@ -885,17 +964,7 @@ def generate_dynamic_rules(model, output_dir):
                 'ionic_4': 129, 'ionic_5': 97, 'ionic_7': 33, 'ionic_8': 65
             },
             'ip_pattern': detected_ip_pattern,
-            'topology': {
-                'leaf_spine_ports': {
-                    'l1_s1': {'start': 256, 'end': 288, 'step': 4},
-                    'l1_s2': {'start': 312, 'end': 344, 'step': 4},
-                    'l2_s1': {'start': 256, 'end': 296, 'step': 4},
-                    'l2_s2': {'start': 312, 'end': 352, 'step': 4},
-                },
-                'spine_superspine_ports': {
-                    'start': 256, 'end': 328, 'step': 4
-                }
-            },
+            'topology': topology_rules,
             'host_exceptions': {}  # User can add exceptions manually
         }
     }

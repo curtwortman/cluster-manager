@@ -1,0 +1,9 @@
+{
+  "Attributes": {
+    "ACSEnable": "Disabled",
+    "PCIAERSupport": "Disabled",
+    "SMTControl": "Disabled",
+    "QuietBoot": false,
+    "MemoryTargetSpeed": "DDR6400"
+  }
+}

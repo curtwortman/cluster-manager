@@ -591,12 +591,78 @@ MTU mismatches silently drop large frames, killing AI/ML training throughput.
 
 ### Leaf-Host IP Pattern
 
-**Alert**: Host IP address does not match the Rack/Leaf subnet pattern.
+**Alert**: Host IP address does not match the Rack/Leaf subnet pattern (e.g., Host in Rack 5 has IP from Rack 3's subnet: 10.5.10.50/24 when it should be 10.3.10.50/24).
 
-**Troubleshooting**:
+**Why This Matters**: In rail-optimized AI/ML fabrics, each rack/leaf switch serves a dedicated subnet for optimal ECMP hashing, local ARP resolution, and failure domain isolation. Always validate: Host Location → Leaf Location → IP Subnet → Gateway. Fix wiring first, then IP assignments. Deploy automation to catch drift before it impacts production jobs. Misaligned IPs cause:
 
-1. **Wiring Check**: Host might be plugged into wrong rack top switch.
-2. **DHCP/Netplan Fix**: Correct the IP assignment logic.
+- **Hash polarization**: Flows from one rack hash to wrong leaf spines, creating hotspots.
+- **ARP flooding**: Cross-rack ARP requests overwhelm switches.
+- **Training stragglers**: All-reduce operations wait for misaligned nodes.
+
+**Automated Validation Strategy**:
+The `fabric_analyzer.py` utilizes **Subnet Inference** when direct Switch IP data is unavailable:
+
+- **Pattern**: `172.<RailSubnet>.<LeafGroup>.<HostID>`
+- **RailSubnet**: Derived from `fabric_rules.yaml` RDMA mapping (e.g., `ionic_5` → 33).
+- **LeafGroup**: Inferred from connected Leaf Hostname (e.g., `Rail1-L1` → 1).
+
+**Validation Methods**:
+
+#### Method 1: Subnet-to-Leaf Mapping (Used by Analyzer)
+
+Expected Pattern: `172.<RDMA_NET>.<LEAF_ID>.X`
+
+- `ionic_5` on `Rail1-L1` must be `172.33.1.X`.
+- `ionic_5` on `Rail1-L2` must be `172.33.2.X`.
+
+#### Method 2: Leaf ARP Table Validation
+
+```bash
+# On each leaf switch
+show ip arp | grep -E "172\.[0-9]" | awk '{print $2" "$1}' | sort -k2 -V | uniq -c
+# Expected: Each /24 subnet appears only on its designated leaf pair
+```
+
+#### Method 3: End-to-End Ping + Traceroute
+
+```bash
+# From host, verify local leaf is gateway (1 hop)
+ping -c3 172.<NET>.<LEAF>.1  # Primary leaf gateway
+traceroute -n -m1 172.<NET>.<LEAF>.1   # Should show 1 hop
+```
+
+**Common Causes**:
+
+1. **Wiring cross-connect**: Host in Rack 5 cabled to Rack 3 leaf switches.
+2. **Netplan/DHCP misconfig**: Static IPs assigned wrong rack prefixes.
+3. **Rack relocation**: Server moved between racks but IP unchanged.
+4. **Automation failure**: Ansible inventory rack_id drifted from physical location.
+
+**Comprehensive Troubleshooting Workflow**:
+
+1. **Map Current State**:
+
+   ```bash
+   # Generate current host->rack mapping
+   ansible hosts -m shell -a "echo \$(hostname -s).$(ip -4 addr show ens3f0 | grep inet | awk '{print \$2}' | cut -d/ -f1)" --one-line
+   # Extract leaf neighbor per host
+   ansible hosts -m shell -a "lldpcli show neighbors"
+   ```
+
+2. **Physical Wiring Audit**:
+   - Trace cables from host checks to patch panel labels.
+   - Document Mismatches: Host Rack # → Leaf Rack #.
+
+3. **IP Assignment Correction (Immediate)**:
+   - **Static Netplan Fix**:
+
+     ```yaml
+     # /etc/netplan/01-fabric.yaml
+     addresses: [172.33.1.22/24] # CORRECT for Rail1-L1
+     gateway4: 172.33.1.1
+     ```
+
+   - **Apply**: `sudo netplan apply`
 
 ---
 

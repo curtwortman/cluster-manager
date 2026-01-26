@@ -163,6 +163,8 @@ class ValidationData:
         self.buffer_checks = data.get('buffer_checks', [])
         self.redundancy_checks = data.get('redundancy_checks', [])
         self.mac_checks = data.get('mac_checks', [])
+        self.identity_checks = data.get('identity_checks', [])
+        self.history_checks = data.get('history_checks', [])
 
 # ==============================================================================
 # Report Generators
@@ -484,7 +486,7 @@ def generate_fabric_topology_report(model, output_dir):
     # --- 1. Devices and roles ---
     content += "## Devices and roles\n\n"
     content += "| Type | Name |\n"
-    content += "|---|---|\n"
+    content += "| --- | --- |\n"
     content += f"| Rail | {', '.join(rails_sorted)} |\n"
     content += f"| Leaf | {condense_hostnames(tiers['leaf'])} |\n"
     content += f"| Spine | {condense_hostnames(tiers['spine'])} |\n"
@@ -492,10 +494,10 @@ def generate_fabric_topology_report(model, output_dir):
     content += f"| Host | {condense_hostnames(tiers['host'])} |\n"
 
     # --- 2. Leaf-Spine Links ---
-    content += "\n## Leaf–spine links per rail\n\n"
+    content += "## Leaf–spine links per rail\n\n"
     content += "### Per-rail summary\n\n"
     content += "| Rail | Leaf | Spine | Links | Leaf host-ports used | Spine ports used | Pattern description |\n"
-    content += "|---|---|---|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- | --- | --- | --- |\n"
 
     ls_links = defaultdict(lambda: {'count':0, 'l_ports':[], 's_ports':[]})
     for l in model.links:
@@ -534,9 +536,9 @@ def generate_fabric_topology_report(model, output_dir):
         pat = f"{links_per} links per spine port {mn}–{mx}"
         content += f"| {rail} | {leaf} | {spine} | {data['count']} | {l_rng} (dup) | {s_rng} (dup) | {pat} |\n"
 
-    content += "\n### Totals\n\n"
+    content += "### Totals\n\n"
     content += "| Rail | Total leaf–spine links |\n"
-    content += "|---|---|\n"
+    content += "| --- | --- |\n"
     gt = 0
     for r, c in sorted(rail_ls_totals.items()):
         content += f"| {r} | {c} |\n"
@@ -544,10 +546,10 @@ def generate_fabric_topology_report(model, output_dir):
     content += f"| All | {gt} |\n"
 
     # --- 3. Spine-SuperSpine Links ---
-    content += "\n## Spine–superspine links\n\n"
+    content += "## Spine–superspine links\n\n"
     content += "### Per-spine summary\n\n"
     content += "| Spine | SuperSpine | Links | Spine ports used (dup) | SuperSpine ports used (dup) | Rail |\n"
-    content += "|---|---|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- | --- | --- |\n"
 
     ss_links = defaultdict(lambda: {'count':0, 's_ports':[], 'ss_ports':[]})
     for l in model.links:
@@ -586,9 +588,9 @@ def generate_fabric_topology_report(model, output_dir):
         content += f"| {spine} | {ssp} | {data['count']} | {s_rng} | {ss_rng} | {rail} |\n"
 
     # --- 4. Superspine Allocation ---
-    content += "\n### Superspine port allocation\n\n"
+    content += "### Superspine port allocation\n\n"
     content += "| SuperSpine | Rail | Port range used | Source spines |\n"
-    content += "|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- |\n"
 
     for ssp in sorted(ssp_alloc.keys()):
         for rail in sorted(ssp_alloc[ssp].keys()):
@@ -596,9 +598,9 @@ def generate_fabric_topology_report(model, output_dir):
             srcs = ", ".join(sorted(ssp_sources[ssp][rail]))
             content += f"| {ssp} | {rail} | {rng} | {srcs} |\n"
 
-    content += "\n### Totals\n\n"
+    content += "### Totals\n\n"
     content += "| Rail | Total spine–superspine links |\n"
-    content += "|---|---|\n"
+    content += "| --- | --- |\n"
     gt_ss = 0
     for r, c in sorted(rail_ss_totals.items()):
         content += f"| {r} | {c} |\n"
@@ -606,10 +608,10 @@ def generate_fabric_topology_report(model, output_dir):
     content += f"| All | {gt_ss} |\n"
 
     # --- 5. Leaf-Host Links ---
-    content += "\n## Leaf–host links\n\n"
+    content += "## Leaf–host links\n\n"
     content += "### Per-leaf summary\n\n"
     content += "| Leaf | Hosts covered | Leaf ports used | Links | Rail |\n"
-    content += "|---|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- | --- |\n"
 
     lh_links = defaultdict(lambda: {'count':0, 'l_ports':[], 'hosts':[]})
     for l in model.links:
@@ -651,9 +653,9 @@ def generate_fabric_topology_report(model, output_dir):
              host_pattern[h][rail].append( (leaf, data['l_ports'][i]) )
 
     # --- 6. Per-Host Pattern ---
-    content += "\n### Per-host pattern (logical)\n\n"
+    content += "### Per-host pattern (logical)\n\n"
     content += "| Host | Rail1 leafs/ports | Rail2 leafs/ports | Links per host |\n"
-    content += "|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- |\n"
 
     for host in sorted(host_pattern.keys()):
         # Build Rail1 string
@@ -682,9 +684,9 @@ def generate_fabric_topology_report(model, output_dir):
 
         content += f"| {host} | {r1_str} | {r2_str} | {count} |\n"
 
-    content += "\n### Totals\n\n"
+    content += "### Totals\n\n"
     content += "| Rail | Total leaf–host links |\n"
-    content += "|---|---|\n"
+    content += "| --- | --- |\n"
     gt_lh = 0
     for r, c in sorted(rail_lh_totals.items()):
         content += f"| {r} | {c} |\n"
@@ -1133,16 +1135,22 @@ def generate_discovery_report(model, validation, output_dir):
     # Executive Summary
     # ------------------------------------------
     content = f"""# Fabric Discovery Report
+
 **Generated**: {timestamp}
 
+---
+
 ## Executive Summary
+
 ### Overall Health
+
 - ✅ **{summary.get('healthy_links', 0)}** healthy links ({summary.get('healthy_percentage', 0):.1f}%)
 - ⚠️ **{summary.get('warnings', 0)}** warnings ({summary.get('warning_percentage', 0):.1f}%)
 - ❌ **{summary.get('critical', 0)}** critical issues ({summary.get('critical_percentage', 0):.1f}%)
 - **Architecture**: {summary.get('topology_type', 'Unknown')}
 
 ### Key Statistics
+
 - **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
 - **Total Links**: {len(model.links)}
 - **Total Rails**: {total_rails}
@@ -1154,9 +1162,10 @@ def generate_discovery_report(model, validation, output_dir):
     # Critical Issues
     # ------------------------------------------
     issues = summary.get('issues', [])
-    content += f"\n## Critical Issues ({len(issues)})\n"
+    content += "---\n\n"
+    content += "## Critical Issues ({len(issues)})\n\n"
     content += "| # | Issue | Severity |\n"
-    content += "|---|-------|----------|\n"
+    content += "| --- |-------|----------|\n"
     for i, issue in enumerate(issues, 1):
         severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
         content += f"| {i} | {issue} | {severity} |\n"
@@ -1164,10 +1173,11 @@ def generate_discovery_report(model, validation, output_dir):
     # ------------------------------------------
     # Fabric Topology Matrices
     # ------------------------------------------
-    content += "\n## Fabric Topology Overview\n"
+    content += "---\n\n"
+    content += "## Fabric Topology Overview\n\n"
 
     # Switch to Switch
-    content += "\n### Switch to Switch Connection Matrix\n"
+    content += "### Switch to Switch Connection Matrix\n\n"
     content += "| Device | " + " | ".join(switches) + " |\n"
     content += "|" + "---|" * (len(switches) + 1) + "\n"
 
@@ -1191,7 +1201,7 @@ def generate_discovery_report(model, validation, output_dir):
             leafs.append(s)
 
     if hosts and leafs:
-        content += "\n### Host to Leaf Connection Matrix\n"
+        content += "### Host to Leaf Connection Matrix\n\n"
         content += "| Device | " + " | ".join(leafs) + " |\n"
         content += "|" + "---|" * (len(leafs) + 1) + "\n"
 
@@ -1205,10 +1215,11 @@ def generate_discovery_report(model, validation, output_dir):
     # ------------------------------------------
     # Configuration Audits
     # ------------------------------------------
-    content += "\n## Configuration Audits\n"
+    content += "---\n\n"
+    content += "## Configuration Audits\n\n"
 
     # Rail Balance
-    content += "\n### Rail Balance (Hosts per Leaf per Rail)\n"
+    content += "### Rail Balance (Hosts per Leaf per Rail)\n\n"
     content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
     content += "|------|--------|--------|--------|--------|--------|\n"
 
@@ -1232,9 +1243,8 @@ def generate_discovery_report(model, validation, output_dir):
     else:
         content += "\n*No rail alignment data available.*\n"
 
-
     # RDMA Consistency
-    content += "\n### RDMA Mapping Consistency\n"
+    content += "### RDMA Mapping Consistency\n\n"
     content += "| Interface | RDMA Device | Status |\n"
     content += "|-----------|-------------|--------|\n"
     rdma_map = summary.get('rdma_mapping', {})
@@ -1247,17 +1257,18 @@ def generate_discovery_report(model, validation, output_dir):
     # ------------------------------------------
     # Port Error Details
     # ------------------------------------------
-    content += "\n## Port Error Details\n"
+    content += "---\n\n"
+    content += "## Port Error Details\n\n"
 
     # Switch Errors
-    content += "\n### Switch Port Error Details\n"
+    content += "### Switch Port Error Details\n\n"
     content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
     content += "|--------|------|--------|--------|--------|--------|-------|\n"
     for err in all_switch_errors:
         content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
 
     # Host Errors
-    content += "\n### Host Port Error Details\n"
+    content += "### Host Port Error Details\n\n"
     content += "| Device | Port | RSFEC Uncorr | Rx Bad | Tx Bad | Total |\n"
     content += "|--------|------|--------------|--------|--------|-------|\n"
     for err in all_host_errors:
@@ -1266,7 +1277,8 @@ def generate_discovery_report(model, validation, output_dir):
     # ------------------------------------------
     # Connection Details (Full List)
     # ------------------------------------------
-    content += "\n## Full Connection Breakdown\n"
+    content += "---\n\n"
+    content += "## Full Connection Breakdown\n\n"
     content += "```text\n"
 
     for dev in sorted_devices:
@@ -1301,15 +1313,8 @@ def generate_validation_report(model, validation, output_dir):
     content += "---\n\n"
     content += "## Executive Summary\n\n"
 
-    total_exp = sum(st['exp'] for st in validation.rail_stats.values())
-    total_act = sum(st['act'] for st in validation.rail_stats.values())
-    efficiency = (total_act / total_exp * 100) if total_exp > 0 else 0
-
-    content += "### Fabric Efficiency\n\n"
-    content += f"{efficiency:.1f}% ({total_act}/{total_exp} leaf-spine links active)\n\n"
-
     # Validation Checks Summary
-    content += "### Validation Checks Performed\n\n"
+    content += "### Validation Checks Summary\n\n"
 
     # --- Detailed Validation Grid Logic ---
 
@@ -1425,15 +1430,16 @@ def generate_validation_report(model, validation, output_dir):
     # Buffers are per-port. Total ports ~ Links * 2.
     c_buf = [total_links * 2 - buf_fail, 0, buf_fail]
 
+
     # 7. Security / Perf
     # MAC Flapping
-    # Placeholder
-    c_mac = [0, 0, 0]
+    mac_checks = getattr(validation, 'mac_checks', [])
+    p_mac, w_mac, f_mac = count_status(mac_checks)
 
     # Congestion Signals
-    # reuse buffer checks partial? Or ECN.
-    # Placeholder
-    c_sig = [0, 0, 0]
+    # Uses congestion_checks from audit_congestion_management
+    # Note: congestion_checks already populated by analyzer
+    p_cong_sig, w_cong_sig, f_cong_sig = count_status(validation.congestion_checks)
 
     # --- Missing Logic Implementations ---
 
@@ -1487,7 +1493,7 @@ def generate_validation_report(model, validation, output_dir):
 
     # BUILD TABLE
     content += "| Check | Category | Symptom | Severity | Status | Pass | Warn | Fail |\n"
-    content += "|---|---|---|---|---|---|---|---|\n"
+    content += "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
 
     content += r("Physical", "[Link Integrity (FEC)](#physical-layer-validation)", "FEC Uncorrectable errors (>15 symbols)", "Critical", c_fec)
     content += r("Physical", "[Bit Error Rate](#physical-layer-validation)", "RX_SYM or RX_CRC errors", "Critical/Warn", c_ber)
@@ -1516,39 +1522,43 @@ def generate_validation_report(model, validation, output_dir):
     content += r("Config", "[Cross-Layer PFC](#cross-layer-pfc-consistency)", "Host-Switch PFC negotiation fail", "Critical", [p_cross, w_cross, f_cross])
     content += r("Config", "[MTU Mismatch](#mtu-consistency)", "Frame drops due to MTU variance", "Critical", c_mtu)
 
-    content += r("System", "[IP Configuration](#ip-configuration)", "Invalid RDMA/BDF/Netplan", "Critical", [p_ip, w_ip, f_ip])
-    content += r("System", "[Leaf-Host IP Pattern](#leaf-host-ip-pattern)", "Subnet/Rack alignment mismatch", "Warning", [p_ident, w_ident, f_ident])
+    content += r("System", "[IP Configuration](#ip-configuration)", "Invalid RDMA/BDF/Netplan", "Critical", [p_ident, w_ident, f_ident])
+    content += r("System", "[Leaf-Host IP Pattern](#leaf-host-ip-pattern)", "Subnet/Rack alignment mismatch", "Warning", [p_ip, w_ip, f_ip])
     content += r("System", "[Host Redundancy](#system-redundancy)", "Bond interface degraded / Non-LACP", "Critical", c_red)
     content += r("System", "[Buffer Exhaustion](#buffer--congestion-health)", "Queue drops or memory pressure", "Critical", c_buf)
 
-    content += r("Security", "[MAC Flapping](#security)", "Port security violations", "Critical", c_mac)
-    content += r("Performance", "[Congestion Signals](#congestion-audit)", "ECN marks or queue buildup", "Warning", c_sig)
-
+    content += r("Security", "[MAC Flapping](#security)", "Port security violations", "Critical", [p_mac, w_mac, f_mac])
+    content += r("Performance", "[Congestion Signals](#congestion-audit)", "ECN marks or queue buildup", "Warning", [p_cong_sig, w_cong_sig, f_cong_sig])
     content += "\n"
+
+    content += "### Fabric Efficiency\n\n"
+    total_exp = sum(st['exp'] for st in validation.rail_stats.values())
+    total_act = sum(st['act'] for st in validation.rail_stats.values())
+    efficiency = (total_act / total_exp * 100) if total_exp > 0 else 0
+    content += f"{efficiency:.1f}% ({total_act}/{total_exp} leaf-spine links active)\n\n"
+
+    content += "## Topology Validation Summary\n\n"
+    content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
+    content += "| --- | --- | --- | --- | --- | --- |\n"
+    for c in validation.checks:
+        content += f"| {c['id']} | {c['conn']} | {c['exp']} | {c['act']} | {c['status']} | {c['details']} |\n"
     content += "\n"
 
     content += "### Rail Status Summary\n\n"
     content += "| Rail | Leaf-Spine Status | Spine-SS Status | Host Balance | Links (Act/Exp) |\n"
-    content += "|---|---|---|---|---|\n"
-
-    content += "## Topology Validation Summary\n\n"
-    content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
-    content += "|---|---|---|---|---|---|\n"
-    for c in validation.checks:
-        content += f"| {c['id']} | {c['conn']} | {c['exp']} | {c['act']} | {c['status']} | {c['details']} |\n"
-
+    content += "| --- | --- | --- | --- | --- |\n"
     for r in sorted(validation.rail_stats.keys()):
         st = validation.rail_stats[r]
         ls_icon = "✅" if st['ls_status'] else "❌"
         ss_icon = "✅" if st['ss_status'] else "⚠️"
         lh_icon = "✅" if st['lh_status'] else "⚠️"
         content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st['act']} / {st['exp']} |\n"
-
-    content += "\n---\n\n"
+    content += "\n"
 
     # ------------------------------------------
     # Section: Validation Checks
     # ------------------------------------------
+    content += "---\n\n"
     content += "## Validation Checks\n\n"
 
     # ------------------------------------------
@@ -1557,11 +1567,11 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Physical Layer Validation\n\n"
     if hasattr(validation, 'phy_checks') and validation.phy_checks:
         content += "| Link | Status | Issues |\n"
-        content += "|---|---|---|\n"
+        content += "| --- | --- | --- |\n"
         for check in validation.phy_checks:
             content += f"| {check['link']} | {check['status']} | {check['issues']} |\n"
 
-        content += "\n**💡 Recommendations**:\n"
+        content += "\n**💡 Recommendations:**\n\n"
         content += "1. **Speed Mismatches**: Verify both ends of link are configured for same speed (400G expected)\n"
         content += "2. **FEC Mismatches**: Ensure FEC mode is consistent (RS-FEC recommended for 400G)\n"
         content += "3. **Symbol/CRC Errors**: Replace cables or transceivers showing errors\n"
@@ -1575,7 +1585,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### LLDP & Connectivity Consistency\n\n"
     if hasattr(validation, 'lldp_checks') and validation.lldp_checks:
         content += "| Link | Source | Port | Expected | Discovered | Status |\n"
-        content += "|---|---|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- | --- | --- |\n"
         for check in validation.lldp_checks:
              content += f"| {check.get('link_id')} | {check.get('source')} | {check.get('port')} | {check.get('expected_neighbor')} | {check.get('discovered_neighbor')} | {check.get('status')} |\n"
         content += "\n"
@@ -1588,7 +1598,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### MTU Consistency\n\n"
     if hasattr(validation, 'mtu_checks') and validation.mtu_checks:
         content += "| Link | Status | Details |\n"
-        content += "|---|---|---|\n"
+        content += "| --- | --- | --- |\n"
         for check in validation.mtu_checks:
             content += f"| {check.get('link')} | {check.get('status')} | {check.get('details')} |\n"
         content += "\n"
@@ -1601,7 +1611,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### ECMP Routing Health\n\n"
     if hasattr(validation, 'ecmp_checks') and validation.ecmp_checks:
         content += "| Leaf Switch | Spine Count | Status | Details |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
         for check in validation.ecmp_checks:
             content += f"| {check.get('leaf')} | {check.get('spine_count')} | {check.get('status')} | {check.get('details')} |\n"
         content += "\n"
@@ -1614,7 +1624,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Buffer & Congestion Health\n\n"
     if hasattr(validation, 'buffer_checks') and validation.buffer_checks:
         content += "| Device | Port | Status | Details |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
         for check in validation.buffer_checks:
              content += f"| {check.get('device')} | {check.get('port')} | {check.get('status')} | {check.get('details')} |\n"
         content += "\n"
@@ -1627,7 +1637,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### System Redundancy\n\n"
     if hasattr(validation, 'redundancy_checks') and validation.redundancy_checks:
         content += "| Host | Link Count | Status | Details |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
         for check in validation.redundancy_checks:
              content += f"| {check.get('host')} | {check.get('link_count')} | {check.get('status')} | {check.get('details')} |\n"
         content += "\n"
@@ -1640,7 +1650,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Security\n\n"
     if hasattr(validation, 'mac_checks') and validation.mac_checks:
         content += "| Check | Status | Details |\n"
-        content += "|---|---|---|\n"
+        content += "| --- | --- | --- |\n"
         for check in validation.mac_checks:
              content += f"| {check.get('check')} | {check.get('status')} | {check.get('details')} |\n"
         content += "\n"
@@ -1650,24 +1660,25 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Missing Links
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Missing Links\n\n"
     if validation.issues:
         content += f"**Total Missing Links**: {len(validation.issues)}\n\n"
 
         # intelligent Fixation (MGD)
         if hasattr(validation, 'fixation_plan') and validation.fixation_plan:
-             content += "### 🧠 Intelligent Fixation Plan (Minimum Graph Difference)\n\n"
+             content += "#### Intelligent Fixation Plan (Minimum Graph Difference)\n\n"
              content += "AI-Calculated discrete steps to restore the golden blueprint:\n\n"
              content += "| Node | Action | Port | Current | Target | Description |\n"
-             content += "|---|---|---|---|---|---|\n"
+             content += "| --- | --- | --- | --- | --- | --- |\n"
              for step in validation.fixation_plan:
                  icon = "🔌" if step['action'] == 'REWIRE' else "➕"
                  content += f"| **{step['node']}** | {icon} {step['action']} | {step['port']} | {step['current']} | **{step['target']}** | {step['desc']} |\n"
-             content += "\n---\n\n"
+             content += "---\n\n"
 
         # Group by connection type for summary
         type_counts = Counter(link['connection_type'] for link in validation.issues)
-        content += "**Breakdown by Connection Type:**\n"
+        content += "**Breakdown by Connection Type:**\n\n"
         for conn_type, count in sorted(type_counts.items()):
             content += f"- {conn_type}: {count} missing link(s)\n"
         content += "\n"
@@ -1728,19 +1739,19 @@ def generate_validation_report(model, validation, output_dir):
 
             # Diagnosis-specific troubleshooting
             if "Physical Layer" in link['diagnosis']:
-                content += f"3. **Physical Layer Troubleshooting**:\n"
+                content += f"3. **Physical Layer Troubleshooting**:\n\n"
                 content += f"   - **Both Admin UP, both Oper DOWN** indicates physical connectivity issue\n"
                 content += f"   - Verify cable is properly seated on both sides\n"
                 content += f"   - Try cable replacement if reseating doesn't resolve\n\n"
             elif "Configuration" in link['diagnosis']:
-                content += f"3. **Configuration Fix**:\n"
+                content += f"3. **Configuration Fix**:\n\n"
                 content += f"   - Enable the port: `config interface startup <port>`\n"
                 content += f"   - Verify interface configuration matches design spec\n\n"
 
             content += "---\n\n"
 
         # Add overall summary recommendation
-        content += "**💡 Overall Recommendations for Missing Links**:\n"
+        content += "**💡 Overall Recommendations for Missing Links:**\n\n"
         content += f"1. **Priority**: Address {len([i for i in validation.issues if 'Bad Cable' in i['diagnosis']])} bad cable connections first (physical layer)\n"
         content += f"2. **Configuration**: Fix {len([i for i in validation.issues if 'Configuration' in i['diagnosis']])} configuration issues (admin down ports)\n"
         content += "3. **Systematic Approach**: Work through missing links by rail to minimize disruption\n"
@@ -1752,20 +1763,21 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Cable Swap
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Cable Swap\n\n"
     if swap_issues:
         content += "The following table details specific cable misconfigurations where the physical connection does not match the expected design.\n\n"
-        content += "**Validation Rules:**\n"
+        content += "**Validation Rules:**\n\n"
         content += "- **Rail 1 Alignment**: Expects `ionic_4`, `ionic_5`, `ionic_7`, `ionic_8`\n"
         content += "- **Rail 2 Alignment**: Expects `ionic_0`, `ionic_1`, `ionic_2`, `ionic_3`\n"
         content += "- **Leaf Group**: Host IP `172.<RailID><PodID>.<LeafGroup>.<HostID>` must match the switch suffix (e.g. `.1` -> `L1`).\n\n"
-        content += "**Physical Interface Layout (AMD MI355X Servers):**\n"
+        content += "**Physical Interface Layout (AMD MI355X Servers):**\n\n"
         content += "- `enp9s0` is the **leftmost** interface when viewing the server from the rear\n"
         content += "- `enp233s0` is the **rightmost** interface when viewing the server from the rear\n"
         content += "- This helps identify which physical cable to swap during troubleshooting\n\n"
 
         content += "| Host Link | RDMA Port | Current Link | Recommended Link |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
 
         pattern = re.compile(r"Host\s+(?P<host>\S+)\s+intf\s+(?P<iface>\S+)\s+\((?P<rdma>[^)]+)\)\s+connected\s+to\s+(?P<current>\S+).*?Recommendation:\s+Swap cable from\s+\S+\s+to\s+(?P<rec>\S+)")
 
@@ -1782,7 +1794,7 @@ def generate_validation_report(model, validation, output_dir):
         for s in parsed_swaps:
             content += f"| {s.get('host')}:{s.get('iface')} | {s.get('rdma')} | {s.get('current')} | {s.get('rec')} |\n"
 
-        content += "\n**💡 Recommendations**:\n"
+        content += "\n**💡 Recommendations:**\n\n"
         content += "1. **Physical Cable Swaps**: For each entry above, physically swap the cable from the 'Current Link' to the 'Recommended Link'\n"
         content += "2. **Verification**: After swapping, verify with `ip addr` and `ibstat` that IP and RDMA device align correctly\n"
         content += "3. **Documentation**: Update physical cable documentation to reflect correct topology\n"
@@ -1793,23 +1805,26 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Architecture & Rail Topology
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Architecture & Rail Topology\n\n"
     content += "Analysis of architecture Type (Rail-Only vs Standard) and Multi-Plane consistency.\n\n"
     if getattr(validation, 'rail_topo_checks', []):
          content += "| Check | Status | Details |\n"
-         content += "|---|---|---|\n"
+         content += "| --- | --- | --- |\n"
          for c in validation.rail_topo_checks:
              content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
     else:
          content += "✅ **No Issues Detected**\n"
+    content += "\n"
 
     # ------------------------------------------
     # Section: Topology Consistency
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Topology Consistency\n\n"
     if hasattr(validation, 'topo_checks') and validation.topo_checks:
          content += "| Issue | Status |\n"
-         content += "|---|---|\n"
+         content += "| --- | --- |\n"
          for check in validation.topo_checks:
              content += f"| {check} | ❌ FAIL |\n"
          content += "\n**💡 Recommendations**: Check topology design against graph rules.\n\n"
@@ -1819,16 +1834,17 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Rail Balance
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Rail Balance\n\n"
     imbalanced_leaves = [b for b in getattr(validation, 'balance_checks', []) if "IMBALANCED" in b['status']]
     if imbalanced_leaves:
         content += "**Issue**: Host distribution is uneven across leaf switches.\n\n"
         content += "| Leaf | Expected Hosts | Actual Hosts | Status |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
         for b in sorted(imbalanced_leaves, key=itemgetter('leaf')):
             content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
 
-        content += "\n**💡 Recommendations**:\n"
+        content += "\n**💡 Recommendations:**\n\n"
         exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
         content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {exp_hosts} hosts per leaf\n"
         content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
@@ -1841,10 +1857,11 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Capacity & Oversubscription
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Capacity & Oversubscription\n\n"
     if hasattr(validation, 'capacity_checks') and validation.capacity_checks:
         content += "| Tier | Device | Uplink BW | Downlink BW | Ratio | Status |\n"
-        content += "|---|---|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- | --- | --- |\n"
         for check in validation.capacity_checks:
              content += f"| {check['tier']} | {check['device']} | {check['uplink']} | {check['downlink']} | {check['ratio']} | {check['status']} |\n"
 
@@ -1852,9 +1869,9 @@ def generate_validation_report(model, validation, output_dir):
         no_uplink = [c for c in validation.capacity_checks if "No Uplink" in c['status']]
 
         if oversubscribed or no_uplink:
-            content += "\n**💡 Recommendations**:\n"
+            content += "\n**💡 Recommendations:**\n\n"
             if no_uplink:
-                content += f"1. **Critical**: {len(no_uplink)} device(s) have no uplink connectivity - verify cabling\n"
+                content
             if oversubscribed:
                 content += f"{'2' if no_uplink else '1'}. **Oversubscription**: Monitor utilization on oversubscribed devices\n"
                 content += f"   - Consider adding uplink capacity if consistently near saturation\n"
@@ -1868,10 +1885,11 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: IP Configuration
     # ------------------------------------------
+    content += "---\n\n"
     content += "### IP Configuration\n\n"
     if config_issues:
         content += "| Issue | Device | Description | Severity |\n"
-        content += "|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- |\n"
 
         config_pat = re.compile(r"[⚠️❌]?\s*(?P<type>[^:]+):\s*Host\s+(?P<device>\S+):\s*(?P<desc>.*)")
 
@@ -1886,11 +1904,11 @@ def generate_validation_report(model, validation, output_dir):
              else:
                  content += f"| General Issue | - | {issue} | {severity} |\n"
 
-        content += "\n**💡 Recommendations**:\n"
-        content += "1. Check the netplan configuration (`/etc/netplan/*.yaml`) to ensure:\n"
+        content += "\n**💡 Recommendations:**\n\n"
+        content += "1. Check the netplan configuration (`/etc/netplan/*.yaml`) to ensure:\n\n"
         content += "   - Correct mapping between MAC addresses and interface names\n"
         content += "   - Proper IP address assignment to each interface\n"
-        content += "   - Consistent NIC card ordering is maintained across all hosts\n"
+        content += "   - Consistent NIC card ordering is maintained across all hosts\n\n"
         content += "2. Verify RDMA device to subnet mappings align with `fabric_rules.yaml`\n"
         content += "3. Consider using fixed MAC addresses in netplan to prevent interface name changes after reboots\n\n"
     else:
@@ -1899,33 +1917,54 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: Leaf-Host IP Pattern
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Leaf-Host IP Pattern\n\n"
 
-    if getattr(validation, 'ip_checks', []):
+    ip_fails = [c for c in getattr(validation, 'ip_checks', []) if 'FAIL' in str(c.get('status', ''))]
+
+    if ip_fails:
         content += "#### ❌ Leaf-Host IP Misalignments\n\n"
-        content += "| Host | Leaf Switch | Host IP | Expected Subnet (Switch Port IP) | Status |\n"
-        content += "|---|---|---|---|---|\n"
-        for check in validation.ip_checks:
-            content += f"| {check['host']} | {check['leaf']}:{check['port']} | {check['host_ip']} | {check['switch_net']} | {check['status']} |\n"
+        content += "| Host | Leaf Switch | Host IP | Details | Status |\n"
+        content += "| --- | --- | --- | --- | --- |\n"
+        for check in ip_fails:
+            leaf_info = f"{check.get('leaf', 'Unknown')}:{check.get('port', '')}" if check.get('port') else check.get('leaf', 'Unknown')
+            content += f"| {check.get('host', 'Unknown')} | {leaf_info} | {check.get('host_ip', 'Unknown')} | {check.get('details', '')} | {check.get('status', '')} |\n"
 
         content += "\n> [!CAUTION]\n"
-        content += "> **Critical Issue**: These hosts have IP addresses that do not match the subnet configured on their connected Top-of-Rack (Leaf) switch port. \n"
-        content += "> This typically indicates either: \n"
+        content += "> **Critical Issue**: These hosts have IP addresses that do not match the expected Rail/Rack subnet pattern.\n"
+        content += ">\n"
+        content += "> This typically indicates either:\n"
+        content += ">\n"
         content += "> 1. **Cable Swap**: Host is plugged into the wrong port (reserved for a different subnet/rail).\n"
         content += "> 2. **Netplan Error**: Host has applied the wrong static IP Pattern.\n\n"
     else:
-        content += "✅ **No Action Required**: Validated IP alignment for all connected hosts. Reference: Host IP matches connected Leaf Switch Subnet.\n\n"
+        content += "✅ **No Action Required**: All hosts follow the expected 172.Rail.Leaf.Host IP pattern.\n\n"
 
     # ------------------------------------------
     # Section: Congestion Audit
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Congestion Audit\n\n"
     if getattr(validation, 'congestion_checks', []):
         content += "Audit of Flow Control, ECN thresholds, and Headroom calculations.\n\n"
-        content += "| Check | Status | Details |\n"
-        content += "|---|---|---|\n"
+        content += "| Check | Status | Drops | Overruns |\n"
+        content += "| --- | --- | --- | --- |\n"
         for c in validation.congestion_checks:
-            content += f"| {c['check']} | {c['status']} | {c['details']} |\n"
+            drops = c.get('drops', '')
+            overruns = c.get('overruns', '')
+            # Fallback for legacy data structure (if 'drops' not present but 'details' is)
+            if not drops and 'details' in c:
+                det = c['details']
+                # Try to parse "Drops: ... | Overruns: ..."
+                if "Drops: " in det:
+                    parts = det.split('|')
+                    drops = parts[0].replace("Drops: ", "").strip()
+                    if len(parts) > 1:
+                        overruns = parts[1].replace("Overruns: ", "").strip()
+                else:
+                    drops = det # Fallback
+
+            content += f"| {c['check']} | {c['status']} | {drops} | {overruns} |\n"
         content += "\n"
     else:
         content += "✅ **No available data for audit**\n"
@@ -1934,6 +1973,7 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: QoS Configuration
     # ------------------------------------------
+    content += "---\n\n"
     content += "### QoS Configuration Consistency\n\n"
     if getattr(validation, 'qos_checks', []):
         content += "Consistency check of QoS/DCQCN configurations across all nodes.\n\n"
@@ -1942,10 +1982,11 @@ def generate_validation_report(model, validation, output_dir):
         failed = [c for c in validation.qos_checks if '❌' in c.get('status', '')]
         if failed:
              content += "> [!CAUTION]\n"
-             content += "> **Inconsistent QoS Profiles**: Different nodes have different QoS settings. This can lead to unpredictable traffic handling and congestion control issues.\n\n"
+             content += "> **Inconsistent QoS Profiles**: Different nodes have different QoS settings. This can lead to unpredictable traffic handling and congestion control issues.\n"
+             content += ">\n\n"
 
         content += "| Group/Check | Status | Count | Details |\n"
-        content += "|---|---|---|---|\n\n"
+        content += "| --- | --- | --- | --- |\n"
         # QoS Check Special Handling
         qos_summary_rows = []
         qos_diff_rows = []
@@ -1960,7 +2001,7 @@ def generate_validation_report(model, validation, output_dir):
                 # Summary Table Logic
                 host_list_str = ""
                 if 'hosts' in c and c['hosts']:
-                    host_list_str = "<br>".join(c['hosts'])
+                    host_list_str = ", ".join(c['hosts'])
                 else:
                     host_list_str = f"Example: {c.get('example_host', 'N/A')}"
 
@@ -1992,38 +2033,39 @@ def generate_validation_report(model, validation, output_dir):
                         if len(contexts) > 5:
                             ctx_str = "All/Multiple"
                         else:
-                            ctx_str = "<br>".join(contexts)
+                            ctx_str = ", ".join(contexts)
 
                         qos_diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
 
             else:
                 # Main check, just general status
                 content += f"| {c.get('check', 'QoS Check')} | {c['status']} | - | {c['details']} |\n"
+            content += "\n"
 
         if qos_summary_rows:
-            content += "\n#### Configuration Groups\n"
+            content += "#### QoS Configuration Groups\n\n"
             content += "| Group | Count | Hosts |\n"
-            content += "|---|---|---|\n"
+            content += "| --- | --- | --- |\n"
             content += "\n".join(qos_summary_rows)
-            content += "\n"
+            content += "\n\n"
 
         if qos_diff_rows:
-            content += "\n#### Configuration Differences\n"
+            content += "#### QoS Configuration Differences\n\n"
             content += "| Variant Group | Scope | Parameter | Majority Value | Variant Value |\n"
-            content += "|---|---|---|---|---|\n"
+            content += "| --- | --- | --- | --- | --- |\n"
             content += "\n".join(qos_diff_rows)
-            content += "\n"
+            content += "\n\n"
 
         # ----------------------------------------------------------------------
         # DCQCN Configuration Check
         # ----------------------------------------------------------------------
-        content += "\n### DCQCN Configuration Consistency\n\n"
+        content += "### DCQCN Configuration Consistency\n\n"
         content += "Consistency check of DCQCN (Congestion Control) profiles across all nodes.\n\n"
 
         failed_dcqcn = [c for c in validation.dcqcn_checks if '❌' in c.get('status', '')]
 
         content += "| Group/Check | Status | Count | Details |\n"
-        content += "|---|---|---|---|\n\n"
+        content += "| --- | --- | --- | --- |\n"
 
         dcqcn_summary_rows = []
         dcqcn_diff_rows = []
@@ -2036,7 +2078,7 @@ def generate_validation_report(model, validation, output_dir):
                 # Summary Table
                 host_list_str = ""
                 if 'hosts' in c and c['hosts']:
-                    host_list_str = "<br>".join(c['hosts'])
+                    host_list_str = ", ".join(c['hosts'])
                 else:
                     host_list_str = "N/A"
 
@@ -2056,30 +2098,32 @@ def generate_validation_report(model, validation, output_dir):
                         if len(contexts) > 5:
                             ctx_str = "All/Multiple"
                         else:
-                            ctx_str = "<br>".join(contexts)
+                            ctx_str = ", ".join(contexts)
                         dcqcn_diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
 
             else:
                 content += f"| {c.get('check', 'DCQCN Check')} | {c['status']} | - | {c['details']} |\n"
+            content += "\n"
 
         if dcqcn_summary_rows:
-            content += "\n#### Configuration Groups\n"
+            content += "#### DCQCN Configuration Groups\n\n"
             content += "| Group | Count | Hosts |\n"
-            content += "|---|---|---|\n"
+            content += "| --- | --- | --- |\n"
             content += "\n".join(dcqcn_summary_rows)
-            content += "\n"
+            content += "\n\n"
 
         if dcqcn_diff_rows:
-            content += "\n#### Configuration Differences\n"
+            content += "#### DCQCN Configuration Differences\n\n"
             content += "| Variant Group | Scope | Parameter | Majority Value | Variant Value |\n"
-            content += "|---|---|---|---|---|\n"
+            content += "| --- | --- | --- | --- | --- |\n"
             content += "\n".join(dcqcn_diff_rows)
-            content += "\n"
+            content += "\n\n"
 
         # ----------------------------------------------------------------------
         # PFC Configuration Check
         # ----------------------------------------------------------------------
-        content += "\n### PFC Configuration Consistency\n\n"
+        content += "---\n\n"
+        content += "### PFC Configuration Consistency\n\n"
         content += "Consistency check of Priority Flow Control (PFC) settings on both Nodes (Lossless Priorities) and Switches (Admin Mode & Priorities).\n\n"
 
         # Helper for tables
@@ -2100,8 +2144,8 @@ def generate_validation_report(model, validation, output_dir):
                  if 'group' in c:
                      row_name = c['group']
                      count = c.get('count', 0)
-                     hl = "<br>".join(c['hosts']) if c.get('hosts') and len(c['hosts']) < 15 else f"{len(c.get('hosts',[]))} hosts"
-                     if len(c.get('hosts', [])) <= 10: hl = "<br>".join(c['hosts'])
+                     hl = ", ".join(c['hosts']) if c.get('hosts') and len(c['hosts']) < 15 else f"{len(c.get('hosts',[]))} hosts"
+                     if len(c.get('hosts', [])) <= 10: hl = ", ".join(c['hosts'])
 
                      sum_rows.append(f"| {row_name} | {count} | {hl} |")
 
@@ -2116,16 +2160,16 @@ def generate_validation_report(model, validation, output_dir):
 
                          for (param, maj, var), contexts in dedupped.items():
                              if len(contexts) > 5: ctx_str = "All/Multiple"
-                             else: ctx_str = "<br>".join(contexts)
+                             else: ctx_str = ", ".join(contexts)
                              diff_rows.append(f"| {row_name} | {ctx_str} | {param} | {maj} | {var} |")
 
              if sum_rows:
-                 buffer += f"#### {scope_name} Groups\n"
-                 buffer += "| Group | Count | Hosts |\n|---|---|---|\n" + "\n".join(sum_rows) + "\n\n"
+                 buffer += f"#### {scope_name} Groups\n\n"
+                 buffer += "| Group | Count | Hosts |\n| --- | --- | --- |\n" + "\n".join(sum_rows) + "\n\n"
 
              if diff_rows:
-                 buffer += f"#### {scope_name} Differences\n"
-                 buffer += "| Variant Group | Context | Parameter | Majority | Variant |\n|---|---|---|---|---|\n" + "\n".join(diff_rows) + "\n\n"
+                 buffer += f"#### {scope_name} Differences\n\n"
+                 buffer += "| Variant Group | Context | Parameter | Majority | Variant |\n| --- | --- | --- | --- | --- |\n" + "\n".join(diff_rows) + "\n\n"
 
              return buffer
 
@@ -2135,10 +2179,10 @@ def generate_validation_report(model, validation, output_dir):
 
 
         if failed:
-             content += "\n**💡 Recommendations**:\n"
+             content += "**💡 Recommendations:**\n\n"
              content += "1. **Review Variants**: Identify the unintended configuration groups above.\n"
              content += "2. **Standardize**: Apply the 'Majority' configuration to all nodes using the fabric playbook.\n"
-             content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n"
+             content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
 
         # ----------------------------------------------------------------------
         # Cross-Layer PFC Check
@@ -2151,7 +2195,7 @@ def generate_validation_report(model, validation, output_dir):
         if len(cross_checks) == 1 and 'host' not in cross_checks[0] and cross_checks[0].get('status') == '✅ PASS':
             simple_pass = True
 
-        content += "\n### Cross-Layer PFC Consistency\n\n"
+        content += "### Cross-Layer PFC Consistency\n\n"
         content += "Verification of end-to-end Priority Flow Control handshake between Nodes and Switches.\n\n"
 
         if simple_pass:
@@ -2161,7 +2205,7 @@ def generate_validation_report(model, validation, output_dir):
         else:
              content += "**Status**: ❌ FAIL Inconsistencies detected.\n\n"
              content += "| Host | Interface | Host Priorities | Switch | Port | Switch Priorities | Status | Details |\n"
-             content += "|---|---|---|---|---|---|---|---|\n"
+             content += "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
 
              count = 0
              for c in cross_checks:
@@ -2174,10 +2218,9 @@ def generate_validation_report(model, validation, output_dir):
                  count += 1
              content += "\n"
 
-             content += "**💡 Recommendations**:\n"
+             content += "\n**💡 Recommendations:**\n\n"
              content += "1. **Enable Switch PFC**: If Host has Lossless Priorities (e.g. [3]), enable PFC on the switch port for that priority.\n"
              content += "2. **Disable Host PFC**: If Switch is not capable or configured for PFC, ensure Host is set to Lossy mode to avoid head-of-line blocking expectations.\n"
-
              content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
     else:
         content += "✅ **No available QoS data**\n\n"
@@ -2185,6 +2228,7 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Section: BGP Configuration
     # ------------------------------------------
+    content += "---\n\n"
     content += "### BGP Configuration\n\n"
     if getattr(validation, 'bgp_checks', []):
         content += "Validation of BGP routing session health across spine and superspine switches.\n\n"
@@ -2194,17 +2238,17 @@ def generate_validation_report(model, validation, output_dir):
         content += "All fabric uplinks should have active BGP sessions established.\n\n"
 
         content += "| Device | Status | Total Sessions | Established | Idle/Unconfigured | Details |\n"
-        content += "|---|---|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- | --- | --- |\n"
         for c in validation.bgp_checks:
             idle_str = f"{c.get('idle', 0)}" if c.get('idle', 0) > 0 else '-'
             content += f"| {c['device']} | {c['status']} | {c.get('total', 0)} | {c.get('established', 0)} | {idle_str} | {c['details']} |\n"
 
         # Add link-BGP mismatch section if any found
         if getattr(validation, 'bgp_link_mismatches', []):
-            content += "\n#### ❌ Physical Links Missing BGP Sessions\n\n"
+            content += "#### ❌ Physical Links Missing BGP Sessions\n\n"
             content += "The following interfaces have physical connectivity (LLDP neighbors detected) but NO BGP session configured:\n\n"
             content += "| Device | Missing BGP Interfaces | Count |\n"
-            content += "|---|---|---|\n"
+            content += "| --- | --- | --- |\n"
             for mismatch in validation.bgp_link_mismatches:
                 interfaces_str = ', '.join(mismatch['interfaces'][:10])
                 if len(mismatch['interfaces']) > 10:
@@ -2218,35 +2262,36 @@ def generate_validation_report(model, validation, output_dir):
         # Add recommendations if there are issues
         issues_found = [c for c in validation.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
         if issues_found:
-            content += "\n**💡 Recommendations:**\n\n"
-            content += "1. **Configure Missing BGP Neighbors**: Interfaces showing `AS 0` indicate unconfigured BGP sessions\n"
-            content += "   - Review BGP configuration: `vtysh -c 'show run bgp'`\n"
-            content += "   - Verify peer IP addresses and AS numbers\n"
-            content += "   - Check interface IP configuration: `show ip interface`\n\n"
+             content += "\n**💡 Recommendations:**\n\n"
+             content += "1. **Configure Missing BGP Neighbors**: Interfaces showing `AS 0` indicate unconfigured BGP sessions\n\n"
+             content += "   - Review BGP configuration: `vtysh -c 'show run bgp'`\n"
+             content += "   - Verify peer IP addresses and AS numbers\n"
+             content += "   - Check interface IP configuration: `show ip interface`\n\n"
 
-            content += "2. **Troubleshoot Idle Sessions**: Active BGP peers stuck in Idle state\n"
-            content += "   - Verify IP connectivity to peer: `ping <peer-ip>`\n"
-            content += "   - Check BGP daemon status: `docker ps | grep bgp`\n"
-            content += "   - Review BGP logs: `show logging | grep -i bgp`\n"
-            content += "   - Confirm no firewall blocking TCP port 179\n\n"
+             content += "2. **Troubleshoot Idle Sessions**: Active BGP peers stuck in Idle state\n\n"
+             content += "   - Verify IP connectivity to peer: `ping <peer-ip>`\n"
+             content += "   - Check BGP daemon status: `docker ps | grep bgp`\n"
+             content += "   - Review BGP logs: `show logging | grep -i bgp`\n"
+             content += "   - Confirm no firewall blocking TCP port 179\n\n"
 
-            content += "3. **Impact Assessment**:\n"
-            content += "   - **Load Distribution**: Missing BGP sessions reduce available ECMP paths\n"
-            content += "   - **Packet Drops**: Traffic concentrated on fewer links causes congestion\n"
-            content += "   - **Performance**: Application latency increases due to buffer fills\n"
-            content += "   - **Resilience**: Network has reduced redundancy in case of link failures\n\n"
+             content += "3. **Impact Assessment:**\n\n"
+             content += "   - **Load Distribution**: Missing BGP sessions reduce available ECMP paths\n"
+             content += "   - **Packet Drops**: Traffic concentrated on fewer links causes congestion\n"
+             content += "   - **Performance**: Application latency increases due to buffer fills\n"
+             content += "   - **Resilience**: Network has reduced redundancy in case of link failures\n\n"
 
-            content += "4. **Verification After Fix**:\n"
-            content += "   - Confirm sessions are established: `vtysh -c 'show ip bgp summary'`\n"
-            content += "   - Verify route exchange: `vtysh -c 'show ip bgp neighbors <peer> routes'`\n"
-            content += "   - Check ECMP path count: `ip route show | grep nexthop`\n"
-            content += "   - Monitor link utilization: `show interfaces counters rates`\n\n"
+             content += "4. **Verification After Fix:**\n\n"
+             content += "   - Confirm sessions are established: `vtysh -c 'show ip bgp summary'`\n"
+             content += "   - Verify route exchange: `vtysh -c 'show ip bgp neighbors <peer> routes'`\n"
+             content += "   - Check ECMP path count: `ip route show | grep nexthop`\n"
+             content += "   - Monitor link utilization: `show interfaces counters rates`\n\n"
     else:
         content += "✅ **No BGP data available** - Run `switch_debug.yaml` to collect BGP session information\n\n"
 
     # ------------------------------------------
     # Section: Temperature Violations
     # ------------------------------------------
+    content += "---\n\n"
     content += "### Temperature Violations\n\n"
 
     # Extract temperature violations from summary issues
@@ -2271,14 +2316,15 @@ def generate_validation_report(model, validation, output_dir):
         content += "reduces transceiver lifespan and can cause intermittent connectivity issues.\n\n"
 
         content += "| Link | Temperature | Threshold | Exceedance | Status |\n"
-        content += "|---|---|---|---|---|\n"
+        content += "| --- | --- | --- | --- | --- |\n"
         for viol in sorted(temp_violations, key=lambda x: x['temperature'], reverse=True):
             exceedance = viol['temperature'] - viol['threshold']
             status = "🔴 Critical" if exceedance > 10 else ("🟠 High" if exceedance > 5 else "🟡 Elevated")
             content += f"| {viol['link']} | {viol['temperature']:.1f}°C | {viol['threshold']:.0f}°C | +{exceedance:.1f}°C | {status} |\n"
+        content += "\n"
 
-        content += "\n**💡 Recommendations**:\n\n"
-        content += "1. **Increase Fan Speed (Immediate Action)**:\n"
+        content += "**💡 Recommendations:**\n\n"
+        content += "1. **Increase Fan Speed (Immediate Action)**:\n\n"
         content += "   ```bash\n"
         content += "   # Set fans to full speed mode via Redfish\n"
         content += "   ansible-playbook playbooks/monitor/redfish_fanmode.yaml --tags fan_full\n"
@@ -2293,7 +2339,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "   - Check for blocked air vents or cable management issues restricting airflow\n"
         content += "   - Confirm hot/cold aisle containment is properly sealed\n\n"
 
-        content += "3. **Monitor Temperature Trends**:\n"
+        content += "3. **Monitor Temperature Trends:**\n\n"
         content += "   ```bash\n"
         content += "   # Collect transceiver temperature data\n"
         content += "   show interface transceiver eeprom --dom | grep Temperature\n"
@@ -2322,13 +2368,12 @@ def generate_validation_report(model, validation, output_dir):
                     devices_affected.add(device)
 
         content += f"**Devices Affected**: {len(devices_affected)} devices have links with temperature violations\n"
-        content += f"- {', '.join(sorted(devices_affected)[:10])}"
+        content += f"  - {', '.join(sorted(devices_affected)[:10])}"
         if len(devices_affected) > 10:
             content += f" (and {len(devices_affected) - 10} more)"
         content += "\n\n"
     else:
         content += "✅ **No Action Required**: All link temperatures are within acceptable thresholds.\n\n"
-
 
 
     with open(path, 'w') as f:
