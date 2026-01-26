@@ -722,11 +722,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 <div class="metric">{len(links)}</div>
                 <div class="label">Total Links</div>
             </div>
-            <div class="card" onclick="showModal('issues')">
+            <div class="card" onclick="showModal('critical')">
                 <div class="metric" style="color: #ef4444">{summary['critical']}</div>
                 <div class="label">Critical Issues</div>
             </div>
-            <div class="card" onclick="showModal('issues')">
+            <div class="card" onclick="showModal('warnings')">
                 <div class="metric" style="color: #f59e0b">{summary['warnings']}</div>
                 <div class="label">Warnings</div>
             </div>
@@ -862,7 +862,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             const titles = {{
                 'devices': 'Device Inventory',
                 'links': 'Link Details',
-                'issues': 'Critical Issues',
+                'issues': 'All Issues',
+                'critical': 'Critical Issues',
+                'warnings': 'Warnings',
                 'port_errors': 'Port Error Details',
                 'health_score': 'Health Score Breakdown',
                 'summary': 'Discovery Report',
@@ -876,12 +878,69 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Use embedded data
             setTimeout(() => {{
+                let html = '';
+
                 if (['summary', 'details', 'validation', 'rules'].includes(type)) {{
                     if (mdData[type]) {{
-                        modalBody.innerHTML = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
+                        html = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
                     }} else {{
-                        modalBody.innerHTML = '<p style="color: var(--text-muted);">Report not available</p>';
+                        html = '<p style="color: var(--text-muted);">Report not available</p>';
                     }}
+                }}
+                else if (type === 'critical' || type === 'warnings') {{
+                    // Combine filtered Issues + Links
+                    const severity = type === 'critical' ? 'Critical' : 'Warning';
+                    const linkStatus = type === 'critical' ? 'critical' : 'warning';
+                    const icon = type === 'critical' ? '❌' : '⚠️';
+
+                    let contentFound = false;
+                    html = '';
+
+                    // 1. High-Level Issues (from CSV)
+                    let filteredIssues = [];
+                    if (csvData['issues']) {{
+                        filteredIssues = csvData['issues'].filter(row => {{
+                           // Flexible matching: check Severity column OR icon in Description
+                           const s = row['Severity'] || '';
+                           const d = row['Description'] || ''; // Issue text
+                           return s.includes(severity) || d.includes(icon) || (row['Issue_Type'] && row['Issue_Type'].includes(severity));
+                        }});
+                    }}
+
+                    if (filteredIssues.length > 0) {{
+                        html += `<h4>${{severity}} Validation Issues</h4>`;
+                        html += arrayToTable(filteredIssues);
+                        contentFound = true;
+                    }}
+
+                    // 2. Link Status Issues (Dynamic from Graph)
+                    // We need to access 'links' variable from global scope
+                    const badLinks = links.filter(l => l.health === linkStatus);
+
+                    if (badLinks.length > 0) {{
+                         // Convert links to table-friendly format
+                         const linkRows = badLinks.map(l => {{
+                             const s = typeof l.source === 'object' ? l.source.id : l.source;
+                             const t = typeof l.target === 'object' ? l.target.id : l.target;
+                             return {{
+                                 'Source': s,
+                                 'Target': t,
+                                 'Speed': l.speed,
+                                 'Rail': l.rail,
+                                 'Issue': linkStatus === 'critical' ? 'Critical Link Health (Red)' : 'Warning Link Health (Yellow)'
+                             }};
+                         }});
+
+                         html += `<h4 style="margin-top: 20px;">${{severity}} Links</h4><p style="font-size:0.9em; margin-bottom:10px; color:var(--text-muted)">Links identified as ${{linkStatus}} by health checks.</p>`;
+                         html += arrayToTable(linkRows);
+                         contentFound = true;
+                    }}
+
+                    if (!contentFound) {{
+                        html = '<p style="color: var(--text-muted);">No issues found in this category.</p>';
+                    }}
+                    modalBody.innerHTML = html;
+
                 }} else if (csvData[type] && csvData[type].length > 0) {{
                     modalBody.innerHTML = arrayToTable(csvData[type]);
                 }} else {{

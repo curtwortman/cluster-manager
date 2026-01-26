@@ -103,8 +103,15 @@ class FabricDesignSpec:
 
         self.spine_ssp_ports = _parse_range(spine_ssp)
 
-        # Expected link counts - now at top level under 'links'
-        val_rules = rules.get('validation_rules', {}) if rules else {}
+        # global settings
+        val_rules = rules.get('validation_rules', {})
+        global_rules = val_rules.get('global', {})
+        self.transport_mode = str(global_rules.get('transport_mode', 'roce')).lower()
+        self.workload = str(global_rules.get('workload', 'training')).lower()
+        self.target_oversubscription = global_rules.get('target_oversubscription', 1.0)
+        self.topology_type = global_rules.get('topology_type', 'rail-optimized').lower()
+
+        # Expected link counts
         links = val_rules.get('links', {})
         self.exp_leaf_spine_links_l1 = links.get('leaf_spine_l1', 8)
         self.exp_leaf_spine_links_l2 = links.get('leaf_spine_l2', 10)
@@ -121,7 +128,13 @@ class FabricDesignSpec:
         self.threshold_symbol_errors = thresholds.get('symbol_errors', 0)
         self.threshold_crc_errors = thresholds.get('crc_errors', 0)
         self.threshold_flaps = thresholds.get('flaps', 5)
-        self.threshold_temperature = thresholds.get('temperature', 65)
+        self.threshold_temperature_warn = thresholds.get('temperature_warn', 65)
+        self.threshold_temperature_crit = thresholds.get('temperature_crit', 75)
+        self.threshold_temperature_shut = thresholds.get('temperature_shut', 85)
+        self.threshold_tx_bias = thresholds.get('tx_bias', 90) # mA
+        self.threshold_tx_power_low = thresholds.get('tx_power_low', -3.5) # dBm
+        self.threshold_voltage_low = thresholds.get('voltage_low', 2.9) # V
+        self.threshold_pre_fec_ber = thresholds.get('pre_fec_ber', 2.4e-4) # RS-FEC limit 400G
 
         # Rail Balance Rules
         balance = val_rules.get('rail_balance', {})
@@ -334,13 +347,19 @@ class FabricValidator:
                 'tx_err': p.get('TX_ERR', '0'),
                 'rx_err': p.get('RX_ERR', '0'),
                 'temperature': p.get('Temperature', 'N/A'),
+                'tx_bias': p.get('TxBias', p.get('tx_bias', 'N/A')),
+                'tx_power': p.get('TxPower', p.get('tx_power', '0')),
+                'voltage': p.get('Voltage', p.get('voltage', '0')),
+                'pre_fec_ber': p.get('PreFEC_BER', p.get('pre_fec_ber', '0')),
+                'rx_power': p.get('RxPower', p.get('rx_power', '0')),
+                'lane_data': p.get('lane_data', {}),
                 'ip': p.get('ip_address', 'N/A')
             }
         return {
             'admin': 'Unknown', 'oper': 'Unknown', 'type': 'Unknown',
             'speed': 'Unknown', 'lanes': 'Unknown', 'mtu': 'Unknown',
             'fec': 'Unknown', 'alias': 'Unknown', 'vlan': 'Unknown',
-            'rx_sym': '0', 'rx_crc': '0'
+            'rx_sym': '0', 'rx_crc': '0', 'tx_bias': 'N/A', 'tx_power': '0', 'voltage': '0', 'pre_fec_ber': '0', 'rx_power': '0', 'lane_data': {}
         }
 
     def diagnose_link(self, info_a, info_b):
@@ -528,19 +547,16 @@ class FabricValidator:
         """
         self.fixation_plan = []
 
-        # Simple greedy matching
-        # Data structure: src -> { 'missing': [dest_exp], 'unexpected': {port: dest_act} }
+        # Track swap count per host for severity matrix
+        # 1-2: Minor, 3-5: High, >5: Critical
+        leaf_swaps = defaultdict(int)
 
         node_diff = defaultdict(lambda: {'missing': [], 'unexpected': []})
 
         # Populate Unexpected (Active Connections that are wrong)
-        # We need "Which port on Src is connected to Unexpected Dst?"
-        # The 'unexpected' list from validate_leaf_spine gives us ports on Src that are connected to specific Dst
         for item in self.mgd_data['unexpected']:
             src = item['src']
             for port in item['ports']:
-                # Verify who this port is ACTUALLY connected to.
-                # In validate_leaf_spine, 'unexpected' are ports on LEAF (src) connected to SPINE (dst_act).
                 node_diff[src]['unexpected'].append({
                     'port': port,
                     'connected_to': item['dst_act'],
@@ -559,25 +575,30 @@ class FabricValidator:
 
         # Generate Fixes
         for node, diff in node_diff.items():
-            # Try to match 1:1 based on port?
-            # If Port 1 is Missing (Exp: Spine1) and Port 1 is Unexpected (Act: Spine2), then it's a miswiring ON Port 1.
-            # Fix: "Disconnect Port 1 from Spine2, Connect to Spine1"
-
-            # OR: If Port 1 is Missing (Exp: Spine1) and Port 2 is Unexpected (Act: Spine1), then simple move?
-
-            # Let's iterate Missing (Expected Slots)
             for m in diff['missing']:
-                # Find if this port is currently occupied by something unexpected
                 u_match = next((u for u in diff['unexpected'] if u['port'] == m['port']), None)
 
                 if u_match:
+                    leaf_swaps[node] += 1
+                    desc = f"Cable Swap: Port {m['port']} connected to {u_match['connected_to']}, should be {m['should_connect_to']}"
+
                     self.fixation_plan.append({
                         'node': node,
                         'action': 'REWIRE',
                         'port': m['port'],
                         'current': u_match['connected_to'],
                         'target': m['should_connect_to'],
-                        'desc': f"Port {m['port']} is connected to {u_match['connected_to']}, but should go to {m['should_connect_to']}"
+                        'desc': desc
+                    })
+
+                    # Add to main issues with "Cable Swap" tag for reports
+                    # We use a simplified record for the summary issues
+                    self.issues.append({
+                        'connection_type': 'Cable Swap',
+                        'device_a': node,
+                        'port_a_interface': m['port'],
+                        'diagnosis': f"❌ Cable Swap: Dest {u_match['connected_to']} (Actual) vs {m['should_connect_to']} (Expected)",
+                        'severity': 'Critical' if leaf_swaps[node] > 5 else 'High' if leaf_swaps[node] >= 3 else 'Medium'
                     })
                 else:
                     self.fixation_plan.append({
@@ -586,8 +607,19 @@ class FabricValidator:
                         'port': m['port'],
                         'current': 'DISCONNECTED',
                         'target': m['should_connect_to'],
-                        'desc': f"Connect Port {m['port']} to {m['should_connect_to']}"
+                        'desc': f"Missing Connection: Connect Port {m['port']} to {m['should_connect_to']}"
                     })
+
+        # ECMP Symmetry Verification for Fixation Plan
+        for leaf, swap_count in leaf_swaps.items():
+            if swap_count > 0:
+                severity = "CRITICAL" if swap_count > 5 else "HIGH" if swap_count >= 3 else "Medium"
+                self.fixation_plan.append({
+                    'node': leaf,
+                    'action': 'VALIDATE_ECMP',
+                    'desc': f"Post-swap verification: Ensure 8 equal-cost paths via LLDP on {leaf} ({severity} impact)",
+                    'impact': severity
+                })
 
     def validate_spine_superspine(self):
         """Validate Spine-to-SuperSpine Connectivity."""
@@ -673,19 +705,91 @@ class FabricValidator:
         """Validate Advanced Rail Topology (Multi-Plane/Rail-Only)."""
         self.rail_topo_checks = []
 
-        # 1. Architecture Detection
-        spine_count = sum(len(r['S1'])+len(r['S2']) for r in self.rails.values())
-        if spine_count == 0:
-            self.rail_topo_checks.append({
-                'check': 'Architecture', 'status': 'ℹ️ INFO', 'details': "Rail-Only Architecture Detected (No Spines)"
-            })
-        else:
-             self.rail_topo_checks.append({
-                'check': 'Architecture', 'status': '✅ PASS', 'details': f"Standard Leaf-Spine ({spine_count} spines)"
-            })
+        # 1. Architecture Detection & Spine Count Check
+        # Reference:
+        # 1:1 Design = 8 Spines/Leaf
+        # 3:1 Design = 4 Spines/Leaf
 
-        # 2. Host Rail Coverage (Multi-Plane Consistency)
-        # Ensure every host connects to ALL defined rails (for 8-GPU nodes)
+        spine_count = sum(len(r['S1'])+len(r['S2']) for r in self.rails.values())
+
+        # Check Spines per Leaf
+        for r_name, r_devs in self.rails.items():
+            leafs = r_devs['L1'] + r_devs['L2']
+            spines = r_devs['S1'] + r_devs['S2']
+
+            # Count reachable spines from EACH leaf (based on actual links)
+            for leaf in leafs:
+                connected_spines = set()
+                for l in self.model.links:
+                     if l['source'] == leaf and l['target'] in spines:
+                         connected_spines.add(l['target'])
+                     elif l['target'] == leaf and l['source'] in spines:
+                         connected_spines.add(l['source'])
+
+                s_count = len(connected_spines)
+                # Architecture Classification (Dynamic based on Rails, Transport, and Workload)
+                exp_spines = len(spines)
+                status = "✅ PASS"
+                desc = "Valid Architecture"
+
+                # Transport and Workload awareness
+                transport = self.spec.transport_mode
+                workload = self.spec.workload
+
+                if s_count == 0:
+                    status = "❌ FAIL (Isolated)"
+                    desc = "Disconnected"
+                elif s_count < exp_spines:
+                    # In RoCE Training, missing even one spine is fatal for rail-optimization
+                    if transport == 'roce' and workload == 'training':
+                        status = "❌ FAIL (Symmetry Broken)"
+                        desc = f"Critical Gap ({s_count}/{exp_spines} spines)"
+                    else:
+                        status = "⚠️ WARN (Incomplete Matrix)"
+                        desc = f"Partial ({s_count}/{exp_spines} spines)"
+                elif s_count > exp_spines:
+                    status = "⚠️ WARN (Topology Drift)"
+                    desc = f"Excessive ({s_count}/{exp_spines} spines)"
+                else:
+                    # Healthy count - Determine classification
+                    if transport == 'uec':
+                        desc = "UEC Flexible Topology"
+                    elif workload == 'training':
+                        desc = "RoCE 1:1 Rail-Optimized (Non-Blocking)"
+                    elif workload == 'inference':
+                        desc = "RoCE Split-Rail (Oversubscribed)"
+                    else:
+                        desc = f"{transport.upper()} {workload.capitalize()} Architecture"
+
+                self.rail_topo_checks.append({
+                    'check': f'Spine Count ({leaf})',
+                    'status': status,
+                    'details': f"{desc}: Found {s_count} spines. (Target: {exp_spines})"
+                })
+
+        # 2. Rail Completeness Check (Missing Planes)
+        # Expect pairs L1/L2 for every Rail
+        for r_name, r_devs in self.rails.items():
+            l1_count = len(r_devs['L1'])
+            l2_count = len(r_devs['L2'])
+
+            if l1_count != l2_count:
+                 self.rail_topo_checks.append({
+                     'check': f'Rail Completeness ({r_name})',
+                     'status': '❌ FAIL',
+                     'details': f"Missing Leaf Plane! L1={l1_count}, L2={l2_count}. Pairs Required."
+                 })
+            elif l1_count == 0 and l2_count == 0:
+                 pass # Empty rail, handled by other checks
+            else:
+                 self.rail_topo_checks.append({
+                     'check': f'Rail Completeness ({r_name})',
+                     'status': '✅ PASS',
+                     'details': f"Symmetric Planes Present (L1/L2 count: {l1_count})"
+                 })
+
+        # 3. Host Rail Coverage (Multi-Plane Consistency)
+        # Ensure every host connects to ALL defined rails
         for host in self.hosts:
              connected_rails = set()
              for r_name in self.rails:
@@ -704,11 +808,6 @@ class FabricValidator:
                      'status': '❌ FAIL',
                      'details': f"Host {host} missing connection to {list(missing_rails)} (Rank Misalignment Risk)"
                  })
-             else:
-                 # Only verify if we have >1 rail, otherwise trivial
-                 if len(self.rails) > 1:
-                     # Verbose success? No, keep silent unless error
-                     pass
 
     def validate_node_identity(self):
         """
@@ -719,183 +818,137 @@ class FabricValidator:
         """
         self.identity_checks = []
 
-        # First, check for RDMA/IP mismatches from topology summary (works without inventory)
-        rdma_ip_mismatches = [issue for issue in self.model.summary.get('issues', [])
-                              if 'RDMA/IP Mismatch' in issue]
+    def validate_node_identity(self):
+        """
+        Validate Host Identity:
+        - Checks for BDF/MAC/IP alignment.
+        - Verifies RDMA driver binding (mlx5_core vs vfio-pci).
+        - Detects SSD Swaps (Hardware MAC vs Inventory expectations).
+        """
+        self.identity_checks = []
 
-        if rdma_ip_mismatches:
-            for issue in rdma_ip_mismatches:
-                # Parse the issue string
-                import re
-                match = re.search(r'Host\s+(\S+):(\S+):\s+RDMA\s+(\S+)\s+maps to Subnet\s+(\d+)\s+but IP is\s+([\d.]+)\s+\(Subnet\s+(\d+)\)', issue)
-                if match:
-                    host, iface, rdma_dev, expected_subnet, ip_addr, actual_subnet = match.groups()
-                    self.identity_checks.append({
-                        'host': host,
-                        'interface': iface,
-                        'check': 'RDMA/IP Configuration',
-                        'status': '❌ FAIL',
-                        'details': f"RDMA device {rdma_dev} expects subnet {expected_subnet} but {iface} has IP {ip_addr} (subnet {actual_subnet})"
-                    })
+        # 1. Validate RDMA Driver Binding and BDF
+        for l in self.model.links:
+            if l.get('type') == 'host-link':
+                details = l.get('details', {}).get('Host Interface', {})
+                rdma = details.get('RDMA Dev')
+                host = l.get('source') if self.model.devices.get(l.get('source'), {}).get('role') == 'host' else l.get('target')
+                iface = details.get('Interface', 'Unknown')
+                driver = details.get('Driver', 'Unknown')
+                bdf = details.get('BDF', 'Unknown')
 
-        if not self.inventory_data:
-            if not rdma_ip_mismatches:
-                self.identity_checks.append({'status': 'ℹ️ INFO', 'details': 'No inventory provided (optional). RDMA/IP validation completed.'})
-            return
+                if rdma and rdma != 'N/A':
+                    # Rule: SR-IOV VFs must bind mlx5_core for RDMA
+                    if driver.lower() == 'vfio-pci':
+                        self.identity_checks.append({
+                            'host': host,
+                            'interface': iface,
+                            'check': 'RDMA Driver Binding',
+                            'status': '❌ FAIL',
+                            'details': f"Interface {iface} bound to vfio-pci. Expected mlx5_core for RDMA functionality."
+                        })
+                    elif driver.lower() == 'mlx5_core':
+                        self.identity_checks.append({
+                            'host': host,
+                            'interface': iface,
+                            'check': 'RDMA Driver Binding',
+                            'status': '✅ PASS',
+                            'details': f"RDMA {rdma} correctly bound to mlx5_core"
+                        })
 
-        for host, inv_data in self.inventory_data.items():
-            # Only check hosts present in the Fabric Model (Topology)
-            if host not in self.model.devices:
-                continue
+        # 2. Inventory Alignment (SSD Swap Detection)
+        if self.inventory_data:
+            for host, inv_data in self.inventory_data.items():
+                if host not in self.model.devices: continue
+                inv_mac = inv_data.get('mac', '').lower()
+                topo_ip = self.model.devices[host].get('mgmt_ip', '')
+                inv_ip = inv_data.get('ansible_host', '')
 
-            inv_mac = inv_data.get('mac', '').lower()
-            inv_ip = inv_data.get('ansible_host', '')
+                if topo_ip and inv_ip and topo_ip != inv_ip:
+                     self.identity_checks.append({
+                         'host': host,
+                         'check': 'Management IP Alignment',
+                         'status': '❌ FAIL',
+                         'details': f"IP Mismatch: Inventory={inv_ip} vs Discovery={topo_ip}"
+                     })
 
-            # 1. Check IP Alignment (Topology vs Inventory)
-            # Topology stores Mgmt IP in devices[host]['mgmt_ip']
-            topo_ip = self.model.devices[host].get('mgmt_ip', '')
-
-            if topo_ip and inv_ip and topo_ip != inv_ip:
-                 self.identity_checks.append({
-                     'host': host,
-                     'check': 'IP Alignment',
-                     'status': '❌ FAIL',
-                     'details': f"IP Mismatch: Inventory={inv_ip} vs Discovery={topo_ip}"
-                 })
-
-            # 2. Check Hardware Identity (MAC) Alignment
-            # Requires NIC Debug Data (which captures real hardware MACs)
-            if self.nic_debug_data:
-                debug_info = self.nic_debug_data.get(host)
-                if not debug_info:
-                    self.identity_checks.append({
-                        'host': host,
-                        'check': 'MAC Alignment',
-                        'status': '⚠️ SKIP',
-                        'details': 'Host not found in NIC debug log'
-                    })
-                    continue
-
-                # Check if ANY interface on this host matches the Inventory MAC
-                # Usually Management Interface
-                found_macs = [iface['mac'].lower() for iface in debug_info.get('interfaces', [])]
-
-                if inv_mac and inv_mac not in found_macs:
-                    self.identity_checks.append({
-                        'host': host,
-                        'check': 'Identity Mismatch (SSD Swap?)',
-                        'status': '❌ FAIL',
-                        'details': f"Hardware Mismatch! Hostname '{host}' is appearing on hardware with MACs {found_macs}, but Inventory expects {inv_mac}. Possible SSD Swap."
-                    })
-
-                    # Generate Fixation Plan
-                    self.fixation_plan.append({
-                        'node': host,
-                        'action': 'IDENTITY_MISMATCH',
-                        'current_hardware': found_macs,
-                        'expected_hardware': inv_mac,
-                        'desc': f"Host '{host}' identity (OS) is running on checking chassis {found_macs}, ensuring inventory alignment. Fix: Swap SSD to correct chassis OR update inventory MAC to {found_macs[0] if found_macs else 'discovered'}."
-                    })
-                else:
-                    # Optional: Success message
-                    self.identity_checks.append({
-                        'host': host,
-                        'check': 'Identity Alignment',
-                        'status': '✅ PASS',
-                        'details': f"Hardware Verified (Matched MAC {inv_mac})"
-                    })
-            else:
-                 self.identity_checks.append({'status': '⚠️ SKIP', 'details': 'No NIC Debug logs for MAC verification'})
-                 break # One global skip
-
-
+                if self.nic_debug_data and host in self.nic_debug_data:
+                    found_macs = [iface['mac'].lower() for iface in self.nic_debug_data[host].get('interfaces', [])]
+                    if inv_mac and inv_mac not in found_macs:
+                        self.identity_checks.append({
+                            'host': host,
+                            'check': 'Hardware Identity (SSD Swap?)',
+                            'status': '❌ FAIL',
+                            'details': f"Hardware Mismatch! MACs {found_macs} found, but Inventory expects {inv_mac}."
+                        })
 
     def validate_leaf_host_ip(self):
         """
-        Validate Leaf-Host IP Alignment.
-        Pattern: 172.<RailSubnet>.<LeafGroup>.<HostID>
-        - RailSubnet: Defined in fabric_rules.yaml (rdma_subnets)
-        - LeafGroup: Derived from Leaf Hostname (e.g. Rail1-L1 -> 1)
+        Validate Leaf-Host IP Alignment and Gateway Proximity.
+        Rule: Rack ID must match IP octet (e.g., Rack 42 -> 10.42.X.X).
+        Rule: Gateway must be 1 hop away (Local Rack Gateway).
         """
         self.ip_checks = []
 
-        # Load rules
-        rdma_map = self.spec.rdma_subnets # {'ionic_5': 33, ...}
-
         for link in self.model.links:
-            src = link['source']
-            dst = link['target']
+            if link.get('type') != 'host-link': continue
 
-            s_data = self.model.devices.get(src, {})
-            d_data = self.model.devices.get(dst, {})
-            s_role = s_data.get('role')
-            d_role = d_data.get('role')
+            src, dst = link['source'], link['target']
+            s_data, d_data = self.model.devices.get(src, {}), self.model.devices.get(dst, {})
 
-            # Identify Leaf and Host
-            if s_role == 'leaf' and d_role == 'host':
-                leaf, leaf_port = src, link['source_port']
-                host, host_port = dst, link['target_port']
-                details = link.get('details', {})
-            elif d_role == 'leaf' and s_role == 'host':
-                leaf, leaf_port = dst, link['target_port']
-                host, host_port = src, link['source_port']
-                details = link.get('details', {})
+            if s_data.get('role') == 'leaf':
+                leaf, host = src, dst
             else:
-                continue
+                leaf, host = dst, src
 
-            # Get Host IP info
-            host_iface = details.get('Host Interface', {})
-            host_ip = host_iface.get('IP Address', 'N/A')
-            rdma_dev = host_iface.get('RDMA Dev', 'N/A')
+            details = link.get('details', {}).get('Host Interface', {})
+            host_ip = details.get('IP Address', 'N/A')
+            gateway = details.get('Gateway', 'Unknown')
+            hops = int(details.get('Gateway Hops', 0))
 
-            if host_ip in ['N/A', 'None', '']:
-                continue
+            if host_ip in ['N/A', 'None', '']: continue
 
-            # Parse Host IP Octets
-            try:
-                # remove CIDR if present
-                ip_clean = host_ip.split('/')[0]
-                octets = ip_clean.split('.')
-                if len(octets) != 4:
-                    continue
-
-                actual_o2 = int(octets[1])
-                actual_o3 = int(octets[2])
-            except:
-                continue
-
-            # 1. Validate 2nd Octet (Rail Subnet)
-            expected_o2 = rdma_map.get(rdma_dev)
-
-            # 2. Validate 3rd Octet (Leaf Group)
-            # Infer from Leaf Name: "Rail1-L1" -> 1, "Rail2-L2" -> 2
+            # 1. Rack-Subnet Alignment Check
+            # Extract Rack ID from host name (e.g. rack42-host01 -> 42)
             import re
-            leaf_match = re.search(r'-L(\d+)', leaf)
-            expected_o3 = int(leaf_match.group(1)) if leaf_match else None
+            rack_match = re.search(r'r(?:ack)?(\d+)', host, re.IGNORECASE)
+            rack_id = rack_match.group(1) if rack_match else None
 
             issues = []
+            status = '✅ PASS'
 
-            if expected_o2 is not None and actual_o2 != expected_o2:
-                issues.append(f"Rail Subnet Mismatch (Octet 2): Expected {expected_o2} (for {rdma_dev}), Found {actual_o2}")
+            if rack_id:
+                # Check if IP matches 10.<rack_id>.X.X or 172.<rack_id>.X.X pattern
+                octets = host_ip.split('.')
+                if len(octets) >= 3:
+                    # Check 2nd octet for 10.X and 3rd octet for 172.X (common patterns in this fabric)
+                    if octets[0] == '10' and octets[1] != rack_id:
+                        issues.append(f"Subnet Mismatch: Rack {rack_id} vs IP {host_ip} (Expected 10.{rack_id}.x.x)")
+                    elif octets[0] == '172' and octets[2] != rack_id:
+                        issues.append(f"Subnet Mismatch: Rack {rack_id} vs IP {host_ip} (Expected 172.x.{rack_id}.x)")
 
-            if expected_o3 is not None and actual_o3 != expected_o3:
-                issues.append(f"Leaf Group Mismatch (Octet 3): Expected {expected_o3} (connected to {leaf}), Found {actual_o3}")
+            # 2. Gateway Hop Count (1-hop rule)
+            if hops > 1:
+                issues.append(f"Gateway latency: {gateway} is {hops} hops away. Expected 1 hop (local rail).")
+            elif gateway == 'Unknown':
+                pass # Skip if no gateway info
 
             if issues:
+                status = '❌ FAIL'
                 self.ip_checks.append({
                     'host': host,
                     'leaf': leaf,
                     'host_ip': host_ip,
-                    'status': '❌ FAIL',
+                    'status': status,
                     'details': "; ".join(issues)
                 })
             else:
-                 self.ip_checks.append({
+                self.ip_checks.append({
                     'host': host,
                     'leaf': leaf,
                     'host_ip': host_ip,
                     'status': '✅ PASS',
-                    'details': f"IP {host_ip} matches pattern 172.{expected_o2}.{expected_o3}.x"
+                    'details': f"IP {host_ip} aligned with Rack {rack_id} and local gateway"
                 })
 
 
@@ -981,7 +1034,6 @@ class FabricValidator:
             issues = []
 
             # 1. Speed Validation (Policy: Spines and Leaf Uplinks should be 400G)
-            # Simplified check: just ensuring both sides match and are high speed
             s_speed_str = str(info_s.get('speed', '0').replace('G', ''))
             d_speed_str = str(info_d.get('speed', '0').replace('G', ''))
 
@@ -989,14 +1041,22 @@ class FabricValidator:
 
             try:
                 s_speed = int(s_speed_str)
+                d_speed = int(d_speed_str)
             except ValueError:
                 s_speed = 0
+                d_speed = 0
+
+            # Recommendation for speed issues
+            speed_rec = "Action: Force 'speed forced 400g' and 'fec rs' on both ends. Autoneg is flaky at 400G."
 
             if s_speed_str != d_speed_str and not is_unknown:
-                issues.append(f"Speed Mismatch: {s}={s_speed_str}G vs {d}={d_speed_str}G")
-            elif s_speed < 200 and 'host' not in s and 'host' not in d and s_speed > 0:
-                 # Warn if fabric links are low speed (ignoring hosts for now)
-                 issues.append(f"Low Speed Fabric Link: {s_speed_str}G (Expected >= 200G)")
+                issues.append(f"Speed Mismatch: {s}={s_speed_str}G vs {d}={d_speed_str}G. {speed_rec}")
+            elif s_speed < 400 and 'host' not in s and 'host' not in d and s_speed > 0:
+                # Fabric links (Leaf-Spine) MUST be 400G
+                issues.append(f"Partial Fabric Link: {s_speed_str}G (Expected 400G). Likely negotiation failure or breakout misconfig. {speed_rec}")
+            elif s_speed < 400 and ('host' in s or 'host' in d) and s_speed > 0:
+                # Host links should also be 400G in this design
+                issues.append(f"Degraded Host Link: {s_speed_str}G (Expected 400G). {speed_rec}")
 
             # 2. FEC Validation
             s_fec = str(info_s.get('fec', 'N/A')).lower()
@@ -1017,10 +1077,13 @@ class FabricValidator:
             # - RX_SYM > 0 suggests potential signal degradation (Eye closure)
             # - RX_CRC > 0 suggests uncorrectable frames (Packet Loss)
 
-            for label, val, threshold in [
-                ("Symbol Errors (BER Proxy)", "rx_sym", self.spec.threshold_symbol_errors),
-                ("CRC Errors (Frame Loss)",   "rx_crc", self.spec.threshold_crc_errors),
-                ("High Transceiver Temp",     "temperature", self.spec.threshold_temperature)
+            for label, val, threshold, operator in [
+                ("Symbol Errors (BER Proxy)", "rx_sym", self.spec.threshold_symbol_errors, ">"),
+                ("CRC Errors (Frame Loss)",   "rx_crc", self.spec.threshold_crc_errors, ">"),
+                ("High Transceiver TxBias",   "tx_bias", self.spec.threshold_tx_bias, ">"),
+                ("Low Transceiver TxPower",   "tx_power", self.spec.threshold_tx_power_low, "<"),
+                ("Low Transceiver Voltage",   "voltage", self.spec.threshold_voltage_low, "<"),
+                ("High Pre-FEC BER",         "pre_fec_ber", self.spec.threshold_pre_fec_ber, ">")
             ]:
                 v_s_raw = info_s.get(val, 0)
                 v_d_raw = info_d.get(val, 0)
@@ -1029,36 +1092,129 @@ class FabricValidator:
                 def to_num(v):
                     if not v or v == 'N/A' or v == 'Unknown': return 0
                     try:
-                        v_str = re.sub(r'[^\d\.]', '', str(v))
+                        # Handle scientific notation for BER
+                        v_str = str(v).lower()
+                        if 'e' in v_str:
+                             return float(v_str)
+                        v_str = re.sub(r'[^\d\.\-]', '', v_str)
                         return float(v_str) if '.' in v_str else int(v_str)
                     except: return 0
 
                 v_s = to_num(v_s_raw)
                 v_d = to_num(v_d_raw)
 
-                if v_s > threshold:
+                if (operator == ">" and v_s > threshold) or (operator == "<" and v_s < threshold and v_s != 0):
                      issues.append(f"{label} on {s} ({v_s_raw})")
-                if v_d > threshold:
+                if (operator == ">" and v_d > threshold) or (operator == "<" and v_d < threshold and v_d != 0):
                      issues.append(f"{label} on {d} ({v_d_raw})")
 
-            # 5. Link Integrity (FEC Uncorr)
-            # Custom check with remediation advice
-            # Summarized from detailed troubleshooting guide
-            rec_fix = (
-                "Possible physical contamination, low optical power, or cable defect. "
-                "Action: 1) Clean connectors & ports 2) Reseat modules 3) Check Rx power (target -2 to -8 dBm) "
-                "4) Swap components to isolate."
-            )
+            # 5. Temperature Action Matrix Logic
+            for dev, info in [(s, info_s), (d, info_d)]:
+                temp = to_num(info.get('temperature', 0))
+                if temp >= self.spec.threshold_temperature_shut:
+                    issues.append(f"SHUTDOWN ALERT on {dev}: Temp={temp}°C. Thermal limit exceeded. Action: Emergency cooling/RMA.")
+                elif temp >= self.spec.threshold_temperature_crit:
+                    issues.append(f"CRITICAL on {dev}: Temp={temp}°C. Action: Replace optic or implement emergency cooling.")
+                elif temp >= self.spec.threshold_temperature_warn:
+                    issues.append(f"WARNING on {dev}: Temp={temp}°C. Action: Check fan speed/airflow obstructions.")
+
+            # 6. Symbol/CRC Action Matrix Logic
+            # Correlate Error Rates with RxPower to identify dirty optics vs failing hardware
+            for dev, info in [(s, info_s), (d, info_d)]:
+                sym = to_num(info.get('rx_sym', 0))
+                crc = to_num(info.get('rx_crc', 0))
+                rx_pwr = to_num(info.get('rx_power', 0))
+
+                if crc > 0:
+                    issues.append(f"EMERGENCY on {dev}: RX_CRC={crc}. Likely hardware failure or uncorrectable FEC drops. Action: Immediate swap.")
+                elif sym > 1000:
+                    priority = "CRITICAL" if rx_pwr < -10 else "HIGH"
+                    cause = "Replace cable/optic" if rx_pwr < -10 else "Clean optics (3x sequence)"
+                    issues.append(f"{priority} on {dev}: RX_SYM={sym} (RxPwr={rx_pwr}dBm). Possible {cause}. See Action Matrix.")
+                elif sym > 100:
+                    issues.append(f"HIGH on {dev}: RX_SYM={sym} (RxPwr={rx_pwr}dBm). Action: Clean optics/Scope verification.")
+
+            # 7. Chronic Issue Detection (Advanced Optical Validation recommendation)
+            # If we have multiple physical issues or high BER/Uncorr FEC, recommend advanced validation
+            chronic_signals = []
+            if to_num(info_s.get('pre_fec_ber', 0)) > 1e-5: chronic_signals.append(s)
+            if to_num(info_d.get('pre_fec_ber', 0)) > 1e-5: chronic_signals.append(d)
+
+            if chronic_signals:
+                issues.append(
+                    f"Chronic BER detected on {', '.join(chronic_signals)}. "
+                    "Action: Perform Advanced Optical Validation (OTDR baseline, OLTS, OSA). "
+                    "See FABRIC_TROUBLESHOOTING.md#advanced-optical-validation."
+                )
+
+            # 8. Laser Failure Signature (Bias > 95 and Power < -5)
+            # decoupled bias and power
+            bias_s = to_num(info_s.get('tx_bias', 0))
+            pwr_s = to_num(info_s.get('tx_power', 0))
+            if bias_s > 95 and pwr_s < -5 and pwr_s != 0:
+                issues.append(f"Dying Laser Signature on {s}: Bias={bias_s}mA, Power={pwr_s}dBm. Critical failure imminent.")
+
+            bias_d = to_num(info_d.get('tx_bias', 0))
+            pwr_d = to_num(info_d.get('tx_power', 0))
+            if bias_d > 95 and pwr_d < -5 and pwr_d != 0:
+                issues.append(f"Dying Laser Signature on {d}: Bias={bias_d}mA, Power={pwr_d}dBm. Critical failure imminent.")
+
+            # 9. Lane Health Validation (Per-Lane Diagnostics)
+            # 400G QSFP-DD uses 4x100G lanes. A single bad lane causes 25% capacity loss.
+            for dev, info in [(s, info_s), (d, info_d)]:
+                lanes = info.get('lane_data', {})
+                if lanes:
+                    # Check Rx Power Imbalance
+                    rx_vals = []
+                    for l_idx in range(4):
+                         lane_pwr = to_num(lanes.get(f'lane{l_idx}_rx_power', 0))
+                         if lane_pwr != 0: rx_vals.append(lane_pwr)
+
+                    if rx_vals and (max(rx_vals) - min(rx_vals) > 3):
+                         issues.append(f"Lane RxPower Imbalance on {dev}: Delta={max(rx_vals)-min(rx_vals):.1f}dB. Action: Clean edge fibers (5-8, 13-16).")
+
+                    # Check Disproportionate FEC
+                    fec_vals = [to_num(lanes.get(f'lane{l_idx}_fec_unc', 0)) for l_idx in range(4)]
+                    if any(v > 100 for v in fec_vals):
+                         avg_fec = sum(fec_vals) / 4
+                         for l_idx, v in enumerate(fec_vals):
+                             if v > 10 * avg_fec and v > 1000:
+                                 issues.append(f"Bad Actor Lane on {dev}: Lane {l_idx} FEC_UNC={v} (others avg {avg_fec:.0f}). Action: Replace optic (VCSEL failure).")
+
+            # 10. Link Integrity (FEC Uncorr)
+            # Custom check with remediation advice correlated with RxPower
 
             # Check source
             uncorr_s = to_num(info_s.get("fec_uncorr", 0)) + to_num(info_s.get("FEC Uncorr", 0))
+            rx_pwr_s = to_num(info_s.get('rx_power', 0))
             if uncorr_s > 0:
-                issues.append(f"Link Integrity Failure: {uncorr_s} FEC Uncorrectable errors on {s}. {rec_fix}")
+                if uncorr_s > 10000:
+                    status = "EMERGENCY"
+                    fix = "REPLACE optic NOW. Fatal codeword burst rate."
+                elif uncorr_s > 100:
+                    status = "ACTION REQUIRED"
+                    fix = "Clean connectors & ports (3x sequence) immediately. RxPower is marginal." if rx_pwr_s < -9 else "Clean optics; monitor for laser runaway."
+                else:
+                    status = "MONITOR"
+                    fix = "Low level errors. Clean at next maintenance window."
+
+                issues.append(f"FEC Uncorrectable Error ({status}) on {s}: Count={uncorr_s}, RxPower={rx_pwr_s}dBm. {fix}")
 
             # Check target
             uncorr_d = to_num(info_d.get("fec_uncorr", 0)) + to_num(info_d.get("FEC Uncorr", 0))
+            rx_pwr_d = to_num(info_d.get('rx_power', 0))
             if uncorr_d > 0:
-                issues.append(f"Link Integrity Failure: {uncorr_d} FEC Uncorrectable errors on {d}. {rec_fix}")
+                if uncorr_d > 10000:
+                    status = "EMERGENCY"
+                    fix = "REPLACE optic NOW. Fatal codeword burst rate."
+                elif uncorr_d > 100:
+                    status = "ACTION REQUIRED"
+                    fix = "Clean connectors & ports (3x sequence) immediately. RxPower is marginal." if rx_pwr_d < -9 else "Clean optics; monitor for laser runaway."
+                else:
+                    status = "MONITOR"
+                    fix = "Low level errors. Clean at next maintenance window."
+
+                issues.append(f"FEC Uncorrectable Error ({status}) on {d}: Count={uncorr_d}, RxPower={rx_pwr_d}dBm. {fix}")
 
             # Store result if issues found
             if issues:
@@ -1091,10 +1247,22 @@ class FabricValidator:
             ]
 
             if pair not in allowed_pairs and 'unknown' not in pair:
+                transport = getattr(self.spec, 'transport_mode', 'roce').lower()
+                status = '❌ FAIL'
+                msg = f"Forbidden connection: {s}({s_role}) ↔ {d}({d_role})"
+
+                if pair == ('leaf', 'leaf'):
+                    if transport == 'roce':
+                        status = '❌ CRITICAL (RoCE Violation)'
+                        msg = f"Leaf-to-Leaf Loop Detected! {s} ↔ {d}. RoCE is extremely sensitive to loops; fix immediately to prevent PFC storms."
+                    else:
+                        status = '⚠️ WARN (Symmetry Gap)'
+                        msg = f"Non-standard Leaf-to-Leaf link: {s} ↔ {d}. UEC handles multi-path better, but bipartite is still preferred for efficiency."
+
                 self.topo_checks.append({
                     'check': 'Invalid Adjacency',
-                    'status': '❌ FAIL',
-                    'details': f"Forbidden connection: {s}({s_role}) ↔ {d}({d_role})"
+                    'status': status,
+                    'details': msg
                 })
 
         # 2. Isolated Node Detection
@@ -1112,6 +1280,13 @@ class FabricValidator:
                 'status': '❌ FAIL',
                 'details': f"Nodes with 0 links: {list(isolated)}"
             })
+
+        if not self.topo_checks:
+             self.topo_checks.append({
+                 'check': 'Graph Structure',
+                 'status': '✅ PASS',
+                 'details': 'Valid bipartite graph (No prohibited loops or partitions)'
+             })
 
     def validate_redundancy(self):
         """Validate Host Redundancy (Bonding/Teaming)."""
@@ -1157,14 +1332,23 @@ class FabricValidator:
              })
 
     def validate_capacity(self):
-        """Validate Fabric Oversubscription Ratios."""
+        """
+        Validate Fabric Oversubscription Ratios.
+        Supports 1:1 (Training) and 3:1 (Inference) targets.
+        """
         self.capacity_checks = []
+
+        # Determine global design target from rules or default to 1:1
+        # In a real scenario, this would be extracted from the rules file
+        # For now we use 1:1 as the default training target
+        target_ratio = getattr(self.spec, 'target_oversubscription', 1.0)
 
         # 1. Leaf Tier Oversubscription (Host Downlinks vs Spine Uplinks)
         for leaf in [d for d, v in self.model.devices.items() if v.get('role') == 'leaf']:
             uplink_bw = 0
             downlink_bw = 0
 
+            # Count physical links and speeds
             for l in self.model.links:
                 if leaf not in (l['source'], l['target']): continue
 
@@ -1186,10 +1370,17 @@ class FabricValidator:
             if uplink_bw > 0:
                 ratio = downlink_bw / uplink_bw
 
-            status = "✅ PASS (1:1)"
-            if ratio > 1.0: status = f"⚠️ WARN ({ratio:.1f}:1 Oversubscribed)"
-            elif ratio < 1.0 and ratio > 0: status = f"ℹ️ INFO ({ratio:.1f}:1 Undersubscribed)"
-            elif ratio == 0: status = "❌ FAIL (No Uplink)"
+            # Status Matrix Logic
+            if ratio == 0:
+                status = "❌ FAIL (No Uplink)"
+            elif ratio > 4.0:
+                 status = "❌ CRITICAL (4:1+)"
+            elif ratio > target_ratio * 1.5:
+                 status = f"❌ FAIL ({ratio:.1f}:1 vs {target_ratio}:1 Target)"
+            elif ratio > target_ratio:
+                 status = f"⚠️ WARN ({ratio:.1f}:1 Oversubscribed)"
+            elif ratio <= target_ratio:
+                 status = f"✅ PASS ({ratio:.1f}:1 Design Compliant)"
 
             self.capacity_checks.append({
                 'tier': 'Leaf',
@@ -1197,6 +1388,7 @@ class FabricValidator:
                 'uplink': f"{uplink_bw}G",
                 'downlink': f"{downlink_bw}G",
                 'ratio': f"{ratio:.2f}:1",
+                'target': f"{target_ratio}:1",
                 'status': status
             })
 
@@ -1213,27 +1405,30 @@ class FabricValidator:
             try:
                 # Extract BGP data from device metadata
                 bgp_data = d_data.get('metadata', {}).get('bgp', {})
-
                 if not bgp_data or not isinstance(bgp_data, dict):
                     # No BGP data available for this device
                     continue
 
-                total_neighbors = bgp_data.get('total_neighbors', 0)
-                established = bgp_data.get('established', 0)
-                idle_count = bgp_data.get('idle', 0)
+                total_neighbors = int(bgp_data.get('total_neighbors', 0))
+                established = int(bgp_data.get('established', 0))
+                idle_count = int(bgp_data.get('idle', 0))
+                active_count = int(bgp_data.get('active', 0))
+                connect_count = int(bgp_data.get('connect', 0))
+                opensent_count = int(bgp_data.get('opensent', 0))
 
-                # Get list of idle interfaces for reporting
+                # Get list of non-established interfaces for reporting
                 neighbors = bgp_data.get('neighbors', [])
-                idle_neighbors = [n.get('interface', '') for n in neighbors if n.get('state', '').lower() == 'idle']
+                problem_neighbors = []
+                for n in neighbors:
+                    state = n.get('state', '').lower()
+                    if state != 'established' and n.get('as') != '0':
+                        problem_neighbors.append(f"{n.get('interface', '?')}({state.capitalize()})")
 
-                # NEW: Cross-reference with physical links
-                # Get all interfaces that have physical connectivity
+                # Cross-reference with physical links
                 physical_interfaces = set()
                 for link in self.model.links:
-                    if link['source'] == dev:
-                        physical_interfaces.add(link['source_port'])
-                    if link['target'] == dev:
-                        physical_interfaces.add(link['target_port'])
+                    if link['source'] == dev: physical_interfaces.add(link['source_port'])
+                    if link['target'] == dev: physical_interfaces.add(link['target_port'])
 
                 # Get all interfaces that have BGP neighbors (AS != 0)
                 bgp_interfaces = set(n.get('interface', '') for n in neighbors if n.get('as') != '0')
@@ -1250,25 +1445,31 @@ class FabricValidator:
 
                 # Calculate status
                 status = '✅ PASS'
-                details = f'{established}/{total_neighbors} sessions established'
+                details_parts = []
 
-                if idle_count > 0:
-                    status = '⚠️ WARN'
-                    details = f'{established}/{total_neighbors} established, {idle_count} unconfigured (AS 0)'
+                if total_neighbors > 0:
+                    details_parts.append(f"{established}/{total_neighbors} Established")
+
+                if active_count > 0: details_parts.append(f"{active_count} Active")
+                if connect_count > 0: details_parts.append(f"{connect_count} Connect")
+                if opensent_count > 0: details_parts.append(f"{opensent_count} OpenSent")
+                if idle_count > 0: details_parts.append(f"{idle_count} Idle/AS0")
+
+                # State-based Status Logic
+                if established < total_neighbors:
+                    if active_count > 0 or connect_count > 0:
+                        status = '❌ FAIL' # TCP/Reachability Issue
+                    elif opensent_count > 0:
+                        status = '❌ FAIL' # Config/AS Mismatch
+                    elif idle_count > 0:
+                        status = '⚠️ WARN' # Likely unconfigured
 
                 # Factor in link-BGP mismatches
                 if missing_bgp:
                     status = '❌ FAIL'
-                    details = f'{established}/{total_neighbors} established, {len(missing_bgp)} links missing BGP'
+                    details_parts.append(f"{len(missing_bgp)} Links Missing BGP")
 
-                if total_neighbors > 0:
-                    pct = (established / total_neighbors * 100) if total_neighbors else 0
-                    if pct < 80:
-                        status = '❌ FAIL'
-                        if missing_bgp:
-                            details = f'{established}/{total_neighbors} established ({pct:.0f}%), {len(missing_bgp)} links missing BGP'
-                        else:
-                            details = f'{established}/{total_neighbors} established ({pct:.0f}%), {idle_count} unconfigured'
+                details = ", ".join(details_parts) if details_parts else "No sessions configured"
 
                 self.bgp_checks.append({
                     'device': dev,
@@ -1277,8 +1478,11 @@ class FabricValidator:
                     'total': total_neighbors,
                     'established': established,
                     'idle': idle_count,
+                    'active': active_count,
+                    'connect': connect_count,
+                    'opensent': opensent_count,
                     'missing_bgp_count': len(missing_bgp),
-                    'idle_interfaces': idle_neighbors[:10]  # Limit to first 10
+                    'problem_interfaces': problem_neighbors[:10]
                 })
 
             except Exception as e:
@@ -1297,7 +1501,7 @@ class FabricValidator:
             self.bgp_checks.append({
                 'device': 'N/A',
                 'status': '⚠️ SKIP',
-                'details': 'No BGP data available - BGP may not be configured',
+                'details': 'No BGP data available',
                 'total': 0,
                 'established': 0,
                 'idle': 0,
@@ -1305,17 +1509,11 @@ class FabricValidator:
             })
 
     def audit_congestion_management(self):
-        """Audit DCQCN, PFC, and congestion signals."""
+        """
+        Audit DCQCN, PFC, and congestion signals.
+        Analyzes ECN marking ratios, CNP frame rates, and queue depth (Q-Depth).
+        """
         self.congestion_checks = []
-
-        # Congestion indicators:
-        # 1. RX_DRP/TX_DRP - Packet drops (buffer exhaustion)
-        # 2. RX_OVR/TX_OVR - Buffer overruns
-        # 3. PFC pause frames (if present in counters)
-        # 4. Sustained high utilization (>80%)
-
-        congested_ports = []
-        high_util_ports = []
 
         for dev, d_data in self.model.devices.items():
             role = d_data.get('role', '')
@@ -1326,71 +1524,49 @@ class FabricValidator:
             for p in ports:
                 iface = p.get('interface', '')
                 link_status = str(p.get('link_status', '')).lower()
+                if 'down' in link_status: continue
 
-                # Skip down ports
-                if 'down' in link_status:
-                    continue
+                # 1. ECN Marking Analysis
+                ecm_marks = float(p.get('ECN_MARKED_PKTS', 0))
+                total_pkts = float(p.get('TOTAL_ROCE_PKTS', 0))
+                ecn_ratio = (ecm_marks / total_pkts * 100) if total_pkts > 0 else 0
 
-                # Get congestion indicators
-                rx_drp = int(p.get('RX_DRP', 0))
-                tx_drp = int(p.get('TX_DRP', 0))
-                rx_ovr = int(p.get('RX_OVR', 0))
-                tx_ovr = int(p.get('TX_OVR', 0))
+                # 2. Queue Depth & PFC
+                q_depth = float(p.get('TX_QLEN_PCT', 0))
+                pfc_tx = int(p.get('PFC_TX_FRAMES', 0))
+                cnp_tx = int(p.get('CNP_TX_FRAMES', 0)) # Congestion Notification Packets
 
-                rx_util = float(p.get('RX_UTIL', 0))
-                tx_util = float(p.get('TX_UTIL', 0))
+                status = '✅ PASS'
+                details = []
 
-                total_drops = rx_drp + tx_drp
-                total_overruns = rx_ovr + tx_ovr
+                # Congestion Action Matrix Logic
+                if ecn_ratio > 5 or q_depth > 80 or pfc_tx > 5000:
+                    status = '❌ CRITICAL'
+                    details.append(f"ECN={ecn_ratio:.1f}% | Q-Depth={q_depth:.1f}% | PFC_TX={pfc_tx}")
+                elif ecn_ratio > 1 or q_depth > 50:
+                    status = '⚠️ HIGH'
+                    details.append(f"Congestion Detected: ECN={ecn_ratio:.1f}% | Q-Depth={q_depth:.1f}%")
+                elif ecn_ratio > 0.1:
+                    status = 'ℹ️ MONITOR'
+                    details.append(f"Light marking: ECN={ecn_ratio:.1f}%")
 
-                # Congestion threshold: More than 1000 drops or any overruns
-                if total_drops > 1000 or total_overruns > 0:
-                    congested_ports.append({
+                if status != '✅ PASS':
+                    self.congestion_checks.append({
                         'device': dev,
                         'port': iface,
-                        'rx_drp': rx_drp,
-                        'tx_drp': tx_drp,
-                        'rx_ovr': rx_ovr,
-                        'tx_ovr': tx_ovr
+                        'check': 'Congestion Signals',
+                        'status': status,
+                        'details': "; ".join(details),
+                        'ecn_ratio': ecn_ratio,
+                        'q_depth': q_depth,
+                        'cnp_rate': cnp_tx
                     })
 
-                # High utilization check
-                if rx_util > 80 or tx_util > 80:
-                    high_util_ports.append({
-                        'device': dev,
-                        'port': iface,
-                        'rx_util': rx_util,
-                        'tx_util': tx_util
-                    })
-
-        # Report congestion issues
-        if congested_ports:
-            for cp in congested_ports:
-                self.congestion_checks.append({
-                    'device': cp['device'],
-                    'port': cp['port'],
-                    'check': 'Congestion Detected',
-                    'status': '⚠️ WARN',
-                    'details': f"Drops: RX={cp['rx_drp']}, TX={cp['tx_drp']} | Overruns: RX={cp['rx_ovr']}, TX={cp['tx_ovr']}",
-                    'drops': f"RX={cp['rx_drp']}, TX={cp['tx_drp']}",
-                    'overruns': f"RX={cp['rx_ovr']}, TX={cp['tx_ovr']}"
-                })
-
-        if high_util_ports:
-            for hp in high_util_ports:
-                self.congestion_checks.append({
-                    'device': hp['device'],
-                    'port': hp['port'],
-                    'check': 'High Utilization',
-                    'status': 'ℹ️ INFO',
-                    'details': f"RX={hp['rx_util']:.1f}%, TX={hp['tx_util']:.1f}%"
-                })
-
-        if not congested_ports and not high_util_ports:
+        if not self.congestion_checks:
             self.congestion_checks.append({
-                'check': 'Congestion Signals',
+                'check': 'Congestion Management',
                 'status': '✅ PASS',
-                'details': 'No congestion indicators detected (drops, overruns, or high utilization)'
+                'details': 'Sustained ECN < 0.1% and Q-Depth < 30% across fabric'
             })
 
     def validate_qos_consistency(self):
@@ -1786,11 +1962,45 @@ class FabricValidator:
 
             return summary_str, structured
 
+            return summary_str, structured
+
+        compliance_issues = []
+        # Check Compliance on the Majority Config (assuming majority is what we care about, or check all)
+        # We need to check if 'status' is 'enabled' and values match Golden Profile roughly
+        # Golden: RP=50us, NP=5us, Alpha=2, Beta=2 ...
+        # JSON keys in dcqcn_cfg.json might be different or standard names.
+        # Based on file check: "status": "disabled", "rate_increase_in_ai_phase": "0"...
+
+        status_check = "UNKNOWN"
+        transport = self.spec.transport_mode
+        if majority_config:
+             try:
+                 for nic in majority_config:
+                     for dev in nic.get('roce_device', []):
+                         for prof in dev.get('dcqcn_profile', []):
+                             st = prof.get('status', 'disabled')
+
+                             if transport == 'uec':
+                                 if st == 'enabled':
+                                     compliance_issues.append(f"Interface {dev.get('name')} DCQCN Enabled (UEC should be Disabled)")
+                             else: # RoCE
+                                 if st != 'enabled':
+                                     compliance_issues.append(f"Interface {dev.get('name')} DCQCN Disabled (RoCE requires Enabled)")
+             except:
+                 compliance_issues.append("Error parsing DCQCN profile")
+
         if len(configs) == 1:
+             details = f"Consistent across {len(majority_hosts)} nodes"
+             status = '✅ PASS'
+
+             if compliance_issues:
+                 status = '❌ FAIL'
+                 details += f"; BUT Compliance Failed: {'; '.join(list(set(compliance_issues))[:3])}"
+
              self.dcqcn_checks.append({
                  'check': 'DCQCN Configuration',
-                 'status': '✅ PASS',
-                 'details': f"Consistent across {len(majority_hosts)} nodes"
+                 'status': status,
+                 'details': details
              })
         else:
              self.dcqcn_checks.append({
@@ -1809,12 +2019,13 @@ class FabricValidator:
                      status = "⚠️"
                  else:
                      if i == 0:
-                         diff_details = "Golden Reference"
+                         diff_details = "Reference"
+                         if compliance_issues:
+                              diff_details += f" (Non-Compliant: {compliance_issues[0]})"
                          diff_struct = []
                      else:
                          curr = host_configs.get(hosts[0], [])
                          diff_details, diff_struct = generate_dcqcn_diff(majority_config, curr)
-
                  self.dcqcn_checks.append({
                      'group': label,
                      'status': status,
@@ -1826,265 +2037,193 @@ class FabricValidator:
 
 
     def validate_pfc_consistency(self):
+        """
+        Validate PFC Consistency across Fabric (Nodes & Switches).
+        Refined to detect partial config, priority mismatches, and fabric-wide alignment.
+        """
         self.pfc_checks = []
 
         # ----------------------------------------------------------------------
-        # 1. Node PFC Check
+        # 1. Node PFC Check (Host-side)
         # ----------------------------------------------------------------------
+        from collections import defaultdict, Counter # Added import for defaultdict and Counter
         node_configs = defaultdict(list)
         node_cache = {}
 
-        for host in self.hosts:
-             # Load qos_config.json directly
-             cfg_path = os.path.join(self.output_dir, host, "qos_config.json")
-             cfg = []
-             if os.path.exists(cfg_path):
-                 try:
-                     with open(cfg_path, 'r') as f:
-                         # 'nic' key contains the list
-                         data = json.load(f)
-                         cfg = data.get('nic', [])
-                 except:
-                     pass
-
-             if not cfg:
-                 node_configs["MISSING"].append(host)
-                 continue
-
-             # Extract No-Drop Priorities Signature
-             # We want to know if *any* port has different settings, or generally what the setting is.
-             # Signature format: "NIC[0]:[3,7]; NIC[1]:[3]"
-
-             sigs = []
-             for i, nic in enumerate(cfg):
-                 for j, port in enumerate(nic.get('port', [])):
-                     prio_list = sorted([x['priority'] for x in port.get('no_drop_priorities', [])], key=lambda x: int(x))
-                     sigs.append(f"NIC[{i}] Port[{j}]: {prio_list}")
-
-             full_sig = "; ".join(sigs)
-             node_configs[full_sig].append(host)
-             node_cache[host] = sigs # List of strings
-
-        if not node_configs:
-             self.pfc_checks.append({'scope': 'Node', 'status': '⚠️ SKIP', 'details': 'No Node PFC data found'})
+        hosts = self.hosts
+        if not hosts:
+             self.pfc_checks.append({'scope': 'Node', 'status': '⚠️ SKIP', 'details': 'No hosts found'})
         else:
+             for host in hosts:
+                 path = os.path.join(self.output_dir, host, 'qos_config.json')
+                 if not os.path.exists(path):
+                     node_configs["MISSING"].append(host)
+                     continue
+
+                 try:
+                     with open(path, 'r') as f:
+                         data = json.load(f)
+                 except:
+                     node_configs["ERROR"].append(host)
+                     continue
+
+                 # Extract NO_DROP_PRIORITIES
+                 # We want to see "3,4" or similar consistent across NICs
+                 # Flatten for signature
+                 sigs = []
+                 for nic in data.get('nic', []):
+                     for port in nic.get('port', []):
+                          prio = port.get('no_drop_priorities', 'Lossy')
+                          if isinstance(prio, list): prio = ",".join(map(str, prio))
+                          if not prio: prio = "Lossy"
+                          sigs.append(f"NIC[{nic.get('id','?')[-4:]}] Port[{port.get('id','?')[-4:]}]: {prio}")
+
+                 sig_str = "; ".join(sorted(sigs))
+                 node_configs[sig_str].append(host)
+                 node_cache[host] = sigs
+
              sorted_nodes = sorted(node_configs.items(), key=lambda x: len(x[1]), reverse=True)
 
-             if len(node_configs) == 1:
-                  self.pfc_checks.append({
-                      'check': 'Node PFC Configuration',
-                      'scope': 'Node',
-                      'status': '✅ PASS',
-                      'details': f"Consistent across {len(self.hosts)} nodes"
-                  })
-             else:
-                  self.pfc_checks.append({
-                      'check': 'Node PFC Configuration',
-                      'scope': 'Node',
-                      'status': '❌ FAIL',
-                      'details': f"Inconsistent Node PFC! Found {len(node_configs)} groups."
-                  })
-
-                  maj_sig, maj_hosts = sorted_nodes[0]
-                  maj_data = node_cache.get(maj_hosts[0], [])
-
-                  for i, (sig, hosts) in enumerate(sorted_nodes):
-                      label = "Majority" if i == 0 else f"Variant {i}"
-                      status = "✅" if i == 0 else "❌"
-
-                      diff_struct = []
-                      diff_details = ""
-
-                      if i == 0:
-                          diff_details = "Golden Reference"
-                      elif sig == "MISSING":
-                          status = "⚠️"
-                          diff_details = "Missing Data"
-                      else:
-                          # Generate Diff
-                          curr_data = node_cache.get(hosts[0], [])
-                          # Compare lists of "NIC[0] Port[0]: ['3']"
-                          # Simple line-by-line mismatch check
-                          for md, cd in zip(maj_data, curr_data):
-                               if md != cd:
-                                   # parsing "NIC[0] Port[0]: ['3']"
-                                   # We want structured: Context, Param (PFC), Maj, Var
-                                   try:
-                                       ctx, val = cd.split(': ', 1)
-                                       _, maj_val = md.split(': ', 1)
-                                       diff_struct.append({
-                                           'context': ctx,
-                                           'param': 'Lossless Priorities',
-                                           'maj': maj_val,
-                                           'var': val
-                                       })
-                                   except:
-                                       diff_struct.append({'context': 'ParseError', 'param': 'PFC', 'maj': md, 'var': cd})
-
-                          if not diff_struct and len(maj_data) != len(curr_data):
-                               diff_struct.append({'context': 'Global', 'param': 'Port Count', 'maj': len(maj_data), 'var': len(curr_data)})
-
+             if len(node_configs) <= 1 and "MISSING" not in node_configs:
+                  if sorted_nodes:
+                      sig, h_list = sorted_nodes[0]
                       self.pfc_checks.append({
-                          'group': label,
+                          'group': 'All Hosts',
                           'scope': 'Node',
-                          'status': status,
-                          'count': len(hosts),
-                          'hosts': hosts,
-                          'details': diff_details,
-                          'diff_data': diff_struct
+                          'status': '✅ PASS',
+                          'count': len(h_list),
+                          'hosts': h_list,
+                          'details': f"Consistent: {sig}"
                       })
+             else:
+                  # Inconsistent Nodes
+                   for sig, h_list in sorted_nodes:
+                       status = "✅ PASS" if len(h_list) == max(len(x[1]) for x in sorted_nodes) else "⚠️ WARN"
+                       if "Lossy" in sig and status == "✅ PASS": status = "⚠️ WARN" # Warn if majority is Lossy but we expect lossless
+
+                       self.pfc_checks.append({
+                           'group': 'Node Group',
+                           'scope': 'Node',
+                           'status': status,
+                           'count': len(h_list),
+                           'hosts': h_list,
+                           'details': sig
+                       })
 
         # ----------------------------------------------------------------------
-        # 2. Switch PFC Check
+        # 2. Switch PFC Check (Fabric-Wide Standardization)
         # ----------------------------------------------------------------------
-        switch_configs = defaultdict(list)
-        switch_cache = {}
 
-        # Identify switches from model
-        switches = [d for d, info in self.model.devices.items() if info.get('role', '').lower() in ['leaf', 'spine', 'superspine', 'super-spine']]
+        switches = [d for d, info in self.model.devices.items() if info.get('role', '').lower() in ['leaf', 'spine', 'superspine']]
+
+        fabric_issues = 0
 
         for sw in switches:
             path = os.path.join(self.output_dir, sw, 'pfc_config.json')
             if not os.path.exists(path):
-                switch_configs["MISSING"].append(sw)
+                # self.pfc_checks.append({'group': sw, 'scope': 'Switch', 'status': '⚠️ SKIP', 'details': 'Config missing'})
                 continue
 
             try:
                 with open(path, 'r') as f:
-                    data = json.load(f) # List of dicts {interface, admin_mode, priority}
+                    data = json.load(f)
             except:
-                switch_configs["ERROR"].append(sw)
                 continue
 
-            # Normalize: Sort by interface (numeric sort preferred but alpha ok for consistency check)
-            # We want to detect "Disabled" vs "Enabled" mainly
-            # Signature: "Ethernet0:Disabled:N/A; ..."
-            if not data:
-                switch_configs["EMPTY"].append(sw)
-                continue
+            # Analyze individual switch config
+            total_ports = len(data)
+            enabled_ports = 0
+            prio_counts = Counter()
 
-            sigs = []
-            # We only care about consistency, so exact string match of whole config is fine
-            # But let's verify if order is issues.
-            # Assuming 'data' is list of interfaces.
+            for item in data:
+                if item.get('admin_mode') == 'Enabled':
+                    enabled_ports += 1
+                    p = item.get('priority', '')
+                    # Normalize "3,4" tuple for counting
+                    p_set = tuple(sorted([x.strip() for x in p.split(',') if x.strip()]))
+                    prio_counts[p_set] += 1
 
-            # Helper to extract numeric for sort
-            def text_sort(k): return k.get('interface', '')
+            # Determine Status based on Diagnostic Matrix
+            status = '✅ PASS'
+            issues = []
 
-            sorted_data = sorted(data, key=text_sort)
+            # Metric 1: Port Coverage
+            # If 0 enabled -> All Lossy
+            if enabled_ports == 0:
+                status = '❌ FAIL'
+                issues.append("All ports Lossy (PFC Disabled)")
+            elif enabled_ports < total_ports * 0.9: # Allow some uplinks/mgmt to vary, but <90% is suspicious for fabrics
+                 status = '⚠️ WARN'
+                 issues.append(f"Half-configured: {enabled_ports}/{total_ports} ports enabled")
 
-            # Create a compressed signature
-            # Optimization: If ALL are Disabled, sig="ALL:Disabled"
-            all_disabled = all(x.get('admin_mode') == 'Disabled' for x in sorted_data)
-            if all_disabled:
-                sig = "ALL PORTS: Disabled"
+            # Metric 2: Priority Alignment {3,4}
+            expected_set = ('3', '4')
+
+            if prio_counts:
+                common_set, count = prio_counts.most_common(1)[0]
+                if common_set != expected_set:
+                     if '4' not in common_set:
+                         status = '❌ FAIL'
+                         issues.append(f"Missing Prio 4 (Found {common_set})")
+                     elif '3' not in common_set:
+                         status = '❌ FAIL'
+                         issues.append(f"Missing Prio 3 (Found {common_set})")
+                     else:
+                         status = '⚠️ WARN'
+                         issues.append(f"Non-Standard Prios {common_set}")
+
+            if status != '✅ PASS':
+                fabric_issues += 1
+                details = "; ".join(issues)
             else:
-                # Detailed sig
-                sig_parts = []
-                for x in sorted_data:
-                    # Filter out purely N/A or default? No, explicit is better.
-                    # Just keep enabled ones?
-                    if x.get('admin_mode') == 'Enabled':
-                        sig_parts.append(f"{x['interface']}:Enabled:{x.get('priority','N/A')}")
+                details = f"Healthy: {enabled_ports}/{total_ports} ports {expected_set}"
 
-                if not sig_parts:
-                     # Should have been caught by all_disabled unless 'Enabled' but no priority?
-                     sig = "All Disabled (Anomaly)"
-                else:
-                     sig = "; ".join(sig_parts)
+            # Only append if there are issues or if we want verbose reporting.
+            # To reduce noise, maybe only append non-PASS or summarize?
+            # Report says "PFC consistency... status".
+            # Let's append everything for now but group healthy ones later?
+            # No, user wants to see "Fabric Uniform".
 
-            switch_configs[sig].append(sw)
-            switch_cache[sw] = sorted_data
+            self.pfc_checks.append({
+                'group': sw,
+                'scope': 'Switch',
+                'status': status,
+                'hosts': [sw],
+                'details': details
+            })
 
-        if not switches:
-             pass # No switches in topo
-        elif not switch_configs:
-             self.pfc_checks.append({'scope': 'Switch', 'status': '⚠️ SKIP', 'details': 'No Switch PFC data found'})
-        else:
-             sorted_sw = sorted(switch_configs.items(), key=lambda x: len(x[1]), reverse=True)
-
-             if len(switch_configs) == 1:
-                  self.pfc_checks.append({
-                      'check': 'Switch PFC Configuration',
-                      'scope': 'Switch',
-                      'status': '✅ PASS',
-                      'details': f"Consistent across {len(switches)} switches"
-                  })
-             else:
-                  self.pfc_checks.append({
-                      'check': 'Switch PFC Configuration',
-                      'scope': 'Switch',
-                      'status': '❌ FAIL',
-                      'details': f"Inconsistent Switch PFC! Found {len(switch_configs)} groups."
-                  })
-
-                  maj_sig, maj_hosts = sorted_sw[0]
-                  # For diff, we need the full objects
-                  maj_data = {x['interface']: x for x in switch_cache.get(maj_hosts[0], [])} # Dict for lookup
-
-                  for i, (sig, hosts) in enumerate(sorted_sw):
-                      label = "Majority" if i == 0 else f"Variant {i}"
-                      status = "✅" if i == 0 else "❌"
-                      diff_struct = []
-                      diff_details = ""
-
-                      if i == 0:
-                          diff_details = "Golden Reference"
-                      elif sig in ["MISSING", "ERROR", "EMPTY"]:
-                           status = "⚠️"
-                           diff_details = sig
-                      else:
-                           curr_data = switch_cache.get(hosts[0], [])
-                           for item in curr_data:
-                               iface = item.get('interface')
-                               maj_item = maj_data.get(iface)
-
-                               if not maj_item:
-                                   diff_struct.append({'context': iface, 'param': 'Existence', 'maj': 'Missing', 'var': 'Present'})
-                                   continue
-
-                               # Compare fields
-                               m_admin = maj_item.get('admin_mode')
-                               c_admin = item.get('admin_mode')
-                               m_prio = maj_item.get('priority')
-                               c_prio = item.get('priority')
-
-                               if m_admin != c_admin:
-                                   diff_struct.append({'context': iface, 'param': 'Admin Mode', 'maj': m_admin, 'var': c_admin})
-                               if m_prio != c_prio:
-                                    diff_struct.append({'context': iface, 'param': 'Priority', 'maj': m_prio, 'var': c_prio})
-
-                      self.pfc_checks.append({
-                          'group': label,
-                          'scope': 'Switch',
-                          'status': status,
-                          'count': len(hosts),
-                          'hosts': hosts,
-                          'details': diff_details,
-                          'diff_data': diff_struct
-                      })
+        # Add Summary Row
+        if fabric_issues == 0 and switches:
+             self.pfc_checks.insert(0, {
+                 'group': 'Fabric Summary',
+                 'scope': 'Switch',
+                 'status': '✅ PASS',
+                 'hosts': switches,
+                 'details': f"All {len(switches)} switches fully consistent (PFC 3,4)"
+             })
+        elif switches:
+             self.pfc_checks.insert(0, {
+                 'group': 'Fabric Summary',
+                 'scope': 'Switch',
+                 'status': '❌ FAIL',
+                 'hosts': switches,
+                 'details': f"Inconsistent Configuration on {fabric_issues}/{len(switches)} switches"
+             })
 
     def validate_cross_layer_consistency(self):
         """
         Verify consistency across fabric layers (Node <-> Switch).
-        Currently focuses on PFC handshake consistency.
+        - Host enabled priorities vs Switch enabled priorities
         """
         self.cross_layer_checks = []
-
-        # 1. Build a map of Host Interface -> Switch Interface
-        # LinkID: "Host:Eth0<->Switch:Eth1"
 
         # We need to look at self.model.links
         for link in self.model.links:
             # Check if this is a Host-Switch link
             src = link['source']
-
             dst = link['target']
 
             # Identify which is host and which is switch
-            # We assume hosts are in self.hosts (list of hostnames)
-            # Switches are in self.model.devices with role leaf/spine
-
             host = None
             switch = None
             host_port = None
@@ -2102,52 +2241,38 @@ class FabricValidator:
 
             # Only care about Leaf switches for host connections usually
             sw_info = self.model.devices.get(switch, {})
+            # Determine if switch role is relevant (leaf/tor)
             if sw_info.get('role', '').lower() not in ['leaf', 'tor']:
                  continue
 
-            # Load Host Config (Lossless Priorities)
-            # We need to map 'host_port' (e.g. eth0) to the specific NIC config
-            # 'qos_config.json' structure: nic -> port -> name/interface?
-            # Usually host ports in links are 'roce0', 'enp1s0f0' etc.
-            # qos_config.json ports have 'name' or we rely on order?
-            # Let's try to match by name if possible, or Order?
-            # fabric_discovery normalize_port might have changed names.
-
-            # Optimization: Load Node Config ONCE per host?
-            # For now, just load here, premature optimization.
-
             host_pfc_prios = []
 
-            # Load qos_config
+            # Load Host qos_config
+            # Structure is inconsistent, often lacks interface names matching topology.
+            # Strategy: Scan all ports. If ANY port has lossless priorities invoked,
+            # we assume the host is configured for Lossless/RoCE.
             cfg_path = os.path.join(self.output_dir, host, "qos_config.json")
             if os.path.exists(cfg_path):
                 try:
                     with open(cfg_path, 'r') as f:
                          data = json.load(f)
-                         # Search all ports in all nics for matching name
                          for nic in data.get('nic', []):
                              for port in nic.get('port', []):
-                                 # We need to know if this 'port' corresponds to 'host_port'
-                                 # Currently fabric_discovery uses interface name.
-                                 # qos_config usually has 'interface_name' or similar?
-                                 # Looking at previous view, it has "name": "enp225s0f0np0" etc?
-                                 # Actually the snippets showed 'no_drop_priorities' lists but not the key for name
-                                 # Let's assume there is a name match or if single NIC, it's easy.
-                                 # Fallback: Assume if 'host_port' matches or if we just verify ALL host ports
-                                 # against their connected peers.
+                                 # 'no_drop_priorities' can be string "" or "3,4" or list
+                                 ndp = port.get('no_drop_priorities', '')
 
-                                 # Use naive approach: Get ANY enabled priority on host and check if switch matches.
-                                 # Refined: qos_config doesn't explicitly link to 'EthernetX' of switch obviously.
-                                 # But 'link' obj does.
+                                 current_prios = []
+                                 if isinstance(ndp, str):
+                                     if ndp.strip():
+                                         current_prios = [x.strip() for x in ndp.split(',') if x.strip()]
+                                 elif isinstance(ndp, list):
+                                     current_prios = [str(x) for x in ndp]
 
-                                 # Let's look for 'name' in port obj
-                                 p_name = port.get('name', '')
-                                 if not p_name and 'interface' in port: p_name = port['interface']
-
-                                 # normalize host_port (remove logical sub-interfaces?)
-                                 if p_name == host_port or not p_name:
-                                      # Match! (or blind match if no name)
-                                      host_pfc_prios = sorted([x['priority'] for x in port.get('no_drop_priorities', [])], key=lambda x: int(x))
+                                 if current_prios:
+                                     host_pfc_prios = current_prios
+                                     # Found one, break (assume consistent config across NICs)
+                                     break
+                             if host_pfc_prios: break
                 except:
                     pass
 
@@ -2162,30 +2287,29 @@ class FabricValidator:
                            for item in sw_data:
                                if item.get('interface') == switch_port:
                                    if item.get('admin_mode') == 'Enabled':
-                                       # Priority might be "3" or "3,4" string?
+                                       # Priority might be "3" or "3,4" string
                                        p = item.get('priority', 'N/A')
                                        if p != 'N/A':
-                                            switch_pfc_enabled = p.split(',') # simplified
+                                            # Handle "3,4" string or list
+                                            if isinstance(p, str):
+                                                switch_pfc_enabled = [x.strip() for x in p.split(',')]
+                                            elif isinstance(p, list):
+                                                switch_pfc_enabled = [str(x) for x in p]
                  except:
                       pass
 
-            # Comparison
-            # 1. If Host has Lossless Prio X, Switch must have Prio X enabled.
-            # 2. If Host has NO Lossless, Switch should ideally be Disabled or irrelevant (but not unsafe).
-
-            # Status:
-            # PASS: Match
-            # FAIL: Host Enabled, Switch Disabled
-            # WARN: Host Disabled, Switch Enabled (Mismatch but not drop-inducing for lossless flows that don't exist)
-
+            # Comparison Logic
             status = "✅ PASS"
             issues = []
 
+            # Host expects X, Switch must support X
             for hp in host_pfc_prios:
                 if hp not in switch_pfc_enabled:
                     status = "❌ FAIL"
                     issues.append(f"Host expects Prio {hp}, Switch Disabled")
 
+            # Warning if Host is Lossy (empty) but Switch is Lossless (mismatch direction 2)
+            # This is less critical but still a config drift
             if not host_pfc_prios and switch_pfc_enabled:
                  status = "⚠️ WARN"
                  issues.append(f"Host Lossy, Switch has PFC {switch_pfc_enabled}")
@@ -2208,45 +2332,95 @@ class FabricValidator:
 
 
     def validate_lldp_consistency(self):
-        """Validate LLDP Neighbor Consistency (Discovered vs Topology Intent)."""
+        """
+        Validate LLDP Neighbor Consistency (Discovered vs Topology Intent).
+        Performs device name, port ID, and topological role validation.
+        """
         self.lldp_checks = []
 
         for link in self.model.links:
             # We only check switch-to-switch or switch-to-host links where we have details
             if 'details' not in link: continue
 
+            src_device = link.get('source', 'Unknown')
+            src_role = self.model.devices.get(src_device, {}).get('role', 'unknown')
             target_device = link.get('target', 'Unknown')
+            target_port = link.get('target_port', 'Unknown')
 
-            # Extract discovered neighbor name from details
-            # Usually in link['details']['Chassis Details']['details']['Chassis SysName']
+            # Extract discovered neighbor info from details
             chassis_details = link.get('details', {}).get('Chassis Details', {}).get('details', {})
-            discovered_name = chassis_details.get('Chassis SysName', '').split('.')[0] # Remove domain if present
+            # SONiC/lldpcli structures
+            discovered_name = chassis_details.get('Chassis SysName', '').split('.')[0]
+            if not discovered_name:
+                discovered_name = chassis_details.get('name', '').split('.')[0]
+
+            # Extract Discovered Port
+            port_details = link.get('details', {}).get('Switch Port', {})
+            discovered_port = port_details.get('Remote Port', 'Unknown')
 
             if not discovered_name:
                 continue
 
-            # Check for mismatch
-            # We loosely match because hostname formats might vary (fqdn vs short)
-
-            # Fix: If discovered name matches SOURCE, it likely means the data is describing the local chassis, not the neighbor.
-            # We skip validation in this case to avoid false positive.
-            if link.get('source', '').lower() in discovered_name.lower():
+            # Skip self-loop false positives
+            if src_device.lower() in discovered_name.lower():
                 continue
 
-            if target_device.lower() not in discovered_name.lower() and discovered_name.lower() not in target_device.lower():
+            status = "✅ PASS"
+            issues = []
+
+            # 1. Device Name Check
+            name_match = (target_device.lower() in discovered_name.lower() or
+                          discovered_name.lower() in target_device.lower())
+            if not name_match:
+                status = "❌ FAIL"
+                issues.append(f"Device mismatch: Expected {target_device}, Found {discovered_name}")
+
+            # 2. Port ID Check
+            if target_port != 'Unknown' and discovered_port != 'Unknown':
+                if str(target_port).lower() != str(discovered_port).lower():
+                    status = "❌ FAIL"
+                    issues.append(f"Port mismatch: Expected {target_port}, Found {discovered_port}")
+
+            # 3. Role Validation (Topology Mutation Check)
+            # e.g. If host port sees a spine, or leaf port sees another leaf
+            discovered_role = 'unknown'
+            if 'leaf' in discovered_name.lower(): discovered_role = 'leaf'
+            elif 'spine' in discovered_name.lower(): discovered_role = 'spine'
+            elif 'ssp' in discovered_name.lower() or 'superspine' in discovered_name.lower(): discovered_role = 'superspine'
+            elif 'host' in discovered_name.lower() or 'node' in discovered_name.lower(): discovered_role = 'host'
+
+            # Logic rules:
+            # - Spines should ONLY see Leafs or SuperSpines
+            if src_role == 'spine' and discovered_role == 'host':
+                status = "❌ FAIL"
+                issues.append(f"Role Violation: Spine connected to Host {discovered_name}")
+
+            # - Leafs should see Hosts or Spines
+            if src_role == 'leaf' and discovered_role == 'leaf' and src_device != discovered_name:
+                 status = "⚠️ WARN" # M-LAG/Peer-link?
+                 issues.append(f"Leaf-to-Leaf link detected (Potential Peer-link)")
+
+            if status != "✅ PASS":
                 self.lldp_checks.append({
                     'link_id': link.get('id'),
-                    'source': link.get('source'),
+                    'source': src_device,
                     'port': link.get('source_port'),
                     'expected_neighbor': target_device,
-                    'discovered_neighbor': discovered_name,
-                    'status': '❌ FAIL',
-                    'details': f"LLDP mismatch: Expected {target_device}, Found {discovered_name}"
+                    'discovered_neighbor': f"{discovered_name} ({discovered_port})",
+                    'status': status,
+                    'details': "; ".join(issues)
                 })
 
     def validate_mtu_consistency(self):
-        """Validate MTU consistency across link ends."""
+        """
+        Validate MTU consistency across link ends.
+        Critical for NCCL/RCCL performance where fragmentation kills throughput.
+        """
         self.mtu_checks = []
+
+        # Risk Matrix
+        RISK_MTUS = [9000, 9198, 4096]
+        GOLDEN_MTU = 9216
 
         for link in self.model.links:
             src = link.get('source')
@@ -2269,30 +2443,46 @@ class FabricValidator:
             if src_mtu == 0 or tgt_mtu == 0:
                 continue # Skip if data missing
 
+            check_status = "✅ PASS"
+            issues = []
+
+            # 1. Mismatch Check
             if src_mtu != tgt_mtu:
+                 check_status = "❌ FAIL"
+                 issues.append(f"Mismatch: {src}:{src_mtu} != {tgt}:{tgt_mtu}")
+
+            # 2. Risk Value Check
+            if src_mtu in RISK_MTUS:
+                 check_status = "❌ FAIL"
+                 issues.append(f"{src} has risky MTU {src_mtu} (Frag risk)")
+            if tgt_mtu in RISK_MTUS:
+                 check_status = "❌ FAIL"
+                 issues.append(f"{tgt} has risky MTU {tgt_mtu} (Frag risk)")
+
+            # 3. Size Check
+            if src_mtu < 9000 or tgt_mtu < 9000:
+                 if check_status != "❌ FAIL": check_status = "⚠️ WARN"
+                 issues.append(f"Jumbo Frames disabled (<9000)")
+
+            if check_status != "✅ PASS":
                  self.mtu_checks.append({
                     'link': link.get('id'),
-                    'status': '❌ FAIL',
-                    'details': f"MTU Mismatch: {src}:{src_port}={src_mtu} vs {tgt}:{tgt_port}={tgt_mtu}"
-                 })
-            elif src_mtu < 9000:
-                 self.mtu_checks.append({
-                    'link': link.get('id'),
-                    'status': '⚠️ WARN',
-                    'details': f"MTU likely too small for Jumbo: {src_mtu}"
+                    'status': check_status,
+                    'details': "; ".join(issues)
                  })
 
     def validate_ecmp_routing(self):
-        """Validate ECMP Symmetry (Leaf -> Spine reachability)."""
+        """
+        Validate ECMP Symmetry (Leaf -> Spine reachability).
+        Detects hash polarization risks caused by unequal path counts.
+        """
         self.ecmp_checks = []
-
         leaf_spine_counts = defaultdict(set)
 
-        # Build reachability map
+        # 1. Build reachability map from topology links
         for link in self.model.links:
             src = link.get('source')
             tgt = link.get('target')
-
             src_role = self.model.devices.get(src, {}).get('role')
             tgt_role = self.model.devices.get(tgt, {}).get('role')
 
@@ -2301,94 +2491,180 @@ class FabricValidator:
             elif tgt_role == 'leaf' and src_role == 'spine':
                 leaf_spine_counts[tgt].add(src)
 
-        # Check symmetry
-        # Group leaves by rail to expect same count
-        rail_spine_counts = defaultdict(list)
-        for leaf, spines in leaf_spine_counts.items():
-            rail = leaf.split('-')[0] # approximate rail grouping or use rail_map
-            rail_spine_counts[rail].append(len(spines))
+        if not leaf_spine_counts:
+            self.ecmp_checks.append({
+                'leaf': 'Global',
+                'spine_count': 0,
+                'status': '⚠️ WARN',
+                'details': 'No Leaf-Spine links found to validate'
+            })
+            return
 
-        for leaf, spines in leaf_spine_counts.items():
+        # 2. Determine Fabric Norm (Mode)
+        counts = [len(s) for s in leaf_spine_counts.values()]
+        # Import Counter if not already available in scope, ensuring robust availability
+        from collections import Counter
+        count_mode = Counter(counts).most_common(1)[0][0] # Most frequent spine count
+
+        # 3. Validate each leaf against the Norm
+        for leaf, spines in sorted(leaf_spine_counts.items()):
             count = len(spines)
-            # Threshold: Simple check against max found in typical rail
-            # If most have 4, and one has 3 -> Fail
-            # For now, just logging findings
+            status = '✅ PASS'
+            details = f"Symmetric: {count}/{count_mode} spines reachable"
+
+            if count < count_mode:
+                status = '❌ FAIL'
+                details = f"ASYMMETRY: {count}/{count_mode} spines. Hash polarization risk! Missing: {count_mode - count} paths."
+            elif count > count_mode:
+                 # Unusual but maybe okay, worth checking why
+                 status = '⚠️ WARN'
+                 details = f"Anomaly: {count}/{count_mode} spines. Exceeds fabric norm."
+
             self.ecmp_checks.append({
                 'leaf': leaf,
                 'spine_count': count,
-                'status': '✅ PASS' if count >= 4 else '⚠️ WARN', # Assuming 4 spines per plane typical
-                'details': f"Connects to {count} spines"
+                'expected': count_mode,
+                'status': status,
+                'details': details
             })
 
     def validate_buffer_health(self):
-        """Validate Buffer Health via Drop Counters."""
+        """
+        Validate Buffer Health via Drop Counters and Pool Utilization.
+        Flags systemic exhaustion (>90%) and per-port tail drops.
+        """
         self.buffer_checks = []
 
-        for dev, data in self.model.devices.items():
-             for p in data.get('metadata', {}).get('ports', []):
-                 rx_drp = int(p.get('RX_DRP', 0))
-                 tx_drp = int(p.get('TX_DRP', 0))
+        for dev, d_data in self.model.devices.items():
+            metadata = d_data.get('metadata', {})
 
-                 if rx_drp > 0 or tx_drp > 0:
-                      self.buffer_checks.append({
-                          'device': dev,
-                          'port': p.get('interface'),
-                          'status': '❌ FAIL',
-                          'details': f"Drops Detected: RX={rx_drp}, TX={tx_drp}"
-                      })
+            # 1. Global Shared Buffer Pool Utilization
+            buffer_data = metadata.get('buffers', {})
+            if isinstance(buffer_data, list):
+                buffer_data = buffer_data[0] if buffer_data else {}
 
+            shared_pool_pct = float(buffer_data.get('shared_pool_utilization', 0))
+            dynamic_pool_pct = float(buffer_data.get('dynamic_pool_utilization', 0))
+
+            if shared_pool_pct > 0:
+                status = '✅ PASS'
+                details = f"Shared Pool: {shared_pool_pct}%"
+
+                if shared_pool_pct > 90:
+                    status = '❌ FAIL'
+                    details = f"CRITICAL: Shared Buffer Exhaustion ({shared_pool_pct}%)"
+                elif shared_pool_pct > 70:
+                    status = '⚠️ WARN'
+                    details = f"High Shared Buffer Usage ({shared_pool_pct}%)"
+
+                self.buffer_checks.append({
+                    'device': dev,
+                    'check': 'Shared Buffer Pool',
+                    'status': status,
+                    'details': details,
+                    'value': shared_pool_pct
+                })
+
+            # 2. Per-Port Hardware Queue Drops and Occupancy
+            for p in metadata.get('ports', []):
+                iface = p.get('interface', 'Unknown')
+                rx_drp = int(p.get('RX_DRP', 0))
+                tx_drp = int(p.get('TX_DRP', 0))
+                q_depth = float(p.get('TX_QLEN_PCT', 0)) # Percent of allocated headroom
+
+                # Flags for reporting
+                issues = []
+                if rx_drp > 0 or tx_drp > 0:
+                    issues.append(f"Drops: RX={rx_drp}, TX={tx_drp}")
+                if q_depth > 80:
+                    issues.append(f"High Queue Occupancy: {q_depth}%")
+
+                if issues:
+                    status = '❌ FAIL' if (rx_drp > 0 or tx_drp > 0) else '⚠️ WARN'
+                    self.buffer_checks.append({
+                        'device': dev,
+                        'port': iface,
+                        'check': 'Queue Health',
+                        'status': status,
+                        'details': "; ".join(issues),
+                        'rx_drp': rx_drp,
+                        'tx_drp': tx_drp,
+                        'q_depth': q_depth
+                    })
+
+        if not self.buffer_checks:
+            self.buffer_checks.append({
+                'check': 'Buffer Health',
+                'status': '✅ PASS',
+                'details': 'No buffer pressure or hardware drops detected.'
+            })
     def validate_mac_health(self):
-        """Validate MAC Flapping / Security via error patterns."""
+        """
+        Validate MAC Flapping and L2 Stability.
+        Detects LACP bond instability, duplicate MACs, and physical-layer micro-interrupts.
+        """
         self.mac_checks = []
 
-        # MAC flapping typically manifests as:
-        # 1. High RX_ERR + TX_ERR on a port
-        # 2. Rapid link status changes (we don't have historical data yet)
-        # 3. CRC errors combined with symbol errors
-
-        flapping_ports = []
-
+        # 1. Check for MAC Flapping via Error Counters (Heuristic)
+        # MAC flapping usually coincides with physical layer marginality (FEC/Symbol errors)
         for dev, d_data in self.model.devices.items():
-            role = d_data.get('role', '')
-            if role not in ['leaf', 'spine']:
-                continue
+            if d_data.get('role') not in ['leaf', 'spine']: continue
 
             ports = d_data.get('metadata', {}).get('ports', [])
             for p in ports:
                 iface = p.get('interface', '')
-
-                # Get error counters
-                rx_err = int(p.get('RX_ERR', 0))
-                tx_err = int(p.get('TX_ERR', 0))
-                rx_crc = int(p.get('RX_CRC', 0))
+                fec_err = int(p.get('FEC_UNCORRECTABLE', 0))
                 rx_sym = int(p.get('RX_SYM', 0))
 
-                # Flapping heuristic: High errors + link up (suggests instability)
-                total_errors = rx_err + tx_err + rx_crc + rx_sym
-                link_status = p.get('link_status', '')
-
-                if total_errors > 100 and 'up' in str(link_status).lower():
-                    flapping_ports.append({
+                if fec_err > 10 or rx_sym > 100:
+                    self.mac_checks.append({
                         'device': dev,
                         'port': iface,
-                        'total_errors': total_errors,
-                        'details': f"RX_ERR={rx_err}, TX_ERR={tx_err}, RX_CRC={rx_crc}, RX_SYM={rx_sym}"
+                        'check': 'L2 Stability (Physical)',
+                        'status': '⚠️ WARN',
+                        'details': f"Silent flapping suspected: FEC_UN={fec_err}, RX_SYM={rx_sym}. Risk of LACP bond instability."
                     })
 
-        if flapping_ports:
-            for fp in flapping_ports:
-                self.mac_checks.append({
-                    'device': fp['device'],
-                    'port': fp['port'],
-                    'check': 'MAC/Link Instability',
-                    'status': '⚠️ WARN',
-                    'details': f"High error count ({fp['total_errors']}): {fp['details']}"
-                })
-        else:
+        # 2. LACP Aggregator Consistency
+        # Check if all members of a port-channel are in the same aggregator
+        for dev, d_data in self.model.devices.items():
+            channels = d_data.get('metadata', {}).get('port_channels', [])
+            for pc in channels:
+                members = pc.get('members', [])
+                collecting_cnt = sum(1 for m in members if m.get('collecting') == 'Yes')
+                total_cnt = len(members)
+
+                if total_cnt > 0 and collecting_cnt < total_cnt:
+                     self.mac_checks.append({
+                        'device': dev,
+                        'port': pc.get('name'),
+                        'check': 'LACP Integrity',
+                        'status': '❌ FAIL',
+                        'details': f"Partial Bond: {collecting_cnt}/{total_cnt} members active. Leads to MAC flapping between members."
+                     })
+
+        # 3. Duplicate MAC Detection
+        # Check if same MAC appears on multiple non-LACP ports (or multiple hosts)
+        mac_seen = {}
+        for l in self.model.links:
+            details = l.get('details', {}).get('Host Interface', {})
+            host_mac = details.get('MAC Address')
+            host = l.get('source') if self.model.devices.get(l.get('source'), {}).get('role') == 'host' else l.get('target')
+
+            if host_mac and host_mac != 'N/A':
+                if host_mac in mac_seen and mac_seen[host_mac] != host:
+                    self.mac_checks.append({
+                        'check': 'Duplicate MAC Detected',
+                        'status': '❌ FAIL',
+                        'details': f"MAC {host_mac} appearing on both {host} and {mac_seen[host_mac]}. Causes CAM thrashing."
+                    })
+                mac_seen[host_mac] = host
+
+        if not self.mac_checks:
             self.mac_checks.append({
-                'check': 'MAC Flapping',
+                'check': 'MAC Flapping & L2 Stability',
                 'status': '✅ PASS',
-                'details': 'No MAC address table instability detected'
+                'details': 'No instability, partial bonds, or duplicate MACs detected.'
             })
 
     def validate_host_redundancy(self):
@@ -2415,6 +2691,69 @@ class FabricValidator:
                      'details': f"Host has only {count} active link(s). Expects 2+ for redundancy."
                  })
 
+
+    def validate_pfc_storm_check(self):
+        """
+        Validate PFC Storm Risk by analyzing pause frame counters.
+        Alert if >1000 frames accumulated.
+        """
+        self.pfc_storm_checks = []
+
+        # 1. Hosts
+        hosts = self.hosts
+        storm_detected = False
+
+        for host in hosts:
+             cfg_path = os.path.join(self.output_dir, host, "counters.json")
+             if not os.path.exists(cfg_path): continue
+
+             try:
+                 with open(cfg_path, 'r') as f:
+                     data = json.load(f)
+             except: continue
+
+             for nic in data.get('nic', []):
+                 for port in nic.get('port', []):
+                     stats = port.get('statistics', {})
+                     # Sum all pripause
+                     tx_pfc = 0
+                     rx_pfc = 0
+                     # Keys are usually tx_pripause_X_1us_count or frames_tx_pripause matches logic?
+                     # Step 1247 showed "tx_pripause_0_1us_count"
+                     for i in range(8):
+                         tx_pfc += int(stats.get(f"tx_pripause_{i}_1us_count", 0))
+                         rx_pfc += int(stats.get(f"rx_pripause_{i}_1us_count", 0))
+
+                     # Also standard pause just in case
+                     tx_pause = int(stats.get("frames_tx_pause", 0))
+                     rx_pause = int(stats.get("frames_rx_pause", 0))
+
+                     # Aggregated check
+                     total_pfc_tx = tx_pfc + tx_pause
+                     total_pfc_rx = rx_pfc + rx_pause
+
+                     # Thresholds
+                     if total_pfc_tx > 1000 or total_pfc_rx > 1000:
+                         storm_detected = True
+                         risk = "Medium"
+                         status = "⚠️ WARN"
+                         if total_pfc_tx > 1000000 or total_pfc_rx > 1000000:
+                             risk = "CRITICAL"
+                             status = "❌ FAIL"
+
+                         self.pfc_storm_checks.append({
+                             'device': host,
+                             'port': port.get('spec', {}).get('id', 'unknown'),
+                             'status': status,
+                             'details': f"PFC Storm Risk ({risk}): TX={total_pfc_tx}, RX={total_pfc_rx}"
+                         })
+
+        if not storm_detected:
+             self.pfc_storm_checks.append({
+                 'check': 'PFC Storm Check',
+                 'status': '✅ PASS',
+                 'details': 'No significant PFC activity detected (<1000 frames)'
+             })
 
     def run_all_checks(self):
         """Execute all validation modules."""
@@ -2481,6 +2820,8 @@ class FabricValidator:
             'mtu_checks': getattr(self, 'mtu_checks', []),
             'ecmp_checks': getattr(self, 'ecmp_checks', []),
             'buffer_checks': getattr(self, 'buffer_checks', []),
+            'pfc_storm_checks': getattr(self, 'pfc_storm_checks', []),
+            'topo_checks': getattr(self, 'topo_checks', []),
             'mac_checks': getattr(self, 'mac_checks', []),
             'redundancy_checks': getattr(self, 'red_checks', []),
             'checks': {

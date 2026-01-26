@@ -259,7 +259,7 @@
     - name: Fetch latency json back to controller
       fetch:
         src: "{{ lat_json }}"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-lat-{{ role }}-{{ inventory_hostname }}-peer-{{ peer_hostname | default('unknown') }}-lat.{{ datetime }}.json"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ playname }}-lat-{{ role }}-{{ inventory_hostname }}-peer-{{ peer_hostname | default('unknown') }}.{{ datetime }}.json"
         flat: yes
       when: role == "server" or role == "client"
       tags: fetch
