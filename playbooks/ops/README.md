@@ -19,6 +19,21 @@ Playbooks for day-to-day maintenance tasks.
 ## Usage
 These playbooks help automate common tasks like file distribution or cluster-wide command execution.
 
+### `ipmi_power.yaml`
+Manages server power states via IPMI.
+- `status`: Get power status (default).
+- `on` / `off`: Power on/off.
+- `cycle`: Power cycle.
+- `ac_cycle`: **Full AC Cycle** sequence (Off -> Wait 5m -> On -> Wait for SSH).
+- `soft`: Soft shutdown.
+- `diag`: Diagnostic interrupt.
+
+**Example:**
+```bash
+ansible-playbook playbooks/ops/ipmi_power.yaml --tags "ac_cycle"
+```
+
+### General Command
 ```bash
 ansible-playbook playbooks/ops/shell_command.yaml -e "cmd='uptime'"
 ```

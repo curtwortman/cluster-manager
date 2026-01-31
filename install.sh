@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: ./install.sh [update|grub|packages|server|user|rocm|networking|ainic|metrics|perf|all] [extra-args...] (default: all)
+# Usage: ./install.sh [update|grub|packages|server|user|rocm|networking|ainic|metrics|perf|rap|all] [extra-args...] (default: all)
 MODE=${1:-all}
 
 # Handle flag-only invocation (default to all)
@@ -18,8 +18,9 @@ networking="playbooks/network/networking_install.yaml"
 ainic="playbooks/install/ainic_upgrade.yaml"
 metrics="playbooks/install/metrics_install.yaml"
 perf="playbooks/install/perf_config.yaml"
+rap="playbooks/install/rap_install.yaml"
 
-LIST="update grub packages server nvme user rocm networking ainic metrics perf"
+LIST="update grub packages server nvme user rocm networking ainic metrics perf rap"
 
 if [[ " $LIST all " =~ " $MODE " ]]; then
     for r in $LIST; do

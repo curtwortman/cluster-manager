@@ -183,9 +183,15 @@
             mode: "0644"
           notify: update apt cache
 
-        - name: Update apt cache immediately after repo addition
+        - name: Update apt cache immediately after GPU repo addition
           apt:
             update_cache: yes
+          register: apt_update_gpu_result
+          retries: 3
+          delay: 10
+          until: apt_update_gpu_result is success
+          async: 300
+          poll: 5
 
         - name: Install GPU metrics exporter package
           apt:
@@ -258,6 +264,12 @@
         - name: Update apt cache immediately after NIC repo addition
           apt:
             update_cache: yes
+          register: apt_update_nic_result_2
+          retries: 3
+          delay: 10
+          until: apt_update_nic_result_2 is success
+          async: 300
+          poll: 5
 
         - name: Install NIC exporter package
           apt:

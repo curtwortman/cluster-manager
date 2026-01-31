@@ -12,6 +12,8 @@ GPU_EXPORTER="${GPU_EXPORTER:-false}"
 GPU_EXPORTER_VER="${GPU_EXPORTER_VER:-1.4.0}"
 NIC_EXPORTER="${NIC_EXPORTER:-false}"
 NIC_EXPORTER_VER="${NIC_EXPORTER_VER:-1.0.0}"
+NODE_EXPORTER="${NODE_EXPORTER:-true}"
+NODE_EXPORTER_VER="${NODE_EXPORTER_VER:-1.8.2}"
 SONIC_EXPORTER="${SONIC_EXPORTER:-false}"
 
 # ============================================================================
@@ -25,8 +27,12 @@ install_base_dependencies() {
         echo "Detected SONiC environment. Skipping apt update/install."
         return
     fi
+
+    KERNEL_VERSION=$(uname -r)
+
     sudo apt update
-    sudo apt install -y wget curl apt-transport-https software-properties-common gpg
+    sudo apt install -y wget curl apt-transport-https software-properties-common gpg \
+        vim jq ca-certificates linux-headers-${KERNEL_VERSION} linux-modules-extra-${KERNEL_VERSION}
 }
 
 install_gpu_exporter() {
@@ -87,6 +93,49 @@ install_nic_exporter() {
         echo "✓ AMD NIC Exporter is running on port 5001"
     else
         echo "✗ AMD NIC Exporter failed to start. Check: sudo journalctl -u amd-nic-metrics-exporter.service"
+        exit 1
+    fi
+}
+
+install_node_exporter() {
+    echo ""
+    echo "=== Installing Node Exporter ==="
+
+    if command -v node_exporter >/dev/null 2>&1; then
+        echo "Node exporter already installed, skipping..."
+        return
+    fi
+
+    cd /tmp
+    echo "Downloading Node Exporter v${NODE_EXPORTER_VER}..."
+    wget -q "https://github.com/prometheus/node_exporter/releases/download/v${NODE_EXPORTER_VER}/node_exporter-${NODE_EXPORTER_VER}.linux-amd64.tar.gz"
+
+    tar xzf "node_exporter-${NODE_EXPORTER_VER}.linux-amd64.tar.gz"
+    sudo cp "node_exporter-${NODE_EXPORTER_VER}.linux-amd64/node_exporter" /usr/local/bin/
+    rm -rf "node_exporter-${NODE_EXPORTER_VER}.linux-amd64"*
+
+    # Create systemd service
+    cat <<EOF | sudo tee /etc/systemd/system/node_exporter.service
+[Unit]
+Description=Node Exporter
+After=network.target
+
+[Service]
+User=nobody
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=":9100"
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now node_exporter
+
+    if sudo systemctl is-active --quiet node_exporter; then
+        echo "✓ Node Exporter is running on port 9100"
+    else
+        echo "✗ Node Exporter failed to start. Check: sudo journalctl -u node_exporter"
         exit 1
     fi
 }
@@ -245,6 +294,7 @@ show_summary() {
     echo "Installed Services:"
     [[ "$GPU_EXPORTER" == "true" ]] && echo "  ✓ GPU Exporter:   $(sudo systemctl is-active amd-metrics-exporter.service 2>/dev/null || echo 'not running') on port 5000"
     [[ "$NIC_EXPORTER" == "true" ]] && echo "  ✓ NIC Exporter:   $(sudo systemctl is-active amd-nic-metrics-exporter.service 2>/dev/null || echo 'not running') on port 5001"
+    [[ "$NODE_EXPORTER" == "true" ]] && echo "  ✓ Node Exporter:  $(sudo systemctl is-active node_exporter 2>/dev/null || echo 'not running') on port 9100"
     [[ "$SONIC_EXPORTER" == "true" ]] && echo "  ✓ SONiC Exporter: $(sudo docker ps --format '{{.Names}}' | grep -q '^sonic-exporter$' && echo 'active' || echo 'not running') on port 9101"
     [[ "$PROMETHEUS" == "true" ]] && echo "  ✓ Prometheus:     $(sudo systemctl is-active prometheus 2>/dev/null || echo 'not running') on port 9090"
     [[ "$GRAFANA" == "true" ]] && echo "  ✓ Grafana:        $(sudo systemctl is-active grafana-server 2>/dev/null || echo 'not running') on port 3000"
@@ -254,6 +304,7 @@ show_summary() {
     echo "Access URLs:"
     [[ "$GPU_EXPORTER" == "true" ]] && echo "  GPU Exporter:   http://${HOST_IP}:5000/metrics"
     [[ "$NIC_EXPORTER" == "true" ]] && echo "  NIC Exporter:   http://${HOST_IP}:5001/metrics"
+    [[ "$NODE_EXPORTER" == "true" ]] && echo "  Node Exporter:  http://${HOST_IP}:9100/metrics"
     [[ "$SONIC_EXPORTER" == "true" ]] && echo "  SONiC Exporter: http://${HOST_IP}:9101/metrics"
     [[ "$PROMETHEUS" == "true" ]] && echo "  Prometheus:     http://${HOST_IP}:9090"
     [[ "$GRAFANA" == "true" ]] && echo "  Grafana:        http://${HOST_IP}:3000"
@@ -301,10 +352,14 @@ main() {
         # Auto-enable exporters for GPU nodes if not explicitly disabled
         GPU_EXPORTER="${GPU_EXPORTER:-true}"
         NIC_EXPORTER="${NIC_EXPORTER:-true}"
+        NODE_EXPORTER="${NODE_EXPORTER:-true}"
     fi
 
     if [[ "$NODE_TYPE" == "switch" ]]; then
         SONIC_EXPORTER="${SONIC_EXPORTER:-true}"
+        GPU_EXPORTER="false"
+        NIC_EXPORTER="false"
+        NODE_EXPORTER="false"
     fi
 
     if [[ "$GPU_EXPORTER" == "true" ]]; then
@@ -317,6 +372,12 @@ main() {
         install_nic_exporter
     else
         echo "=== Skipping AMD NIC Exporter (NIC_EXPORTER=false) ==="
+    fi
+
+    if [[ "$NODE_EXPORTER" == "true" ]]; then
+        install_node_exporter
+    else
+        echo "=== Skipping Node Exporter (NODE_EXPORTER=false) ==="
     fi
 
     if [[ "$SONIC_EXPORTER" == "true" ]]; then

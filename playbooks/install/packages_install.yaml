@@ -37,6 +37,8 @@
 - name: Packages Install
   hosts: node_servers
   become: yes
+  environment:
+    DEBIAN_FRONTEND: noninteractive
 
   vars:
     essential_packages:
@@ -71,8 +73,8 @@
       - pkg-config
       - dpkg-dev
       - libtool
-      - make-guile
       - libgtest-dev
+      #- make-guile
     system_packages:
       - lm-sensors
       - smartmontools
@@ -137,6 +139,18 @@
       setup:
       tags: always
 
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      register: apt_update_result
+      retries: 3
+      delay: 10
+      until: apt_update_result is success
+      async: 300
+      poll: 5
+      tags: always
+
     - name: Verify Ubuntu version 22.04 or 24.04
       assert:
         that:
@@ -150,21 +164,24 @@
       apt:
         name: "{{ essential_packages }}"
         state: present
-        update_cache: yes
+      async: 300
+      poll: 5
       tags: essential_packages, all
 
     - name: Install development packages
       apt:
         name: "{{ development_packages }}"
         state: present
-        update_cache: yes
+      async: 300
+      poll: 5
       tags: development_packages, all
 
     - name: Install system packages
       apt:
         name: "{{ system_packages }}"
         state: present
-        update_cache: yes
+      async: 300
+      poll: 5
       tags: system_packages, all
 
     - name: Verify Python3 installation
@@ -184,7 +201,8 @@
       apt:
         name: "{{ python_dev_packages }}"
         state: present
-        update_cache: yes
+      async: 300
+      poll: 5
       tags: python, all
 
     - name: Install Python packages with pip3
@@ -224,7 +242,8 @@
       apt:
         name: "{{ networking_packages }}"
         state: present
-        update_cache: yes
+      async: 300
+      poll: 5
       tags: networking, all
 
     - name: Clone opencomputeproject/ocp-diag-pcicrawler

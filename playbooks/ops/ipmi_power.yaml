@@ -4,18 +4,15 @@
 # Description:
 #   This playbook executes IPMI chassis power functions from the local
 #   controller using ipmitool. By default, only power status is checked.
-#   All other operations (on, off, cycle, reset, soft, diag) are called
+#   All other operations (on, off, cycle, reset, soft, diag, ac_cycle) are called
 #   using --tags. Credentials (IP, user, pass) are provided in external
 #   YAML file.
 #
 # Usage:
-#   ansible-playbook ipmi_power.yaml
-#     -> displays remote server power status only
+#   ansible-playbook ipmi_power.yaml (status only)
 #
-#   ansible-playbook ipmi_power.yaml --tags "on"
-#     -> powers on the remote server
-#
-#   ansible-playbook ipmi_power.yaml --tags "on,diag"
+#   ansible-playbook ipmi_power.yaml --tags "ac_cycle"
+#     -> Performs: Power OFF -> Wait status OFF -> Wait 5m -> Power ON -> Wait 15m for SSH
 #
 # Tags:
 #   status              : Get Chassis Power Status (default)
@@ -26,6 +23,7 @@
 #   reset               : Power Reset Server (Hard Reset)
 #   soft                : Power Soft (ACPI Soft-Shutdown)
 #   diag                : Power Diagnostic Interrupt
+#   ac_cycle            : Full AC Power Cycle (Off -> Wait 5m -> On -> Wait SSH)
 #
 # Vars:
 #   External: bmc_creds.yaml
@@ -41,7 +39,7 @@
   tasks:
     - name: Get Chassis Power Status
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis status
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis status
       register: chassis_status
       ignore_errors: true
       tags: [status]
@@ -54,9 +52,50 @@
       when: chassis_status.rc == 0
       tags: [status]
 
+    # -------------------------------------------------------------------------
+    # AC Cycle (Off -> Wait 5m -> On -> Wait SSH)
+    # -------------------------------------------------------------------------
+    - name: AC Cycle - Power Off Server
+      shell: >
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
+      register: ac_off_result
+      ignore_errors: true
+      tags: [ac_cycle]
+
+    - name: AC Cycle - Wait for Power is OFF
+      shell: >
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power status
+      register: ac_status_off
+      until: ac_status_off.stdout.find("Chassis Power is off") != -1
+      retries: 24   # 2 minutes total
+      delay: 5
+      tags: [ac_cycle]
+
+    - name: AC Cycle - Wait 5 minutes for capacitor discharge
+      pause:
+        minutes: 5
+      tags: [ac_cycle]
+
+    - name: AC Cycle - Power On Server
+      shell: >
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
+      tags: [ac_cycle]
+
+    - name: AC Cycle - Wait for SSH (15 min timeout)
+      wait_for:
+        port: 22
+        host: "{{ inventory_hostname | regex_replace('bmc-', '') }}"
+        search_regex: OpenSSH
+        timeout: 900
+      connection: local
+      tags: [ac_cycle]
+
+    # -------------------------------------------------------------------------
+    # Standard Power Commands
+    # -------------------------------------------------------------------------
     - name: Power On Server
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power on
       register: on_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'power_on' in ansible_run_tags
@@ -72,10 +111,10 @@
 
     - name: Power Off Server
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power off
       register: off_result
       ignore_errors: true
-      when: ansible_run_tags is defined and 'power_off' in ansible_run_tags or 'shutdown' in ansible_run_tags
+      when: "'power_off' in ansible_run_tags or 'shutdown' in ansible_run_tags"
       tags: [power_off, shutdown]
 
     - name: Report Power Off Result
@@ -88,7 +127,7 @@
 
     - name: Power Cycle Server
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power cycle
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power cycle
       register: cycle_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'cycle' in ansible_run_tags
@@ -104,7 +143,7 @@
 
     - name: Power Reset Server (Hard Reset)
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power reset
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power reset
       register: reset_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'reset' in ansible_run_tags
@@ -120,7 +159,7 @@
 
     - name: Power Soft (ACPI Soft-Shutdown)
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power soft
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power soft
       register: soft_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'soft' in ansible_run_tags
@@ -136,7 +175,7 @@
 
     - name: Power Diagnostic Interrupt
       shell: >
-        ipmitool -I lanplus -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power diag
+        ipmitool -I lanplus -C 17 -H "{{ bmc_ip }}" -U "{{ bmc_user }}" -P "{{ bmc_passwd }}" chassis power diag
       register: diag_result
       ignore_errors: true
       when: ansible_run_tags is defined and 'diag' in ansible_run_tags
