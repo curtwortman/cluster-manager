@@ -84,6 +84,8 @@
           - bc
         state: present
       become: yes
+      async: 300
+      poll: 5
       tags: install
 
     - name: Download STREAM benchmark source

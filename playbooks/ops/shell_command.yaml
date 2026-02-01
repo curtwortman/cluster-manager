@@ -20,10 +20,11 @@
           set -x
           hostname
           cat /proc/cmdline
-          sudo nicctl show card profile -a
-          cd /opt/amd/ainic_bundle_1.117.5-a-45/firmware
-          sudo nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
-          sudo nicctl show card profile
+          sudo apt update
+          sudo dpkg --configure -a
+          sudo apt upgrade -y
+          sudo apt autoremove -y
+          sudo apt autoclean -y
         } 2>&1
       register: shell_display
       changed_when: false

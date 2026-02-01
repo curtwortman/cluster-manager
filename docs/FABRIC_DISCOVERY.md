@@ -147,7 +147,7 @@ python3 scripts/networking/fabric_discovery.py \
 - Perform comprehensive validation checks:
   - Connectivity validation (expected link counts)
   - Physical layer validation (speed, FEC, errors)
-  - Topology consistency (graph rules)
+  - Topology consistency (Topology graph rules)
   - Capacity analysis (oversubscription)
   - Rail balance analysis
   - Architecture & Multi-Plane consistency

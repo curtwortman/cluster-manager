@@ -120,9 +120,9 @@
 
         # Check for missing ROCm/RCCL
         if [ ! -f /opt/rocm/lib/librccl.so ]; then
-            echo "FAIL - RCCL missing - Exp: installed, Cur: missing"
+            echo "FAIL - RCCL missing - Exp: installed, Cur: missing" | tee -a {{ detail_log }}
         else
-            echo "PASS - Stack verified - Exp: installed, Cur: installed"
+            echo "PASS - Stack verified - Exp: installed, Cur: installed" | tee -a {{ detail_log }}
         fi
       register: stack_check
       tags: [phase1, env]
@@ -163,9 +163,9 @@
         echo "EXPECT: Ionic kernel module should be loaded" >> {{ detail_log }}
         if eval "$CMD" >/dev/null; then
            MODVER=$(modinfo -F version ionic 2>/dev/null || echo "unknown")
-           echo "PASS - Driver loaded - Exp: ionic module, Cur: loaded ($MODVER)"
+           echo "PASS - Driver loaded - Exp: ionic module, Cur: loaded ($MODVER)" | tee -a {{ detail_log }}
         else
-           echo "FAIL - Driver missing - Exp: ionic module, Cur: not loaded"
+           echo "FAIL - Driver missing - Exp: ionic module, Cur: not loaded" | tee -a {{ detail_log }}
         fi
       register: ionic_check
       tags: [phase1, modules]
@@ -209,9 +209,9 @@
         dkms_out=$(eval "$CMD" 2>/dev/null)
         echo "$dkms_out" >> {{ detail_log }}
         if echo "$dkms_out" | grep -q "installed"; then
-           echo "PASS - TAWK-IPC installed - Exp: installed, Cur: installed"
+           echo "PASS - TAWK-IPC installed - Exp: installed, Cur: installed" | tee -a {{ detail_log }}
         else
-           echo "FAIL - TAWK-IPC missing - Exp: installed, Cur: missing"
+           echo "FAIL - TAWK-IPC missing - Exp: installed, Cur: missing" | tee -a {{ detail_log }}
         fi
       register: tawk_check
       tags: [phase1, modules]
@@ -296,9 +296,9 @@
         fi
 
         if [ $fail -eq 0 ]; then
-            echo "PASS - Limits configured - Exp: correct, Cur: correct"
+            echo "PASS - Limits configured - Exp: correct, Cur: correct" | tee -a {{ detail_log }}
         else
-            echo "FAIL - Ulimits incorrect - Exp: 1048576/unlimited, Cur: incorrect"
+            echo "FAIL - Ulimits incorrect - Exp: 1048576/unlimited, Cur: incorrect" | tee -a {{ detail_log }}
         fi
         exit $fail
       register: ulimit_check
@@ -352,11 +352,11 @@
 
         # Detect profile mode
         if echo "$profile_out" | grep -q "uec"; then
-          echo "PASS - Detected Profile: UEC (Ultra Ethernet) - Exp: Valid, Cur: UEC"
+          echo "PASS - Detected Profile: UEC (Ultra Ethernet) - Exp: Valid, Cur: UEC" | tee -a {{ detail_log }}
         elif echo "$profile_out" | grep -q "rdma"; then
-          echo "PASS - Detected Profile: RDMA (RoCEv2) - Exp: Valid, Cur: RDMA"
+          echo "PASS - Detected Profile: RDMA (RoCEv2) - Exp: Valid, Cur: RDMA" | tee -a {{ detail_log }}
         else
-          echo "WARN - Could not detect profile - Exp: Valid, Cur: Unknown"
+          echo "WARN - Could not detect profile - Exp: Valid, Cur: Unknown" | tee -a {{ detail_log }}
         fi
       register: nic_profile_check
       tags: [phase1, profile]
@@ -426,9 +426,9 @@
         echo "EXPECT: LnkSta Speed 32GT/s, Width x16" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
         if eval "$CMD" | grep "LnkSta:" | grep -v "Speed 32GT/s.*Width x16"; then
-           echo "FAIL - Link degraded - Exp: Gen5 x16, Cur: degraded"
+           echo "FAIL - Link degraded - Exp: Gen5 x16, Cur: degraded" | tee -a {{ detail_log }}
         else
-           echo "PASS - Link verified - Exp: Gen5 x16, Cur: 32GT/s x16"
+           echo "PASS - Link verified - Exp: Gen5 x16, Cur: 32GT/s x16" | tee -a {{ detail_log }}
         fi
       register: pcie_check
       tags: [phase2, pcie]
@@ -473,7 +473,7 @@
         echo "EXPECT: NUMA balancing should be 0 (Disabled)" >> {{ detail_log }}
         n_val=$(eval "$CMD" | xargs)  # Trim whitespace
         echo "$n_val" >> {{ detail_log }}
-        [ "$n_val" -eq 0 ] 2>/dev/null && echo "PASS - NUMA disabled - Exp: 0, Cur: 0" || echo "FAIL - NUMA enabled - Exp: 0, Cur: 1"
+        [ "$n_val" -eq 0 ] 2>/dev/null && echo "PASS - NUMA disabled - Exp: 0, Cur: 0" | tee -a {{ detail_log }} || echo "FAIL - NUMA enabled - Exp: 0, Cur: 1" | tee -a {{ detail_log }}
       register: numa_check
       tags: [phase2, system]
       changed_when: false
@@ -518,10 +518,10 @@
 
         # Return 1 if '+' is found in ACSctl for the NICs
         if lspci -vvv -d 1dd8: | grep 'ACSctl' | grep -q '+'; then
-           echo "FAIL - ACS Enabled - Exp: disabled, Cur: enabled"
+           echo "FAIL - ACS Enabled - Exp: disabled, Cur: enabled" | tee -a {{ detail_log }}
            exit 1
         else
-           echo "PASS - ACS Disabled - Exp: disabled, Cur: disabled"
+           echo "PASS - ACS Disabled - Exp: disabled, Cur: disabled" | tee -a {{ detail_log }}
            exit 0
         fi
       register: acs_check
@@ -566,9 +566,9 @@
         echo "EXPECT: All CPUs should be set to 'performance'" >> {{ detail_log }}
         eval "$CMD" | sort | uniq -c >> {{ detail_log }}
         if eval "$CMD" | grep -v 'performance'; then
-           echo "FAIL - Governor mismatch - Exp: performance, Cur: mixed/other"
+           echo "FAIL - Governor mismatch - Exp: performance, Cur: mixed/other" | tee -a {{ detail_log }}
         else
-           echo "PASS - Governor verified - Exp: performance, Cur: performance"
+           echo "PASS - Governor verified - Exp: performance, Cur: performance" | tee -a {{ detail_log }}
         fi
       register: governor_check
       tags: [phase2, system]
@@ -617,9 +617,9 @@
         t_val=$(eval "$CMD")
         echo "$t_val" >> {{ detail_log }}
         if echo "$t_val" | grep -q "\[never\]"; then
-           echo "PASS - THP disabled - Exp: never, Cur: never"
+           echo "PASS - THP disabled - Exp: never, Cur: never" | tee -a {{ detail_log }}
         else
-           echo "WARN - THP enabled - Exp: never, Cur: enabled"
+           echo "WARN - THP enabled - Exp: never, Cur: enabled" | tee -a {{ detail_log }}
         fi
       register: thp_check
       tags: [phase2, system]
@@ -692,11 +692,11 @@
         done
 
         if [ $fail -eq 1 ]; then
-             echo "FAIL - Advanced settings invalid - Exp: RlxdOrd+, Cur: RlxdOrd-"
+             echo "FAIL - Advanced settings invalid - Exp: RlxdOrd+, Cur: RlxdOrd-" | tee -a {{ detail_log }}
         elif [ $warn -eq 1 ]; then
-             echo "WARN - MRRS/MPS suboptimal - Exp: optimal, Cur: suboptimal"
+             echo "WARN - MRRS/MPS suboptimal - Exp: optimal, Cur: suboptimal" | tee -a {{ detail_log }}
         else
-             echo "PASS - Advanced Verified - Exp: optimal, Cur: optimal"
+             echo "PASS - Advanced Verified - Exp: optimal, Cur: optimal" | tee -a {{ detail_log }}
         fi
         exit $fail
       register: pcie_adv_check
@@ -770,9 +770,9 @@
         echo "SMT Status: $smt" >> {{ detail_log }}
 
         if [ "$smt" = "on" ]; then
-           echo "WARN - SMT enabled - Exp: off, Cur: on"
+           echo "WARN - SMT enabled - Exp: off, Cur: on" | tee -a {{ detail_log }}
         else
-           echo "PASS - SMT disabled - Exp: off, Cur: off"
+           echo "PASS - SMT disabled - Exp: off, Cur: off" | tee -a {{ detail_log }}
         fi
       register: smt_check
       tags: [phase2, system]
@@ -848,9 +848,9 @@
         echo "EXPECT: Link status should be UP" >> {{ detail_log }}
         eval "$CMD" >> {{ detail_log }} 2>&1
         if eval "$CMD" | grep 'Link status' | grep -v 'UP'; then
-           echo "FAIL - Links down - Exp: UP, Cur: down/mixed"
+           echo "FAIL - Links down - Exp: UP, Cur: down/mixed" | tee -a {{ detail_log }}
         else
-           echo "PASS - Links verified - Exp: UP, Cur: UP"
+           echo "PASS - Links verified - Exp: UP, Cur: UP" | tee -a {{ detail_log }}
         fi
       register: port_status
       tags: [phase3, nic]
@@ -898,9 +898,9 @@
         eval "$CMD" | grep -E 'Port|Speed' >> {{ detail_log }}
 
         if eval "$CMD" | grep 'Speed' | grep -v "{{ expected_speed | regex_replace('G', '') }}"; then
-             echo "FAIL - Speed mismatch - Exp: {{ expected_speed }}, Cur: mismatch"
+             echo "FAIL - Speed mismatch - Exp: {{ expected_speed }}, Cur: mismatch" | tee -a {{ detail_log }}
         else
-             echo "PASS - Speed verified - Exp: {{ expected_speed }}, Cur: {{ expected_speed }}"
+             echo "PASS - Speed verified - Exp: {{ expected_speed }}, Cur: {{ expected_speed }}" | tee -a {{ detail_log }}
         fi
       register: speed_check
       tags: [phase3, nic]
@@ -953,9 +953,9 @@
         done
 
         if [ $fail -eq 0 ]; then
-           echo "PASS - MTU verified - Exp: >=9000, Cur: jumbo"
+           echo "PASS - MTU verified - Exp: >=9000, Cur: jumbo" | tee -a {{ detail_log }}
         else
-           echo "FAIL - MTU too low - Exp: >=9000, Cur: too low"
+           echo "FAIL - MTU too low - Exp: >=9000, Cur: too low" | tee -a {{ detail_log }}
         fi
         exit $fail
       register: eth_mtu_check
@@ -1017,9 +1017,9 @@
         done < <(eval "$CMD" | grep "active_mtu")
 
         if [ $fail -eq 0 ]; then
-           echo "PASS - RDMA MTU verified - Exp: >=4096, Cur: active"
+           echo "PASS - RDMA MTU verified - Exp: >=4096, Cur: active" | tee -a {{ detail_log }}
         else
-           echo "FAIL - RDMA MTU low - Exp: >=4096, Cur: $min_mtu"
+           echo "FAIL - RDMA MTU low - Exp: >=4096, Cur: $min_mtu" | tee -a {{ detail_log }}
         fi
         exit $fail
       args:
@@ -1116,9 +1116,9 @@
         done
 
         if [ $warn -eq 1 ]; then
-           echo "WARN - Autoneg enabled - Exp: disabled, Cur: enabled"
+           echo "WARN - Autoneg enabled - Exp: disabled, Cur: enabled" | tee -a {{ detail_log }}
         else
-           echo "PASS - Autoneg disabled - Exp: disabled, Cur: disabled"
+           echo "PASS - Autoneg disabled - Exp: disabled, Cur: disabled" | tee -a {{ detail_log }}
         fi
       register: an_check
       tags: [phase3, nic]
@@ -1158,9 +1158,9 @@
         echo "CMD: $CMD" >> "{{ detail_log }}"
         eval "$CMD" >> "{{ detail_log }}" 2>&1
         if eval "$CMD" | grep 'State:' | grep -v 'Active'; then
-             echo "FAIL - RDMA inactive - Exp: active, Cur: inactive/mixed"
+             echo "FAIL - RDMA inactive - Exp: active, Cur: inactive/mixed" | tee -a {{ detail_log }}
         else
-             echo "PASS - RDMA Active - Exp: active, Cur: active"
+             echo "PASS - RDMA Active - Exp: active, Cur: active" | tee -a {{ detail_log }}
         fi
       register: rdma_status
       tags: [phase3, rdma]
@@ -1206,9 +1206,9 @@
         eval "$CMD" >> {{ detail_log }} 2>&1
         cnt=$(eval "$CMD" | grep "Firmware" | awk '{print $NF}' | sort | uniq | wc -l)
         if [ "$cnt" -eq 1 ]; then
-             echo "PASS - FW consistent - Exp: matching, Cur: matching"
+             echo "PASS - FW consistent - Exp: matching, Cur: matching" | tee -a {{ detail_log }}
         else
-             echo "FAIL - FW mismatch - Exp: matching, Cur: $cnt versions"
+             echo "FAIL - FW mismatch - Exp: matching, Cur: $cnt versions" | tee -a {{ detail_log }}
         fi
       register: fw_count
       tags: [phase3, nic]
@@ -1289,9 +1289,9 @@
 
         # Output result
         if [ "$CUSTOM_RULES" -gt 0 ]; then
-          echo "INFO - SBR configured - Exp: N/A, Cur: $CUSTOM_RULES rules"
+          echo "INFO - SBR configured - Exp: N/A, Cur: $CUSTOM_RULES rules" | tee -a {{ detail_log }}
         else
-          echo "INFO - No SBR - Exp: N/A, Cur: standard routing"
+          echo "INFO - No SBR - Exp: N/A, Cur: standard routing" | tee -a {{ detail_log }}
         fi
       register: sbr_check
       tags: [phase3, routing]
@@ -1380,11 +1380,11 @@
         echo "Maximum temperature: ${max_temp}°C" >> {{ detail_log }}
 
         if [ $fail -eq 1 ]; then
-           echo "FAIL - Temp high - Exp: <65C, Cur: ${max_temp}C"
+           echo "FAIL - Temp high - Exp: <65C, Cur: ${max_temp}C" | tee -a {{ detail_log }}
         elif [ $warn -eq 1 ]; then
-           echo "WARN - Temp elevated - Exp: <60C, Cur: ${max_temp}C"
+           echo "WARN - Temp elevated - Exp: <60C, Cur: ${max_temp}C" | tee -a {{ detail_log }}
         else
-           echo "PASS - Temp OK - Exp: <60C, Cur: ${max_temp}C"
+           echo "PASS - Temp OK - Exp: <60C, Cur: ${max_temp}C" | tee -a {{ detail_log }}
         fi
 
         exit $fail
@@ -1456,25 +1456,25 @@
 
         # PAUSE is always a warning in both modes
         if [ $pause_rx -gt 0 ] || [ $pause_tx -gt 0 ]; then
-             echo "WARN - PFC/PAUSE frames detected - Exp: 0, Cur: detected"
+             echo "WARN - PFC/PAUSE frames detected - Exp: 0, Cur: detected" | tee -a {{ detail_log }}
              warn=1
         fi
 
         if [ "{{ uec_mode }}" = "True" ]; then
           # UEC Mode: Drops tolerable (info only)
           if [ $drops -gt 0 ]; then
-            echo "INFO - UEC drops detected - Exp: tolerable, Cur: detected"
+            echo "INFO - UEC drops detected - Exp: tolerable, Cur: detected" | tee -a {{ detail_log }}
           fi
         else
           # RDMA Mode: Zero drops required
           if [ $drops -gt 0 ]; then
-            echo "FAIL - RDMA drops detected - Exp: 0, Cur: detected"
+            echo "FAIL - RDMA drops detected - Exp: 0, Cur: detected" | tee -a {{ detail_log }}
             fail=1
           fi
         fi
 
         if [ $fail -eq 0 ] && [ $warn -eq 0 ] && [ $drops -eq 0 ]; then
-            echo "PASS - Port counters verified - Exp: clean, Cur: clean"
+            echo "PASS - Port counters verified - Exp: clean, Cur: clean" | tee -a {{ detail_log }}
         fi
 
         exit $fail
@@ -1554,10 +1554,10 @@
         if eval "$CMD_FAIL"; then
             echo "FAIL: Uncorrectable Words detected:" >> {{ detail_log }}
             eval "$CMD_FAIL" >> {{ detail_log }}
-            echo "FAIL - RSFEC errors - Exp: 0, Cur: detected"
+            echo "FAIL - RSFEC errors - Exp: 0, Cur: detected" | tee -a {{ detail_log }}
             exit 1
         else
-            echo "PASS - Signal integrity - Exp: 0 uncorrectable, Cur: 0"
+            echo "PASS - Signal integrity - Exp: 0 uncorrectable, Cur: 0" | tee -a {{ detail_log }}
             exit 0
         fi
       register: fec_check
@@ -1657,9 +1657,9 @@
         echo "Summary: RX_BAD=$rx_bad_count TX_BAD=$tx_bad_count RX_TRUNCATED=$rx_trunc_count TX_TRUNCATED=$tx_trunc_count" >> {{ detail_log }}
 
         if [ $fail -eq 0 ]; then
-           echo "PASS - Frame integrity - Exp: 0 bad, Cur: 0 bad"
+           echo "PASS - Frame integrity - Exp: 0 bad, Cur: 0 bad" | tee -a {{ detail_log }}
         else
-           echo "FAIL - Bad frames detected - Exp: 0, Cur: detected"
+           echo "FAIL - Bad frames detected - Exp: 0, Cur: detected" | tee -a {{ detail_log }}
         fi
         exit $fail
       register: bad_frames_check
@@ -1709,10 +1709,10 @@
         if [ -n "$errs" ]; then
            echo "Found Uncorrectable Errors:" >> {{ detail_log }}
            echo "$errs" >> {{ detail_log }}
-           echo "FAIL - PCIe errors in dmesg - Exp: 0, Cur: detected"
+           echo "FAIL - PCIe errors in dmesg - Exp: 0, Cur: detected" | tee -a {{ detail_log }}
         else
            echo "No uncorrectable errors found in dmesg." >> {{ detail_log }}
-           echo "PASS - Kernel logs verified - Exp: clean, Cur: clean"
+           echo "PASS - Kernel logs verified - Exp: clean, Cur: clean" | tee -a {{ detail_log }}
         fi
       register: dmesg_check
       tags: [phase4, pcie]
@@ -1730,10 +1730,10 @@
         if [ -n "$ecn_marks" ]; then
            echo "Active QPs with ECN marks:" >> {{ detail_log }}
            echo "$ecn_marks" >> {{ detail_log }}
-           echo "WARN - ECN activity detected - Exp: minimal, Cur: detected"
+           echo "WARN - ECN activity detected - Exp: minimal, Cur: detected" | tee -a {{ detail_log }}
         else
            echo "No excessive ECN activity detected." >> {{ detail_log }}
-           echo "PASS - ECN check - Exp: minimal, Cur: 0"
+           echo "PASS - ECN check - Exp: minimal, Cur: 0" | tee -a {{ detail_log }}
         fi
       register: ecn_check
       tags: [phase4, performance]
@@ -1856,9 +1856,9 @@
         fi
 
         if [ $warn -eq 0 ]; then
-             echo "PASS - Resources healthy - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/0 orphans"
+             echo "PASS - Resources healthy - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/0 orphans" | tee -a {{ detail_log }}
         else
-             echo "FAIL - Resource exhaustion - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/Orphans detected"
+             echo "FAIL - Resource exhaustion - Exp: <100 QPs/0 orphans, Cur: $active_qps QPs/Orphans detected" | tee -a {{ detail_log }}
         fi
         exit $warn
       register: resource_check

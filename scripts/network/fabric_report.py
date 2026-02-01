@@ -190,11 +190,27 @@ def generate_csv_exports(model, validation, output_dir, host_exceptions=None):
     links_path = os.path.join(output_dir, "exports/links.csv")
     with open(links_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['Link_ID', 'Source', 'Source_Port', 'Target', 'Target_Port', 'Speed', 'Status', 'Health', 'Rail', 'Type'])
+        writer.writerow(['Link_ID', 'Source', 'Source_Port', 'Target', 'Target_Port', 'Speed', 'Status', 'State', 'Health', 'Rail', 'Type'])
         for l in model.links:
+            # Extract operational status (UP/DOWN)
+            status = l.get('status', 'N/A')
+            if status and isinstance(status, str):
+                status = status.upper()
+
+            # Extract State (Physical RDMA state: POLLING, DISABLED, LINK_UP)
+            det = l.get('details', {})
+            state = l.get('custom_fields', {}).get('rdma_phys_state')
+            if not state:
+                state = det.get('Physical State')
+            if not state:
+                # Fallback to RDMA state if physical state not available
+                state = l.get('custom_fields', {}).get('rdma_state')
+            if not state:
+                state = det.get('RDMA State', 'N/A')
+
             writer.writerow([
                 l['id'], l['source'], l['source_port'], l['target'], l['target_port'],
-                l.get('speed', 'N/A'), l.get('status', 'N/A'), l.get('health', 'unknown'),
+                l.get('speed', 'N/A'), status, state, l.get('health', 'unknown'),
                 l.get('rail', 'N/A'), l.get('type', 'unknown')
             ])
 
@@ -538,6 +554,7 @@ def generate_fabric_topology_report(model, output_dir):
         pat = f"{links_per} links per spine port {mn}–{mx}"
         content += f"| {rail} | {leaf} | {spine} | {data['count']} | {l_rng} (dup) | {s_rng} (dup) | {pat} |\n"
 
+    content += "\n"
     content += "### Totals\n\n"
     content += "| Rail | Total leaf–spine links |\n"
     content += "| --- | --- |\n"
@@ -600,6 +617,7 @@ def generate_fabric_topology_report(model, output_dir):
             srcs = ", ".join(sorted(ssp_sources[ssp][rail]))
             content += f"| {ssp} | {rail} | {rng} | {srcs} |\n"
 
+    content += "\n"
     content += "### Totals\n\n"
     content += "| Rail | Total spine–superspine links |\n"
     content += "| --- | --- |\n"
@@ -686,6 +704,7 @@ def generate_fabric_topology_report(model, output_dir):
 
         content += f"| {host} | {r1_str} | {r2_str} | {count} |\n"
 
+    content += "\n"
     content += "### Totals\n\n"
     content += "| Rail | Total leaf–host links |\n"
     content += "| --- | --- |\n"
@@ -1158,6 +1177,7 @@ def generate_discovery_report(model, validation, output_dir):
 - **Total Rails**: {total_rails}
 - **Port Errors**: {len(model.port_errors)}
 - **Speed Mismatches**: {len(summary.get('speed_mismatches', []))}
+
 """
 
     # ------------------------------------------
@@ -1165,9 +1185,9 @@ def generate_discovery_report(model, validation, output_dir):
     # ------------------------------------------
     issues = summary.get('issues', [])
     content += "---\n\n"
-    content += "## Critical Issues ({len(issues)})\n\n"
+    content += f"## Critical Issues ({len(issues)})\n\n"
     content += "| # | Issue | Severity |\n"
-    content += "| --- |-------|----------|\n"
+    content += "| --- | ----- | -------- |\n"
     for i, issue in enumerate(issues, 1):
         severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
         content += f"| {i} | {issue} | {severity} |\n"
@@ -1223,7 +1243,7 @@ def generate_discovery_report(model, validation, output_dir):
     # Rail Balance
     content += "### Rail Balance (Hosts per Leaf per Rail)\n\n"
     content += "| Leaf | Rail 0 | Rail 1 | Rail 2 | Rail 3 | Status |\n"
-    content += "|------|--------|--------|--------|--------|--------|\n"
+    content += "| -----| ------ | ------ | ------ | ------ | ------ |\n"
 
     if leaf_rail_map:
         for leaf in sorted(leaf_rail_map.keys()):
@@ -1244,11 +1264,12 @@ def generate_discovery_report(model, validation, output_dir):
             content += f"| {leaf} | {r0} | {r1} | {r2} | {r3} | {status} |\n"
     else:
         content += "\n*No rail alignment data available.*\n"
+    content += "\n"
 
     # RDMA Consistency
     content += "### RDMA Mapping Consistency\n\n"
     content += "| Interface | RDMA Device | Status |\n"
-    content += "|-----------|-------------|--------|\n"
+    content += "| --------- | ----------- | ------ |\n"
     rdma_map = summary.get('rdma_mapping', {})
     for iface in sorted(rdma_map.keys()):
         rdmas = rdma_map[iface]
@@ -1265,16 +1286,18 @@ def generate_discovery_report(model, validation, output_dir):
     # Switch Errors
     content += "### Switch Port Error Details\n\n"
     content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
-    content += "|--------|------|--------|--------|--------|--------|-------|\n"
+    content += "| ------ | ---- | ------ | ------ | ------ | ------ | ----- |\n"
     for err in all_switch_errors:
         content += f"| {err['device']} | {err['port']} | {err['rx_err']} | {err['tx_err']} | {err['rx_drp']} | {err['tx_drp']} | **{err['total']}** |\n"
+    content += "\n"
 
     # Host Errors
     content += "### Host Port Error Details\n\n"
     content += "| Device | Port | RSFEC Uncorr | Rx Bad | Tx Bad | Total |\n"
-    content += "|--------|------|--------------|--------|--------|-------|\n"
+    content += "| ------ | ---- | ------------ | ------ | ------ | ----- |\n"
     for err in all_host_errors:
         content += f"| {err['device']} | {err['port']} | {err.get('fec_uncorr', 0)} | {err.get('rx_bad', 0)} | {err.get('tx_bad', 0)} | **{err['total']}** |\n"
+    content += "\n"
 
     # ------------------------------------------
     # Connection Details (Full List)
@@ -1338,59 +1361,84 @@ def generate_validation_report(model, validation, output_dir):
         if p > 0: return "✅ PASS"
         return "⚠️ SKIP" # No data
 
-    # 1. Physical Layer Breakdown
-    phy_checks = getattr(validation, 'phy_checks', [])
-    # Issues list in phy_checks usually contains strings like "Speed Mismatch", "FEC Uncorr"
-    # Note: phy_checks currently only stores FAILURES. Passing links aren't stored there.
-    # We estimate 'Pass' count by subtracting failures from Total Links (approx).
+    def fmt_lnk(dev, phys, log):
+        if not phys or phys == 'N/A' or phys == 'Unknown':
+            return f"**{dev}**:{log}"
+        return f"**{dev}**:{log} ({phys})"
     total_links = len(model.links)
 
-    # Init counters
-    # [Pass, Warn, Fail]
-    c_fec = [total_links, 0, 0]
-    c_ber = [total_links, 0, 0]
-    c_speed = [total_links, 0, 0]
+    # Recalculate Link State Statistics by iterating over ALL links
+    c_state_pass = 0
+    c_state_warn = 0
+    c_state_fail = 0
+
+    for l in model.links:
+        status = str(l.get('status', 'Unknown')).lower()
+        if status in ['up', 'active', 'connected', 'good']:
+            c_state_pass += 1
+        elif status == 'unknown':
+             c_state_warn += 1
+        else:
+             c_state_fail += 1
+
+    c_state = [c_state_pass, c_state_warn, c_state_fail]
+    total_up = c_state_pass
+
+    total_not_up = c_state_warn + c_state_fail
+
+    # Initialize counters with appropriate populations
+    # Gated checks (Operational only) now use total_up for PASS and total_not_up for WARN (Data Unavailable)
+    # UNLESS data is available (Temperature, Lane, DOM)
+    c_fec = [total_up, total_not_up, 0]
+    c_ber = [total_up, total_not_up, 0]
+    c_temp = [total_links, 0, 0] # Non-gated: Data available on down links
+
+    # Non-gated checks (Physical/Module health or Signal Path) use total_links base
     c_lane = [total_links, 0, 0]
     c_dom = [total_links, 0, 0]
 
+    phy_checks = getattr(validation, 'phy_checks', [])
     for c in phy_checks:
         issue_text = str(c.get('issues', [])).lower()
-        # Decrement pass, increment fail
         if "fec" in issue_text:
             c_fec[0] -= 1; c_fec[2] += 1
         if "symbol" in issue_text or "crc" in issue_text:
             c_ber[0] -= 1; c_ber[2] += 1
-        if "speed" in issue_text or "down" in issue_text:
-             c_speed[0] -= 1; c_speed[2] += 1
         if "lane" in issue_text:
              c_lane[0] -= 1; c_lane[2] += 1
-        if "bias" in issue_text or "voltage" in issue_text or "power" in issue_text:
+        if "bias" in issue_text or "voltage" in issue_text or ("power" in issue_text and "lane" not in issue_text):
              c_dom[0] -= 1; c_dom[2] += 1
+        if "temp" in issue_text:
+             c_temp[0] -= 1; c_temp[1] += 1
 
-    # Temperature
-    all_raw_issues = model.summary.get('issues', [])
-    temp_violations = len([i for i in all_raw_issues if 'Temperature Violation' in str(i)])
-    c_temp = [total_links - temp_violations, temp_violations, 0] # Temp usually warn
+    # Speed Mismatches (Gated logic: Pass on UP, Warn on DOWN)
+    all_raw_issues = validation.issues
+    speed_phy = [c for c in phy_checks if "speed" in str(c.get('issues', [])).lower()]
+    speed_fail = len(speed_phy)
+    c_speed = [total_up - speed_fail, total_not_up, speed_fail]
 
     # Define swap_issues and config_issues (Restored)
-    swap_issues = [i for i in all_raw_issues if "Cable Swap" in i]
+    swap_issues = [i for i in all_raw_issues if isinstance(i, dict) and i.get('connection_type') == 'Cable Swap']
     # config_issues logic (if needed elsewhere)
-    config_issues = [i for i in all_raw_issues if (("Mismatch" in i or "Inconsistent" in i) and "Cable Swap" not in i)]
+    config_issues = [i for i in all_raw_issues if isinstance(i, dict) and (("Mismatch" in str(i.get('diagnosis',''))) or ("Inconsistent" in str(i.get('diagnosis','')))) and i.get('connection_type') != 'Cable Swap']
 
     # 2. Connectivity
-    # Missing Links
-    miss_links = len(validation.issues)
-    exp_links = len(model.links) + miss_links # approx
-    c_conn = [exp_links - miss_links, 0, miss_links]
+    # Missing Cables (Gated: Only fail if physically absent)
+    gap_issues = [i for i in all_raw_issues if isinstance(i, dict) and i.get('connection_type') in ['Missing Link', 'Leaf-Spine', 'Spine-SuperSpine']]
+    xcvr_fail_issues = [i for i in gap_issues if "Missing Cable" in str(i.get('diagnosis',''))]
+    conn_warn_issues = [i for i in gap_issues if "Bad Cable/Connection" in str(i.get('diagnosis',''))]
 
-    # LLDP
+    xcvr_fail = len(xcvr_fail_issues)
+    xcvr_warn = len(conn_warn_issues)
+    exp_links = total_links + len(gap_issues)
+    c_xcvr = [exp_links - xcvr_fail - xcvr_warn, xcvr_warn, xcvr_fail]
+
+    # LLDP (Gated by link status for Fail vs Warn)
     lldp = getattr(validation, 'lldp_checks', [])
-    # lldp_checks only stores failures/mismatches in current implementation
-    # If list is empty => All good. If not empty => Failures.
-    # To get "Pass" count is hard without iterating all links again.
-    # We'll assume "Pass" = Total Links - Failures
-    lldp_fail = len(lldp)
-    c_lldp = [total_links - lldp_fail, 0, lldp_fail]
+    # count_status returns (p, w, f). Since analyzer only appends issues, p=0.
+    _, lldp_warn, lldp_fail = count_status(lldp)
+    # Pass = Total UP links - Those that failed
+    c_lldp = [total_up - lldp_fail, lldp_warn, lldp_fail]
 
     # 3. Routing
     # BGP
@@ -1450,9 +1498,11 @@ def generate_validation_report(model, validation, output_dir):
 
     # --- Missing Logic Implementations ---
 
-    # Cable Swap
-    # Defined earlier: swap_issues
-    c_swap = [total_links - len(swap_issues), 0, len(swap_issues)] # Approx pass count
+    # Cable Swap (Gated by link status for Fail vs Warn)
+    # swap_issues is already filtered as a list of dicts above
+    s_p, s_w, s_f = count_status(swap_issues, key="diagnosis")
+    # Pass = Total UP links - those that failed
+    c_swap = [total_up - s_f, s_w, s_f]
 
     # Architecture & Rail Topo
     rail_topo_checks = getattr(validation, 'rail_topo_checks', [])
@@ -1502,40 +1552,41 @@ def generate_validation_report(model, validation, output_dir):
     content += "| Check | Category | Symptom | Severity | Status | Pass | Warn | Fail |\n"
     content += "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
 
-    content += r("Physical", "[Link Integrity (FEC)](#physical-layer-validation)", "FEC Uncorrectable errors (>15 symbols)", "Critical", c_fec)
-    content += r("Physical", "[Bit Error Rate](#physical-layer-validation)", "RX_SYM or RX_CRC errors", "Critical/Warn", c_ber)
-    content += r("Physical", "[Temperature](#temperature-violations)", "Transceiver Temp > Threshold", "Warning", c_temp)
-    content += r("Physical", "[Link Speed/State](#physical-layer-validation)", "Speed mismatch or Link Down", "Critical", c_speed)
-    content += r("Physical", "[Lane Health](#physical-layer-validation)", "Single-lane FEC/Symbol errors", "Critical", c_lane)
-    content += r("Physical", "[Tx Bias/Voltage](#physical-layer-validation)", "DOM Tx bias or voltage out of spec", "Warning", c_dom)
+    content += r("Physical", "[Link State](#link-state)", "Link Down or Unknown", "Critical", c_state)
+    content += r("Physical", "[Link Speed](#link-speed)", "Negotiated speed < Capable", "Critical", c_speed)
+    content += r("Physical", "[Link Integrity](#link-integrity)", "Uncorrectable Data Loss", "Critical", c_fec)
+    content += r("Physical", "[Bit Error Rate](#bit-error-rate)", "Signal Health Quality Indications", "Warning", c_ber)
+    content += r("Physical", "[Rx Lane Health](#rx-lane-health)", "Rx Power, Loss of Signal, CDR Lock", "Critical", c_lane)
+    content += r("Physical", "[Tx Lane Health](#tx-lane-health)", "DOM Tx bias or voltage out of spec", "Warning", c_dom)
+    content += r("Physical", "[Transceiver Temperature](#transceiver-temperature)", "Transceiver Temp > Threshold", "Warning", c_temp)
 
-    content += r("Connectivity", "[Missing Links](#missing-links)", "Actual link count < Expected", "Critical", c_conn)
+    content += r("Connectivity", "[Missing Cables](#missing-cables)", "Actual module count < Expected", "Critical", c_xcvr)
     content += r("Connectivity", "[Cable Swap](#cable-swap)", "Incorrect wiring detected", "Critical", c_swap)
-    content += r("Connectivity", "[LLDP Mismatch](#lldp--connectivity-consistency)", "Neighbor identity/port mismatch", "Critical", c_lldp)
+    content += r("Connectivity", "[LLDP Mismatch](#lldp-mismatch)", "Neighbor identity/port mismatch", "Critical", c_lldp)
 
-    content += r("Topology", "[Architecture & Rail Topo](#architecture--rail-topology)", "Invalid Rail/Plane design", "Critical", [p_arch, w_arch, f_arch])
-    content += r("Topology", "[Topology Consistency](#topology-consistency)", "Graph rules violation", "Warning", c_topo)
+    content += r("Topology", "[Topology Architecture](#topology-architecture)", "Topology workload architecture mismatch", "Critical", [p_arch, w_arch, f_arch])
+    content += r("Topology", "[Topology Consistency](#topology-consistency)", "Topology graph rules violation", "Warning", c_topo)
     content += r("Topology", "[Rail Balance](#rail-balance)", "Uneven host distribution", "Warning", [p_bal, w_bal, f_bal])
 
-    content += r("Routing", "[BGP Sessions](#bgp-configuration)", "Idle or Missing BGP sessions", "Critical", [p_bgp, w_bgp, f_bgp])
-    content += r("Routing", "[ECMP Path Asymmetry](#ecmp-routing-health)", "Unequal path counts across leaves", "Warning", [p_ecmp, w_ecmp, f_ecmp])
+    content += r("Routing", "[BGP Sessions](#bgp-sessions)", "Idle or Missing BGP sessions", "Critical", [p_bgp, w_bgp, f_bgp])
+    content += r("Routing", "[ECMP Path Asymmetry](#ecmp-path-asymmetry)", "Unequal path counts across leaves", "Warning", [p_ecmp, w_ecmp, f_ecmp])
 
-    content += r("Capacity", "[Oversubscription](#capacity--oversubscription)", "Bandwidth ratio > 1:1 (or Design Spec)", "Info/Warn", [p_cap, w_cap, f_cap])
-    content += r("Capacity", "[PFC Deadlock Risk](#congestion-audit)", "PFC pause frames > threshold", "Critical", [p_cong, w_cong, f_cong])
+    content += r("Capacity", "[Oversubscription](#oversubscription)", "Bandwidth ratio > 1:1 or Design Spec", "Warning", [p_cap, w_cap, f_cap])
+    content += r("Capacity", "[PFC Deadlock Risk](#pfc-deadlock-risk)", "PFC pause frames > threshold", "Critical", [p_cong, w_cong, f_cong])
 
-    content += r("Config", "[QoS/PFC Consistency](#qos-configuration-consistency)", "Mismatched QoS profiles across hosts", "Warning", [p_qos, w_qos, f_qos])
-    content += r("Config", "[DCQCN Config](#dcqcn-configuration-consistency)", "Inconsistent Congestion Control", "Warning", [p_dcqcn, w_dcqcn, f_dcqcn])
-    content += r("Config", "[PFC Config](#pfc-configuration-consistency)", "Inconsistent Flow Control", "Critical", [p_pfc, w_pfc, f_pfc])
-    content += r("Config", "[Cross-Layer PFC](#cross-layer-pfc-consistency)", "Host-Switch PFC negotiation fail", "Critical", [p_cross, w_cross, f_cross])
-    content += r("Config", "[MTU Mismatch](#mtu-consistency)", "Frame drops due to MTU variance", "Critical", c_mtu)
+    content += r("Config", "[QoS Consistency](#qos-consistency)", "Mismatched QoS profiles across hosts", "Warning", [p_qos, w_qos, f_qos])
+    content += r("Config", "[DCQCN Config](#dcqcn-config)", "Inconsistent Congestion Control", "Warning", [p_dcqcn, w_dcqcn, f_dcqcn])
+    content += r("Config", "[PFC Config](#pfc-config)", "Inconsistent Flow Control", "Critical", [p_pfc, w_pfc, f_pfc])
+    content += r("Config", "[Cross-Layer PFC](#cross-layer-pfc)", "Host-Switch PFC negotiation fail", "Critical", [p_cross, w_cross, f_cross])
+    content += r("Config", "[MTU Mismatch](#mtu-mismatch)", "Frame drops due to MTU variance", "Critical", c_mtu)
 
     content += r("System", "[IP Configuration](#ip-configuration)", "Invalid RDMA/BDF/Netplan", "Critical", [p_ident, w_ident, f_ident])
     content += r("System", "[Leaf-Host IP Pattern](#leaf-host-ip-pattern)", "Subnet/Rack alignment mismatch", "Warning", [p_ip, w_ip, f_ip])
-    content += r("System", "[Host Redundancy](#system-redundancy)", "Bond interface degraded / Non-LACP", "Critical", c_red)
-    content += r("System", "[Buffer Exhaustion](#buffer--congestion-health)", "Queue drops or memory pressure", "Critical", c_buf)
+    content += r("System", "[Host Redundancy](#host-redundancy)", "Bond interface degraded / Non-LACP", "Critical", c_red)
+    content += r("System", "[Buffer Exhaustion](#buffer-exhaustion)", "Queue drops or memory pressure", "Critical", c_buf)
 
-    content += r("Security", "[MAC Flapping](#security)", "Port security violations", "Critical", [p_mac, w_mac, f_mac])
-    content += r("Performance", "[Congestion Signals](#congestion-audit)", "ECN marks or queue buildup", "Warning", [p_cong_sig, w_cong_sig, f_cong_sig])
+    content += r("Security", "[MAC Flapping](#mac-flapping)", "Port security violations", "Critical", [p_mac, w_mac, f_mac])
+    content += r("Performance", "[Congestion Signals](#congestion-signals)", "ECN marks or queue buildup", "Warning", [p_cong_sig, w_cong_sig, f_cong_sig])
     content += "\n"
 
     content += "### Fabric Efficiency\n\n"
@@ -1571,68 +1622,270 @@ def generate_validation_report(model, validation, output_dir):
     # ------------------------------------------
     # Sub-Section: Physical Layer Validation
     # ------------------------------------------
-    content += "### Physical Layer Validation\n\n"
-    if hasattr(validation, 'phy_checks') and validation.phy_checks:
-        content += "| Link | Status | Issues |\n"
-        content += "| --- | --- | --- |\n"
-        for check in validation.phy_checks:
-            content += f"| {check['link']} | {check['status']} | {check['issues']} |\n"
+    content += "### Link State\n\n"
+    state_issues_found = False
 
-        content += "\n**💡 Recommendations:**\n\n"
-        content += "1. **FEC Uncorrectables**: If incrementing, clean optics immediately. **RxPower -11dBm** is a pre-failure state.\n"
-        content += "2. **Speed Negotiation**: 400G autoneg is unreliable. Force **'speed forced 400g'** and 'fec rs' on both ends.\n"
-        content += "3. **Symbol/CRC Errors**: Replace transceivers showing CRC increments; clean if only symbols are present.\n"
-        content += "4. **Media Check**: 400G passive DACs MUST be **< 2m**. Fiber insertion loss Target: < 1.0dB.\n\n"
+    # Iterate all links for state details
+    down_links = []
+    for l in model.links:
+        status = str(l.get('status', 'Unknown')).lower()
+        if status not in ['up', 'active', 'connected', 'good']:
+            state_issues_found = True
+            down_links.append(l)
 
-        content += "#### 📈 FEC Action Matrix\n"
-        content += "| Uncorrectables | RxPower | Fix Priority | Root Cause |\n"
-        content += "| :--- | :--- | :--- | :--- |\n"
-        content += "| <10/hour | -7~-2dBm | Monitor | Normal operation |\n"
-        content += "| 100-1K/hour | -9~-10dBm | 15min | CLEAN (3x sequence) |\n"
-        content += "| >10K/hour | Any | NOW | REPLACE Optic |\n\n"
+    if down_links:
+        content += "| Link ID | Source | Target | Status | State | Speed | Details |\n"
+        content += "| --- | --- | --- | --- | --- | --- | --- |\n"
+        for l in down_links:
+             det = l.get('details', {})
 
-        content += "#### 📉 400G Speed Negotiation Matrix\n"
-        content += "| Symptom | Config Match | Media Type | Fix Priority |\n"
-        content += "| :--- | :--- | :--- | :--- |\n"
-        content += "| DOWN | Yes | DAC/Optic | Cable/port physical check |\n"
-        content += "| 200G/100G | No | Correct | Explicit Speed/FEC config |\n"
-        content += "| DOWN | No | Correct | Autoneg settings (Force 400G) |\n"
-        content += "| 100G | Breakout | Native port | Recable breakout or reconfig |\n\n"
+             # Extract State (Physical RDMA state: POLLING, DISABLED, LINK_UP)
+             phys_state = l.get('custom_fields', {}).get('rdma_phys_state')
+             if not phys_state:
+                 phys_state = det.get('Physical State')
+             if not phys_state:
+                 # Fallback to RDMA state
+                 phys_state = l.get('custom_fields', {}).get('rdma_state', '-')
 
-        content += "#### 📉 Symbol/CRC Action Matrix\n"
-        content += "| Rate | DOM RxPower | Fix Priority | Likely Root Cause |\n"
-        content += "| :--- | :--- | :--- | :--- |\n"
-        content += "| <100/hr | Normal | Monitor | Normal FEC masking |\n"
-        content += "| 100-1000/hr | -8 to -3dBm | HIGH | Dirty optics (Clean 3x sequence) |\n"
-        content += "| >1000/hr | -10dBm+ | CRITICAL | Replace patch cord or optic |\n"
-        content += "| CRC Increments | Any | EMERGENCY | Hardware failure or Cable Loop |\n\n"
+             # Extract operational status (UP/DOWN)
+             status = l.get('status', 'Unknown')
+             if status and isinstance(status, str):
+                 status = status.upper()
 
-        content += "#### 🚦 Temperature Action Matrix\n"
-        content += "| Temp (°C) | All Modules | Single Module | Action |\n"
-        content += "| :--- | :--- | :--- | :--- |\n"
-        content += "| <65 | Normal | Normal | Monitor |\n"
-        content += "| 65-75 | WARNING | HIGH | Override Fan Speed + Airflow check |\n"
-        content += "| 75-85 | CRITICAL | REPLACE | Emergency cooling / Replace Optic |\n"
-        content += "| >85 | Shutdown | Shutdown | RMA Batch / Fatal Thermal runaway |\n\n"
-
-        content += "**✅ Success Criteria Checklist:**\n"
-        content += "- [ ] Full 400G negotiation (400 Full) on all links\n"
-        content += "- [ ] FEC KP4/RS enabled across all 400G segments\n"
-        content += "- [ ] RX_SYM < 10/hour idle, < 100/minute load\n"
-        content += "- [ ] RX_CRC = 0 sustained\n"
-        content += "- [ ] Max module temp < 65°C sustained\n"
-        content += "- [ ] DOM RxPower -8 to -3dBm stable\n"
-        content += "- [ ] iperf3 100Gbps+ sustained → 0% loss\n\n"
+             det_str = f"Netdev: {det.get('Netdev', '-')}"
+             content += f"| {l.get('id')} | {l.get('source')} ({l.get('source_port')}) | {l.get('target')} ({l.get('target_port')}) | **{status}** | {phys_state} | {l.get('speed')} | {det_str} |\n"
+        content += "\n**Recommendations:**\n"
+        content += "1. **Check Cables**: Verify physical connectivity for DOWN links.\n"
+        content += "2. **Verify Configuration**: Ensure ports are administratively UP.\n\n"
     else:
-        content += "✅ **No Action Required**: All links have matching speed, FEC settings, and no errors detected.\n\n"
+        content += "✅ **No Issues Detected**: All links are UP/Active.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: Transceiver Tx-Side Health (DOM)
+    # Sub-Section: Link Speed
     # ------------------------------------------
-    content += "### Transceiver Tx-Side Health (DOM)\n\n"
+    content += "### Link Speed\n\n"
+
+    # Filter for Speed issues specifically
+    speed_issues_list = [c for c in getattr(validation, 'phy_checks', []) if "speed" in str(c.get('issues', [])).lower()]
+
+    if speed_issues_list:
+        content += "| Link ID | Status | Current Speed | Issues | Action |\n"
+        content += "| --- | --- | --- | --- | --- |\n"
+        for i in speed_issues_list:
+             content += f"| {i.get('link')} | {i.get('status')} | **{i.get('speed', 'N/A')}** | {i.get('issues')} | Check Auto-Neg/Cable |\n"
+        content += "\n"
+    else:
+        content += "✅ **Pass**: All links negotiated to their full capability (400G/200G).\n\n"
+
+    content += "#### 400G Speed Negotiation Matrix\n"
+    content += "| Symptom | Config Match | Media Type | Fix Priority |\n"
+    content += "| :--- | :--- | :--- | :--- |\n"
+    content += "| DOWN | Yes | DAC/Optic | Cable/port physical check |\n"
+    content += "| 200G/100G | No | Correct | Explicit Speed/FEC config |\n"
+    content += "| DOWN | No | Correct | Auto-neg settings (Force 400G) |\n"
+    content += "| 100G | Breakout | Native port | Recable breakout or reconfig |\n\n"
+
+    content += "---\n\n"
+    content += "### Physical Layer Validation\n\n"
+
+    # Filter Physical Issues from the analyzer results
+    all_phy = getattr(validation, 'phy_checks', [])
+
+    fec_issues = [i for i in all_phy if 'FEC' in str(i.get('issues', ''))]
+    ber_issues = [i for i in all_phy if 'Symbol' in str(i.get('issues', '')) or 'CRC' in str(i.get('issues', ''))]
+    lane_issues = [i for i in all_phy if 'Lane' in str(i.get('issues', ''))]
+
+    # ---------------------------------------------------------
+    # 1. Link Integrity
+    # ---------------------------------------------------------
+    content += "### Link Integrity\n\n"
+    content += "**Definition**: Analysis of Data Integrity (Packet Loss) via FEC counters.\n"
+    content += "**Checks**: FEC Uncorrectable errors and CRC.\n\n"
+
+    if fec_issues:
+        content += "| Link | Type | Issues | Suggested Action |\n"
+        content += "| --- | --- | --- | --- |\n"
+        for i in fec_issues:
+             content += f"| {i['link']} | **FEC Uncorrectable** | {i['issues']} | **REPLACE OPTIC** |\n"
+        content += "\n"
+    else:
+        content += "✅ **Pass**: No uncorrectable FEC errors detected.\n\n"
+
+    # ---------------------------------------------------------
+    # 2. Bit Error Rate
+    # ---------------------------------------------------------
+    content += "### Bit Error Rate\n\n"
+    content += "**Definition**: Analysis of Signal Quality via soft error counters.\n"
+    content += "**Checks**: Correctable Symbol Errors.\n\n"
+
+    if ber_issues:
+        content += "| Link | Type | Issues | Suggested Action |\n"
+        content += "| --- | --- | --- | --- |\n"
+        for i in ber_issues:
+             t = "Symbol Errors"
+             if "crc" in str(i['issues']).lower(): t = "CRC Errors"
+             content += f"| {i['link']} | {t} | {i['issues']} | Clean & Reseat |\n"
+        content += "\n"
+    else:
+        content += "✅ **Pass**: No Symbol or CRC errors detected.\n\n"
+
+    content += "#### Signal Health Action Matrix\n"
+    content += "| Type | Threshold | RxPower | Fix Priority | Root Cause |\n"
+    content += "| :--- | :--- | :--- | :--- | :--- |\n"
+    content += "| FEC Uncorr | >10K/hr | Any | **NOW** | **REPLACE Optic** |\n"
+    content += "| FEC Uncorr | 100-1K/hr | -9~-10dBm | 15min | CLEAN (3x sequence) |\n"
+    content += "| CRC | Any | Any | **EMERGENCY** | **Bad Cable** or Hardware Failure |\n"
+    content += "| RX_SYM | >1K/hr | -10dBm+ | CRITICAL | Replace patch cord or optic |\n"
+    content += "| RX_SYM | <100/hr | Normal | Monitor | Normal FEC masking |\n\n"
+
+    # ---------------------------------------------------------
+    # 3. Rx Lane Health
+    # ---------------------------------------------------------
+    content += "### Rx Lane Health\n\n"
+    content += "**Definition**: Individual health of the 4 parallel SerDes lanes (400G = 4x100G) or 2 lanes (200G).\n"
+    content += "**Impact**: **Link Flapping**. A single dead lane causes the link to bounce or train down to a lower speed.\n\n"
+
+    # Analyze detailed lane stats from xcvr_details
+    lane_details = []
+    thresholds_info = {}
+
+    for host, dev in model.devices.items():
+        xcvr_text = dev.get('metadata', {}).get('xcvr_details', '')
+        if not xcvr_text: continue
+
+        # Parse blocks
+        blocks = xcvr_text.split('Port :')
+        for b in blocks[1:]:
+             # Extract Port Name
+             header_line = b.split('\n')[0]
+             port_match = re.search(r'\((.*?)\)', header_line)
+             port_name = port_match.group(1) if port_match else "Unknown"
+
+             # Split lanes
+             lanes = b.split('transceiver lane')
+
+             # Capture thresholds from the tail of the block
+             if len(lanes) > 1:
+                 tail = lanes[-1]
+                 for line in tail.split('\n'):
+                     if 'alarm' in line or 'warning' in line:
+                         parts = line.split(':')
+                         if len(parts) == 2:
+                             thresholds_info[parts[0].strip()] = parts[1].strip()
+
+             # Analyze Lanes
+             for l in lanes[1:]:
+                  lines = l.split('\n')
+                  l_id_line = lines[0]
+                  if ':' in l_id_line:
+                      l_id = l_id_line.split(':')[1].strip()
+                  else:
+                      continue
+
+                  # Parse metrics
+                  metrics = {}
+                  for line in lines:
+                      if ':' in line:
+                          k,v = line.split(':', 1)
+                          metrics[k.strip()] = v.strip()
+
+                  issues = []
+                  if metrics.get('Rx los', '0').strip() == '1': issues.append("Rx LOS")
+                  if metrics.get('Tx los', '0').strip() == '1': issues.append("Tx LOS")
+                  if metrics.get('Rx cdr lol', '0').strip() == '1': issues.append("Rx CDR Lock Lost")
+
+                  try:
+                      bias = float(metrics.get('Tx bias in mA', '0'))
+                      if bias > 90: issues.append(f"High Bias ({bias} mA)")
+                      elif bias < 10: issues.append(f"Low Bias ({bias} mA)")
+                  except: pass
+
+                  try:
+                      rx_pwr = float(metrics.get('Rx power in dBm', '-100'))
+                      if rx_pwr < -15 and metrics.get('Rx los', '0').strip() == '0':
+                           # Only flag low power if LOS is NOT asserted (weak signal),
+                           # or if we want to show all dead links.
+                           # Let's show it if it's very low.
+                           issues.append(f"Low Rx Power ({rx_pwr} dBm)")
+                  except: pass
+
+                  if issues:
+                       lane_details.append({
+                           'local': f"{host}:{port_name}",
+                           'lane': l_id,
+                           'issues': ", ".join(issues),
+                           'metrics': metrics
+                       })
+
+    if lane_issues or lane_details:
+        content += "| Link | Lane | Issues | Suggested Action |\n"
+        content += "| --- | --- | --- | --- |\n"
+        for i in lane_issues:
+              # Create compact issue description
+              issue_text = i.get('issues', '')
+              lane_display = i.get('lane_id', '?')
+
+              # Extract lane numbers if present (e.g., "Lane(s) 0" -> "Lane 0 LOS")
+              if 'Lane(s)' in issue_text:
+                  lane_match = re.search(r'Lane\(s\)\s+([\d,\s]+)', issue_text)
+                  if lane_match:
+                      lanes = lane_match.group(1).strip()
+                      lane_display = lanes
+                      if 'Loss of Signal' in issue_text:
+                          compact_issue = f"Lane {lanes} Rx LOS"
+                      else:
+                          compact_issue = f"Lane {lanes} failure"
+                  else:
+                      compact_issue = "Signal path failure"
+              elif 'Link status is DOWN' in issue_text:
+                  compact_issue = "Link DOWN - all lanes LOS"
+              elif 'Loss of Signal' in issue_text:
+                  compact_issue = "Rx LOS"
+              else:
+                  # Fallback: try to extract first meaningful part
+                  compact_issue = issue_text.split(':')[0] if ':' in issue_text else issue_text
+                  # Limit length
+                  compact_issue = compact_issue[:50] + "..." if len(compact_issue) > 50 else compact_issue
+
+              content += f"| {i['link']} | {lane_display} | {compact_issue} | Check Lane |\n"
+        for d in lane_details:
+              content += f"| {d['local']} | {d['lane']} | {d['issues']} | Check Optic/Cable |\n"
+        content += "\n"
+    else:
+         content += "✅ **Pass**: All lanes are balanced and healthy.\n\n"
+
+    # Thresholds Table
+    if thresholds_info:
+        content += "#### Transceiver DOM Thresholds (Discovered)\n"
+        content += "| Metric | Value |\n| ----- | ----- |\n"
+        for k in sorted(thresholds_info.keys()):
+             content += f"| {k} | {thresholds_info[k]} |\n"
+        content += "\n"
+
+    content += "##### Lane Health Matrix\n"
+    content += "| Symptom | Lane 0 | Lanes 1-3 | Likely Root Cause | Fix Priority |\n"
+    content += "| :--- | :--- | :--- | :--- | :--- |\n"
+    content += "| FEC 50K | 100 | Normal | VCSEL array failure | REPLACE Optic |\n"
+    content += "| RxPower -10dBm | -2dBm | Normal | MPO contamination | Clean ferrules (3x) |\n"
+    content += "| High symbol | Normal | Normal | SerDes / Cage | Move Optic to Iso |\n"
+    content += "| **Lane 0 Failure** | **Fail** | **Pass** | **Clock Sync/Pilot Tone** | **REPLACE Optic** |\n\n"
+    # Success Criteria (Global)
+    content += "**✅ Success Criteria Checklist:**\n"
+    content += "- [ ] Full 400G negotiation (400 Full) on all links\n"
+    content += "- [ ] FEC KP4/RS enabled across all 400G segments\n"
+    content += "- [ ] RX_SYM < 10/hour idle, < 100/minute load\n"
+    content += "- [ ] RX_CRC = 0 sustained\n"
+    content += "- [ ] Max module temp < 65°C sustained\n"
+    content += "- [ ] DOM RxPower -8 to -3dBm stable\n"
+    content += "- [ ] iperf3 100Gbps+ sustained → 0% loss\n\n"
+
+    # ------------------------------------------
+    # Sub-Section: Tx Lane Health (DOM)
+    # ------------------------------------------
+    content += "### Tx Lane Health\n\n"
     content += "Tx-side DOM anomalies predict intermittent failures under load—aging lasers clip during RCCL bursts, voltage ripple causes PAM4 eye closure.\n\n"
 
-    content += "#### 📊 QSFP-DD 400G Tx DOM Thresholds\n"
+    content += "#### QSFP-DD 400G Tx DOM Thresholds\n"
     content += "| Parameter | Normal Range | Warning | Alarm | Action |\n"
     content += "| :--- | :--- | :--- | :--- | :--- |\n"
     content += "| Tx Bias | 50-85mA/lane | 90mA | >100mA | REPLACE |\n"
@@ -1640,7 +1893,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "| Voltage | 3.1-3.5V | 2.9V | <2.8V | Cage/PSU |\n"
     content += "| Temp | 25-70°C | 75°C | >80°C | Airflow |\n\n"
 
-    content += "**💡 Monitoring Recommendations:**\n\n"
+    content += "**Monitoring Recommendations:**\n\n"
     content += "1. **Laser Aging**: If Tx Bias > 90mA, laser is reaching end-of-life. Plan replacement within 7 days.\n"
     content += "2. **Laser Clipping**: High bias with normal Tx power indicates a clipped eye; replace immediately if FEC uncorrectables appear.\n"
     content += "3. **Voltage Stability**: If voltage ripples outside 3.1-3.5V range, check switch cage power supplies.\n\n"
@@ -1651,14 +1904,14 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Lane Health (Per-Lane Diagnostics)\n\n"
     content += "400G QSFP-DD uses 4x100G lanes. A single bad lane causes visible bus_bw degradation while the link stays UP.\n\n"
 
-    content += "#### 📉 Lane Health Matrix\n"
+    content += "#### Lane Health Matrix\n"
     content += "| Symptom | Lane 0 | Lanes 1-3 | Likely Root Cause | Fix Priority |\n"
     content += "| :--- | :--- | :--- | :--- | :--- |\n"
     content += "| FEC 50K | 100 | Normal | VCSEL array failure | REPLACE Optic |\n"
     content += "| RxPower -10dBm | -2dBm | Normal | MPO contamination | Clean ferrules (3x) |\n"
     content += "| High symbol | Normal | Normal | SerDes / Cage | Move Optic to Iso |\n\n"
 
-    content += "**💡 Success Criteria Checklist:**\n"
+    content += "**Success Criteria Checklist:**\n"
     content += "- [ ] RxPower: All 4 lanes ±1dB balanced\n"
     content += "- [ ] FEC uncorrectable: All lanes < 1K/hour\n"
     content += "- [ ] No single lane outliers (>10x avg)\n\n"
@@ -1669,7 +1922,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Advanced Optical Validation (Chronic Issues)\n\n"
     content += "Beyond basic DOM cleaning, advanced testing identifies chronic root causes of 400GE PAM4 bit errors that persist after optic swaps.\n\n"
 
-    content += "#### 📉 Actionable Thresholds (Tier 2 Certification)\n"
+    content += "#### Actionable Thresholds (Tier 2 Certification)\n"
     content += "| Test | PASS | WARNING | FAIL | Fix |\n"
     content += "| :--- | :--- | :--- | :--- | :--- |\n"
     content += "| OTDR IL | <1.0dB | 1.0-1.5dB | >1.5dB | Rework plant |\n"
@@ -1677,22 +1930,22 @@ def generate_validation_report(model, validation, output_dir):
     content += "| Event Loss | <0.2dB | 0.2-0.3dB | >0.3dB | Find/replace |\n"
     content += "| Pre-FEC BER | <1e-5 | 1e-4 | >2.4e-4 | Replace optic |\n\n"
 
-    content += "**💡 Field Workflow (30min Chronic Case):**\n\n"
+    content += "**Field Workflow (30min Chronic Case):**\n\n"
     content += "1. **Identify**: If high FEC uncorrectables persist after 2 cleanings and an optic swap.\n"
     content += "2. **OTDR Trace**: Map the fiber path to identify events (microbends/dirty patch panels) > 0.3dB.\n"
     content += "3. **Stress Testing**: Use PRBS31 @ 400G line rate to validate the path stability under load.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: LLDP & Connectivity Consistency
+    # Sub-Section: LLDP Mismatch
     # ------------------------------------------
-    content += "### LLDP & Connectivity Consistency\n\n"
+    content += "### LLDP Mismatch\n\n"
     if hasattr(validation, 'lldp_checks') and validation.lldp_checks:
         content += "| Link | Source | Port | Expected | Discovered | Status |\n"
         content += "| --- | --- | --- | --- | --- | --- |\n"
         for check in validation.lldp_checks:
              content += f"| {check.get('link_id')} | {check.get('source')} | {check.get('port')} | {check.get('expected_neighbor')} | {check.get('discovered_neighbor')} | {check.get('status')} |\n"
 
-        content += "\n**💡 Recommendations:**\n\n"
+        content += "\n**Recommendations:**\n\n"
         content += "1. **Logical vs Physical**: Link is UP but logically miswired. Do not trust \"up/up\" status without LLDP matching design.\n"
         content += "2. **Cable Trace**: Physically follow the cable from source port to patch panel and destination.\n"
         content += "3. **Role Validation**: Ensure host ports see hosts and spine ports see spines. Role violations indicate serious topology errors.\n\n"
@@ -1700,16 +1953,16 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Issues Detected**: All LLDP neighbors match the topology intent.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: MTU Consistency
+    # Sub-Section: MTU Mismatch
     # ------------------------------------------
-    content += "### MTU Consistency\n\n"
+    content += "### MTU Mismatch\n\n"
     if hasattr(validation, 'mtu_checks') and validation.mtu_checks:
         content += "| Link | Status | Details |\n"
         content += "| --- | --- | --- |\n"
         for check in validation.mtu_checks:
             content += f"| {check.get('link')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n**💡 Recommendations:**\n\n"
+        content += "\n**Recommendations:**\n\n"
         content += "1. **Standardize on 9216**: All Host NICs, Bonds, Switching Ports (Leaf/Spine).\n"
         content += "2. **Avoid 9000/9198**: These values cause fragmentation with VXLAN overlays (50B overhead) which kills RCCL performance.\n"
         content += "3. **Pollara/ConnectX Defaults**: Ensure NIC drivers are not defaulting to 4096.\n\n"
@@ -1717,11 +1970,11 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Issues Detected**: All links are consistent and using recommended Jumbo Frame sizes (9216).\n\n"
 
     # ------------------------------------------
-    # Sub-Section: Rail Balance & Topology
+    # Sub-Section: Rail & Design Consistency
     # ------------------------------------------
-    content += "### Rail Balance & Topology\n\n"
+    content += "### Rail & Design Consistency\n\n"
 
-    # 0. Graph Rules
+    # 0. Topology graph rules
     if hasattr(validation, 'topo_checks') and validation.topo_checks:
          content += "#### Graph Consistency\n\n"
          content += "| Check | Status | Details |\n"
@@ -1751,9 +2004,9 @@ def generate_validation_report(model, validation, output_dir):
          content += "✅ **Balanced**: All leaves serve the expected number of hosts.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: ECMP Routing Health
+    # Sub-Section: ECMP Path Asymmetry
     # ------------------------------------------
-    content += "### ECMP Routing Health\n\n"
+    content += "### ECMP Path Asymmetry\n\n"
     if hasattr(validation, 'ecmp_checks') and validation.ecmp_checks:
         content += "| Leaf Switch | Spine Count | Status | Details |\n"
         content += "| --- | --- | --- | --- |\n"
@@ -1764,9 +2017,9 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Warnings**: ECMP routing paths appear symmetrical.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: Buffer & Congestion Health
+    # Sub-Section: Buffer Exhaustion
     # ------------------------------------------
-    content += "### Buffer & Congestion Health\n\n"
+    content += "### Buffer Exhaustion\n\n"
     if hasattr(validation, 'buffer_checks') and validation.buffer_checks:
         content += "Hardware queue drops and shared buffer pool utilization analysis. Buffer exhaustion silently kills RCCL throughput during 200Gbps+ microbursts.\n\n"
 
@@ -1775,14 +2028,14 @@ def generate_validation_report(model, validation, output_dir):
         for check in validation.buffer_checks:
              content += f"| {check.get('device', 'N/A')} | {check.get('port', '-')} | {check.get('check')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n#### 📊 Buffer Health Matrix\n"
+        content += "\n#### Buffer Health Matrix\n"
         content += "| Symptom | Shared Pool | Lossless Q Depth | Likely Cause |\n"
         content += "| --- | --- | --- | --- |\n"
         content += "| Tail Drops | <70% | <50% | RCCL Hash Polarization |\n"
         content += "| PFC Storms | >90% | >80% | Insufficient Alpha Headroom |\n"
         content += "| Random Disconnects | >95% | >90% | ASIC Shared Pool Drain (Bug) |\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
+        content += "**Recommendations:**\n\n"
         content += "1. **Mitigate Microbursts**: Increase lossless queue headroom using Alpha Scaling (`alpha 5`).\n"
         content += "2. **PFC Watchdog**: Enable `priority-flow-control watchdog` to prevent fabric-wide congestion deadlocks.\n"
         content += "3. **Entropy Validation**: If drops occur with low pool usage, verify ECMP hashing and RCCL flow entropy.\n\n"
@@ -1803,9 +2056,9 @@ def generate_validation_report(model, validation, output_dir):
          content += "✅ **No Storms Detected**: PFC activity levels are normal.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: System Redundancy
+    # Sub-Section: Host Redundancy
     # ------------------------------------------
-    content += "### System Redundancy\n\n"
+    content += "### Host Redundancy\n\n"
     if hasattr(validation, 'redundancy_checks') and validation.redundancy_checks:
         content += "| Host | Link Count | Status | Details |\n"
         content += "| --- | --- | --- | --- |\n"
@@ -1816,9 +2069,9 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Issues Detected**: All hosts have at least 2 active uplinks.\n\n"
 
     # ------------------------------------------
-    # Sub-Section: Security & L2 Stability
+    # Sub-Section: MAC Flapping
     # ------------------------------------------
-    content += "### Security & L2 Stability\n\n"
+    content += "### MAC Flapping\n\n"
     if hasattr(validation, 'mac_checks') and validation.mac_checks:
         content += "MAC address instability and LACP bond health analysis. Stability is critical for NCCL/RCCL to prevent forwarding thrashing.\n\n"
 
@@ -1827,14 +2080,14 @@ def generate_validation_report(model, validation, output_dir):
         for check in validation.mac_checks:
              content += f"| {check.get('device', 'N/A')} | {check.get('port', '-')} | {check.get('check')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n#### 📊 MAC Flap Root Cause Matrix\n"
+        content += "\n#### MAC Flap Root Cause Matrix\n"
         content += "| Flapping Ports | MAC Owner | Likely Root Cause | Recommended Fix |\n"
         content += "| --- | --- | --- | --- |\n"
         content += "| LACP Bond Members | Single Host | FEC/Symbol Errors | Clean/Replace Optics |\n"
         content += "| Same Rack Leaf Ports | Multiple Hosts | STP Loop | Audit rack cabling |\n"
         content += "| Cross-Rack Ports | Single MAC | Duplicate MAC | Fix vNIC/VF config |\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
+        content += "**Recommendations:**\n\n"
         content += "1. **Check LACP Health**: If bond members are flapping, verify `show port-channel summary` on the switch and `/proc/net/bonding/bond0` on the host.\n"
         content += "2. **Physical Cleanup**: Clean MPO/LC connectors and optics for any port showing `FEC_UNCORRECTABLE` errors.\n"
         content += "3. **STP Validation**: Check for `show spanning-tree inconsistentports` to ensure no active loops are causing relearning storms.\n\n"
@@ -1842,44 +2095,126 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Action Required**: MAC table is stable and no L2 anomalies detected.\n\n"
 
     # ------------------------------------------
+    # Section: Transceiver Temperature
     # ------------------------------------------
-    # Section: Missing Links
-    # ------------------------------------------
-    content += "---" + "\n"
-    content += "### Missing Links\n\n"
-    if validation.issues:
-        content += f"**Total Missing Links Identified**: {len(validation.issues)}\n\n"
+    content += "---\n\n"
+    content += "### Transceiver Temperature\n\n"
 
-        # 1. PINPOINT MISSING EDGES (Grep-friendly format)
-        content += "#### 📍 Pinpointed Missing Links (Grep-friendly)\n"
+    # Extract temperature violations from summary issues
+    temp_violations = []
+    if 'issues' in model.summary:
+        for issue in model.summary['issues']:
+            if 'Temperature Violation' in str(issue):
+                # Parse: "⚠️ Temperature Violation: Rail1-L1:Ethernet8<->smci355-ccs-aus-g12-06:eth2 is 75°C (Threshold 70°C)"
+                match = re.search(r'Temperature Violation: (.+?) is ([\d.]+)°C \(Threshold ([\d.]+)°C\)', str(issue))
+                if match:
+                    temp_violations.append({
+                        'link': match.group(1),
+                        'temperature': float(match.group(2)),
+                        'threshold': float(match.group(3))
+                    })
+
+    if temp_violations:
+        content += f"**Total Links with Temperature Violations**: {len(temp_violations)}\n\n"
+        content += "> [!WARNING]\n"
+        content += "> High transceiver temperatures can lead to increased bit error rates, link flapping, "
+        content += "and potential hardware failure. Prolonged operation above temperature thresholds significantly "
+        content += "reduces transceiver lifespan and can cause intermittent connectivity issues.\n\n"
+
+        content += "| Link | Temperature | Threshold | Exceedance | Status |\n"
+        content += "| --- | --- | --- | --- | --- |\n"
+        for viol in sorted(temp_violations, key=lambda x: x['temperature'], reverse=True):
+            exceedance = viol['temperature'] - viol['threshold']
+            status = "🔴 Critical" if exceedance > 10 else ("🟠 High" if exceedance > 5 else "🟡 Elevated")
+            content += f"| {viol['link']} | {viol['temperature']:.1f}°C | {viol['threshold']:.0f}°C | +{exceedance:.1f}°C | {status} |\n"
+        content += "\n"
+
+        content += "**Recommendations:**\n\n"
+        content += "1. **Increase Fan Speed (Immediate Action)**:\n\n"
+        content += "   ```bash\n"
+        content += "   # Set fans to full speed mode via Redfish\n"
+        content += "   ansible-playbook playbooks/monitor/redfish_fanmode.yaml --tags fan_full\n"
+        content += "   \n"
+        content += "   # Or use IPMI directly on specific BMC\n"
+        content += "   ipmitool -I lanplus -H <bmc_ip> -U <user> -P <pass> raw 0x30 0x45 0x01 0x01\n"
+        content += "   ```\n\n"
+
+        content += "2. **Verify Airflow & Cooling**:\n"
+        content += "   - Ensure all server fans are operational (check with `ansible-playbook playbooks/monitor/redfish_fanmode.yaml`)\n"
+        content += "   - Verify datacenter HVAC is maintaining proper ambient temperature (recommended: <25°C)\n"
+        content += "   - Check for blocked air vents or cable management issues restricting airflow\n"
+        content += "   - Confirm hot/cold aisle containment is properly sealed\n\n"
+
+        content += "3. **Monitor Temperature Trends:**\n\n"
+        content += "   ```bash\n"
+        content += "   # Collect transceiver temperature data\n"
+        content += "   show interface transceiver eeprom --dom | grep Temperature\n"
+        content += "   \n"
+        content += "   # Run continuous monitoring\n"
+        content += "   watch -n 60 'show interface transceiver eeprom --dom | grep Temperature'\n"
+        content += "   ```\n\n"
+
+        content += "4. **Reduce Link Utilization (If Persistent)**:\n"
+        content += "   - Review traffic patterns to identify heavily utilized links\n"
+        content += "   - Consider rebalancing workloads across rail topology\n"
+        content += "   - Evaluate if additional cooling capacity is needed for sustained high-bandwidth operations\n\n"
+
+        content += "5. **Hardware Assessment**:\n"
+        content += "   - For transceivers consistently >10°C above threshold, consider replacement\n"
+        content += "   - Check for firmware updates to transceivers or NIC cards\n"
+        content += "   - Verify transceiver specs are appropriate for ambient conditions\n\n"
+
+        # Get unique devices from violations
+        devices_affected = set()
+        for viol in temp_violations:
+            parts = viol['link'].split('<->')
+            if len(parts) == 2:
+                for part in parts:
+                    device = part.split(':')[0]
+                    devices_affected.add(device)
+
+        content += f"**Devices Affected**: {len(devices_affected)} devices have links with temperature violations\n"
+        content += f"  - {', '.join(sorted(devices_affected)[:10])}"
+        if len(devices_affected) > 10:
+            content += f" (and {len(devices_affected) - 10} more)"
+        content += "\n\n"
+    else:
+        content += "✅ **No Action Required**: All link temperatures are within acceptable thresholds.\n\n"
+
+    # ------------------------------------------
+    # Section: Missing Cables
+    # ------------------------------------------
+    content += "---\n\n"
+    content += "### Missing Cables\n\n"
+
+    if xcvr_fail_issues:
+        content += f"**❌ Critical Failures**: {len(xcvr_fail_issues)} cables are physically missing or disconnected from expected ports.\n\n"
+    else:
+        content += f"✅ **Pass**: All expected cables are physically linked (Total: {exp_links}).\n\n"
+
+    # Connectivity Warnings (Links physically present but DOWN)
+    if conn_warn_issues:
+        content += "#### Connectivity & Synchronization Warnings\n"
+        content += "The following links have cables present, but are not synchronized or have signal path issues.\n\n"
+        content += "| Node | Port | Remote | Rail | Diagnosis |\n"
+        content += "| :--- | :--- | :--- | :--- | :--- |\n"
+        for link in conn_warn_issues:
+            content += f"| {link.get('device_a','-')} | {link.get('a_interface','-')} | {link.get('device_b','-')} | {link.get('rail','-')} | {link.get('diagnosis','')} |\n"
+        content += "\n"
+
+    if gap_issues:
+        # 1. PINPOINT GAPS (Grep-friendly format)
+        content += "#### Pinpointed Gaps (Grep-friendly)\n"
         content += "```text\n"
-        for link in validation.issues:
-            content += f"MISSING_LINK: {link['device_a']} {link['port_a_logical']} ({link['a_interface']}) ↔ {link['device_b']} ({link['b_interface']}) | Rail: {link['rail']} | {link['diagnosis']}\n"
+        for link in gap_issues:
+            label = link.get('connection_type', 'GAP')
+            content += f"{label}: {link.get('device_a','N/A')} {link.get('port_a_logical','-')} ({link.get('a_interface','-')}) ↔ {link.get('device_b','N/A')} ({link.get('b_interface','-')}) | Rail: {link.get('rail','-')} | {link.get('diagnosis','')}\n"
         content += "```\n\n"
 
-        # 2. MISSING LINK IMPACT MATRIX
-        # Calculate missing links per leaf
-        leaf_missing_counts = defaultdict(int)
-        for link in validation.issues:
-            if link.get('role_a') == 'Leaf': leaf_missing_counts[link['device_a']] += 1
-            if link.get('role_b') == 'Leaf': leaf_missing_counts[link['device_b']] += 1
-
-        if leaf_missing_counts:
-            content += "#### 📉 Missing Link Impact Matrix\n\n"
-            content += "| Device | Missing Count | Capacity Loss | ECMP Penalty | Priority |\n"
-            content += "| :--- | :--- | :--- | :--- | :--- |\n"
-            for leaf, count in sorted(leaf_missing_counts.items()):
-                loss = (count / 8) * 100 # Assuming 8 spines per leaf
-                penalty = "Severe" if count >= 3 else "Significant" if count == 2 else "Minor"
-                priority = "EMERGENCY" if count >= 3 else "CRITICAL" if count == 2 else "HIGH"
-                priority_icon = "🔴" if priority != "HIGH" else "🟠"
-                content += f"| {leaf} | {count}/8 | {loss:.1f}% | {penalty} | {priority_icon} **{priority}** |\n"
-            content += "\n"
-
-        # 3. Intelligent Fixation (MGD)
+        # 2. Intelligent Fixation (MGD)
         if hasattr(validation, 'fixation_plan') and validation.fixation_plan:
-             content += "#### 🏁 Intelligent Fixation Plan (Minimum Graph Difference)\n"
-             content += "AI-Calculated discrete steps to restore symmetric ECMP via cable swaps or new connections.\n\n"
+             content += "#### Intelligent Fixation Plan (Minimum Graph Difference)\n"
+             content += "AI-Calculated discrete steps to restore symmetric ECMP via cabling changes.\n\n"
              content += "| Node | Action | Port | Current | Target | Description |\n"
              content += "| --- | --- | --- | --- | --- | --- |\n"
              for step in validation.fixation_plan:
@@ -1888,42 +2223,48 @@ def generate_validation_report(model, validation, output_dir):
                  content += f"| **{step['node']}** | {icon} | {step['port']} | {step['current']} | **{step['target']}** | {step['desc']} |\n"
              content += "\n"
 
-        # 4. Detailed Link Audit
-        content += "#### 🔍 Detailed Link Audit\n\n"
-        for idx, link in enumerate(validation.issues, 1):
-            content += f"##### Missing Link #{idx}: {link['device_a']} ↔ {link['device_b']} ({link['connection_type']})\n"
-            content += f"- **Diagnosis**: {link['diagnosis']}\n"
-            content += f"- **Impact**: {link['capacity_impact']:.1f}% capacity reduction on Rail {link['rail']}\n\n"
+        # 3. Detailed Gap Audit
+        content += "#### Detailed Cable & Gap Audit\n\n"
+        content += "| # | Connection | Type | Diagnosis | Impact | Side A (Port, Speed, MTU, Oper/Admin) | Side B (Port, Speed, MTU, Oper/Admin) |\n"
+        content += "| --- | --- | --- | --- | --- | --- | --- |\n"
+        for idx, link in enumerate(gap_issues, 1):
+            dev_a = link.get('device_a', 'Unknown')
+            dev_b = link.get('device_b', 'Unknown')
+            conn_type = link.get('connection_type', 'Gap')
+            connection = f"{dev_a} ↔ {dev_b}"
+            diagnosis = link.get('diagnosis', 'No details available')
+            impact = link.get('capacity_impact', 0.0)
+            impact_str = f"{impact:.1f}% capacity on Rail {link.get('rail', 'Unknown')}"
 
-            content += "| Role | Link Details | Speed | MTU | FEC | Oper | Admin |\n"
-            content += "| --- | --- | --- | --- | --- | --- | --- |\n"
-            d_a = fmt_lnk(link['device_a'], link['port_a_phys'], link['a_interface'])
-            content += f"| {link['role_a']} | {d_a} | {link['a_speed']} | {link['a_mtu']} | {link['a_fec']} | **{link['a_oper']}** | **{link['a_admin']}** |\n"
-            d_b = fmt_lnk(link['device_b'], link['port_b_phys'], link['b_interface'])
-            content += f"| {link['role_b']} | {d_b} | {link['b_speed']} | {link['b_mtu']} | {link['b_fec']} | **{link['b_oper']}** | **{link['b_admin']}** |\n\n"
+            # Side A details
+            side_a = f"{link.get('a_interface', 'N/A')}, {link.get('a_speed', '-')}, {link.get('a_mtu', '-')}, **{link.get('a_oper', '-')}**/{link.get('a_admin', '-')}"
+
+            # Side B details
+            side_b = f"{link.get('b_interface', 'N/A')}, {link.get('b_speed', '-')}, {link.get('b_mtu', '-')}, **{link.get('b_oper', '-')}**/{link.get('b_admin', '-')}"
+
+            content += f"| {idx} | {connection} | {conn_type} | {diagnosis} | {impact_str} | {side_a} | {side_b} |\n"
+        content += "\n"
 
         content += "**Success Criteria**\n\n"
-        content += "- ✅ **Symmetry**: All leaves show identical spine counts (typically 8/8).\n"
-        content += "- ✅ **Physical**: 0% missing links fabric-wide; all cables verified via LLDP.\n"
-        content += "- ✅ **Performance**: Even spine utilization during multi-rack RCCL all-reduce.\n\n"
+        content += "- ✅ **Presence**: 100% of expected transceiver modules are physically seated in ports.\n"
+        content += "- ✅ **Physical**: High-speed signals detected (`LinkSM: SIGNAL_DETECT` or `ACTIVE`) on all cables.\n"
+        content += "- ✅ **Alignment**: All modules match the expected vendor PID (e.g., QSFP-400G-DR4).\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
-        content += "1. **Physical Audit**: Visually inspect QSFP-DD lights. Green = Link Up, No Light = Dead Optic/Cable.\n"
-        content += "2. **Reseat Protocol**: Reseat optics at both ends and perform a `shut/no shut` to force renegotiation.\n"
-        content += "3. **Fabric Sweep**: Run `fabric_analyzer.py` after physical fixes to confirm 100% connectivity.\n\n"
-    else:
-        content += "✅ **No Action Required**: Fabric connectivity perfectly matches the design blueprint.\n\n"
+        content += "**Recommendations:**\n\n"
+        content += "1. **Physical Audit**: For any `Missing Transceiver`, visually inspect QSFP-DD lights. No Light = Dead Optic/Cabling.\n"
+        content += "2. **Bad Cable Connection**: If module is present but link is down, reseat optics at both ends.\n"
+        content += "3. **Validation**: Run `fabric_analyzer.py` after physical fixes to confirm 100% hardware presence.\n\n"
 
     # ------------------------------------------
     # Section: Cable Swap
     # ------------------------------------------
-    content += "-----" + "\n"
+    content += "---\n\n"
     content += "### Cable Swap\n\n"
 
     # 1. Topological Swaps (Minimum Graph Difference) + Host-Side Swaps
     if (hasattr(validation, 'fixation_plan') and validation.fixation_plan) or swap_issues:
         if hasattr(validation, 'fixation_plan') and validation.fixation_plan:
-            content += "#### 🏁 Topological Cable Swaps (MGD Plan)\n\n"
+            content += "#### Topological Cable Swaps (MGD Plan)\n\n"
             content += "The following discrete steps are required to restore ECMP symmetry and eliminate hash polarization. **Cable swaps must be verified via LLDP post-fix.**\n\n"
             content += "| Node | Action | Port | Current (Actual) | Target (Expected) | Impact |\n"
             content += "| --- | --- | --- | --- | --- | --- |\n"
@@ -1935,7 +2276,7 @@ def generate_validation_report(model, validation, output_dir):
             content += "\n"
 
         if swap_issues:
-            content += "#### 💻 Host-to-Rail Alignment Issues\n\n"
+            content += "#### Host-to-Rail Alignment Issues\n\n"
             content += "| Host Link | Current Port | Recommended Destination | Status |\n"
             content += "| --- | --- | --- | --- |\n"
             for issue in swap_issues:
@@ -1950,7 +2291,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "- ✅ **LLDP**: 100% of physical links match the `fabric_topology.png` design.\n"
         content += "- ✅ **Performance**: Balanced spine utilization during 1GB+ RCCL collective tests.\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
+        content += "**Recommendations:**\n\n"
         content += "1. **Physical Trace**: Use the MGD plan above to identify and label cables BEFORE disconnecting.\n"
         content += "2. **Standardization**: Ensure MPO patch panels are correctly labeled to prevent future technician errors.\n"
         content += "3. **Post-Fix**: Run `fabric_analyzer.py` again to confirm all REWIRE actions are complete.\n\n"
@@ -1958,10 +2299,10 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Action Required**: All cables are correctly connected according to the expected topology.\n\n"
 
     # ------------------------------------------
-    # Section: Architecture & Rail Topology
+    # Section: Topology Architecture
     # ------------------------------------------
     content += "---\n\n"
-    content += "### Architecture & Rail Topology\n\n"
+    content += "### Topology Architecture\n\n"
     content += "Analysis of architecture Type (Rail-Optimized) and 1:1 (Training) vs 3:1 (Inference) Oversubscription validaton.\n\n"
 
     if getattr(validation, 'rail_topo_checks', []):
@@ -1988,7 +2329,7 @@ def generate_validation_report(model, validation, output_dir):
          content += "| --- | --- |\n"
          for check in validation.topo_checks:
              content += f"| {check} | ❌ FAIL |\n"
-         content += "\n**💡 Recommendations**: Check topology design against graph rules.\n\n"
+         content += "\n**Recommendations**: Check topology design against Topology graph rules.\n\n"
     else:
          content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
 
@@ -2005,7 +2346,7 @@ def generate_validation_report(model, validation, output_dir):
         for b in sorted(imbalanced_leaves, key=itemgetter('leaf')):
             content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
 
-        content += "\n**💡 Recommendations:**\n\n"
+        content += "\n**Recommendations:**\n\n"
         exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
         content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {exp_hosts} hosts per leaf\n"
         content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
@@ -2016,12 +2357,12 @@ def generate_validation_report(model, validation, output_dir):
         content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {exp_hosts} hosts each.\n\n"
 
     # ------------------------------------------
-    # Section: Capacity & Oversubscription
+    # Section: Oversubscription
     # ------------------------------------------
     content += "---\n\n"
-    content += "### Capacity & Oversubscription\n\n"
+    content += "### Oversubscription\n\n"
     if hasattr(validation, 'capacity_checks') and validation.capacity_checks:
-        content += "#### 📊 Fabric Bandwidth Analysis\n\n"
+        content += "#### Fabric Bandwidth Analysis\n\n"
         content += "Oversubscription spikes usually indicate spine failures. In a healthy fabric, measured ratios should match design targets (1:1 for Training, 3:1 for Inference).\n\n"
         content += "| Tier | Device | Uplink BW | Downlink BW | Ratio | Target | Status |\n"
         content += "| --- | --- | --- | --- | --- | --- | --- |\n"
@@ -2031,7 +2372,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "\n**Why This Matters**\n\n"
         content += "Excessive oversubscription causes congestion hotspots during RCCL all-reduce microbursts, leading to PFC storms and job timeouts. **1:1 design is mandatory for peak AI training performance.**\n\n"
 
-        content += "#### 🛠️ Oversubscription Action Matrix\n\n"
+        content += "#### Oversubscription Action Matrix\n\n"
         content += "| Measured | Target | Status | Recommended Action |\n"
         content += "| --- | --- | --- | --- |\n"
         content += "| 1.2:1 | 1:1 | ⚠️ WARN | Monitor spine error rates |\n"
@@ -2039,7 +2380,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "| 4:1+ | 1:1 | ❌ CRIT | Fix spine links immediately |\n"
         content += "| 8:1 | 3:1 | ❌ CRIT | Half the spine tier is DOWN |\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
+        content += "**Recommendations:**\n\n"
         content += "1. **Validate Spine Health**: Check for down links or high FEC/CRC error rates on uplinks (`show interfaces counters errors`).\n"
         content += "2. **Inference Tuning**: For 3:1 designs, ensure aggressive buffer alpha settings (e.g., Alpha=5) to handle microbursts.\n"
         content += "3. **Scale Hardware**: If measured ratio > design target, additional spine capacity is required to restore performance.\n\n"
@@ -2057,14 +2398,15 @@ def generate_validation_report(model, validation, output_dir):
     if ident_issues:
         content += "| Issue | Device | Severity | Description |\n"
         content += "| --- | --- | --- | --- |\n"
+    # ------------------------------------------
     # Section: Host IP & RDMA Configuration
     # ------------------------------------------
     content += "---\n\n"
-    content += "### Host IP & RDMA Configuration\n\n"
+    content += "### Leaf-Host IP Pattern\n\n"
 
     # 1. Identity & RDMA Drivers
     if getattr(validation, 'identity_checks', []):
-        content += "#### 🆔 Host Identity & Driver Verification\n\n"
+        content += "#### Host Identity & Driver Verification\n\n"
         content += "> [!IMPORTANT]\n"
         content += "> SR-IOV VFs must bind to **mlx5_core** for RDMA. VFs stuck on **vfio-pci** will break NCCL/RCCL fabric connectivity.\n\n"
 
@@ -2077,7 +2419,7 @@ def generate_validation_report(model, validation, output_dir):
     # 2. IP Subnet & Gateway Alignment
     ip_checks = getattr(validation, 'ip_checks', [])
     if ip_checks:
-        content += "#### 🌐 Rack-Subnet Alignment & Gateway Proximity\n\n"
+        content += "#### Rack-Subnet Alignment & Gateway Proximity\n\n"
         content += "> [!CAUTION]\n"
         content += "> **1-Hop Rule**: Rack-local gateways MUST be only 1 hop away. Hops >1 indicate traffic is crossing spines unnecessarily, causing 70% throughput loss.\n\n"
 
@@ -2086,7 +2428,7 @@ def generate_validation_report(model, validation, output_dir):
         for check in ip_checks:
             content += f"| {check.get('host')} | {check.get('host_ip')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n**💡 Recommendations:**\n\n"
+        content += "\n**Recommendations:**\n\n"
         content += "1. **Fix Driver Binding**: If `vfio-pci` detected, unbind and rebind to `mlx5_core`:\n"
         content += "   - `echo \"<BDF>\" > /sys/bus/pci/drivers/vfio-pci/unbind`\n"
         content += "   - `modprobe mlx5_core`\n"
@@ -2096,10 +2438,15 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Action Required**: All host IP and RDMA configurations are perfectly aligned.\n\n"
 
     # ------------------------------------------
-    # Section: Congestion Audit & ECN Diagnostics
+    # Section: Congestion Signals
     # ------------------------------------------
     content += "---\n\n"
-    content += "### Congestion Audit & ECN Diagnostics\n\n"
+    content += "### Congestion Signals\n\n"
+
+    # ------------------------------------------
+    # Section: PFC Deadlock Risk
+    # ------------------------------------------
+    content += "### PFC Deadlock Risk\n\n"
     if getattr(validation, 'congestion_checks', []):
         content += "Real-time analysis of ECN marks and queue depth. ECN > 1% is a critical canary for PFC deadlocks during RCCL collective runs.\n\n"
 
@@ -2111,14 +2458,14 @@ def generate_validation_report(model, validation, output_dir):
             cnp = f"{c.get('cnp_rate', 0)}/s"
             content += f"| {c.get('device', 'N/A')} | {c.get('port', '-')} | {c['status']} | {ecn} | {q_dp} | {cnp} | {c.get('details')} |\n"
 
-        content += "\n#### 🚦 Congestion Action Matrix\n"
+        content += "\n#### Congestion Action Matrix\n"
         content += "| Signal | Queue Depth | Spine Util | Priority | Action |\n"
         content += "| --- | --- | --- | --- | --- |\n"
         content += "| ECN >1% | 30-60% | 60-80% | HIGH | Perform ECMP Symmetry Scan |\n"
         content += "| ECN >5% | >60% | >80% | CRITICAL | Emergency Port Isolation |\n"
         content += "| CNP Storm | >80% | 90%+ | PFC RISK | Enable Watchdog & Alpha=5 |\n\n"
 
-        content += "**💡 Recommendations:**\n\n"
+        content += "**Recommendations:**\n\n"
         content += "1. **Check for Elephant Flows**: If ECN is high on specific spine uplinks, use `show sflow top-talkers` to identify rank-pairs hogging capacity.\n"
         content += "2. **Fix Hash Polarization**: If 3-4 spines are hot while others are cold, check BGP ECMP symmetry (Target: 8/8 paths per leaf).\n"
         content += "3. **Standardize DCQCN**: Ensure `RP=50us` and `NP=5us` across all AMD Pollara NICs to prevent oscillatory congestion.\n\n"
@@ -2126,10 +2473,10 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No Congestion Detected**: All interfaces showing ECN < 0.1% and Q-Depth < 30% sustained.\n\n"
 
     # ------------------------------------------
-    # Section: QoS Configuration
+    # Section: QoS Consistency
     # ------------------------------------------
     content += "---\n\n"
-    content += "### QoS Configuration Consistency\n\n"
+    content += "### QoS Consistency\n\n"
     if getattr(validation, 'qos_checks', []):
         content += "Consistency check of QoS/DCQCN configurations across all nodes.\n\n"
 
@@ -2212,9 +2559,9 @@ def generate_validation_report(model, validation, output_dir):
             content += "\n\n"
 
         # ----------------------------------------------------------------------
-        # DCQCN Configuration Check
+        # DCQCN Config
         # ----------------------------------------------------------------------
-        content += "### DCQCN Configuration Consistency\n\n"
+        content += "### DCQCN Config\n\n"
         content += "Consistency check of DCQCN (Congestion Control) profiles across all nodes.\n\n"
 
         failed_dcqcn = [c for c in validation.dcqcn_checks if '❌' in c.get('status', '')]
@@ -2275,10 +2622,10 @@ def generate_validation_report(model, validation, output_dir):
             content += "\n\n"
 
         # ----------------------------------------------------------------------
-        # PFC Configuration Check
+        # PFC Config
         # ----------------------------------------------------------------------
         content += "---\n\n"
-        content += "### PFC Configuration Consistency\n\n"
+        content += "### PFC Config\n\n"
         content += "Consistency check of Priority Flow Control (PFC) settings on both Nodes (Lossless Priorities) and Switches (Admin Mode & Priorities).\n\n"
 
         # Helper for tables
@@ -2334,7 +2681,7 @@ def generate_validation_report(model, validation, output_dir):
 
 
         if failed:
-             content += "**💡 Recommendations:**\n\n"
+             content += "**Recommendations:**\n\n"
              content += "1. **Review Variants**: Identify the unintended configuration groups above.\n"
              content += "2. **Standardize**: Apply the 'Majority' configuration to all nodes using the fabric playbook.\n"
              content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
@@ -2350,7 +2697,7 @@ def generate_validation_report(model, validation, output_dir):
         if len(cross_checks) == 1 and 'host' not in cross_checks[0] and cross_checks[0].get('status') == '✅ PASS':
             simple_pass = True
 
-        content += "### Cross-Layer PFC Consistency\n\n"
+        content += "### Cross-Layer PFC\n\n"
         content += "Verification of end-to-end Priority Flow Control handshake between Nodes and Switches.\n\n"
 
         if simple_pass:
@@ -2373,7 +2720,7 @@ def generate_validation_report(model, validation, output_dir):
                  count += 1
              content += "\n"
 
-             content += "\n**💡 Recommendations:**\n\n"
+             content += "\n**Recommendations:**\n\n"
              content += "1. **Enable Switch PFC**: If Host has Lossless Priorities (e.g. [3]), enable PFC on the switch port for that priority.\n"
              content += "2. **Disable Host PFC**: If Switch is not capable or configured for PFC, ensure Host is set to Lossy mode to avoid head-of-line blocking expectations.\n"
              content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
@@ -2381,10 +2728,10 @@ def generate_validation_report(model, validation, output_dir):
         content += "✅ **No available QoS data**\n\n"
 
     # ------------------------------------------
-    # Section: BGP Configuration
+    # Section: BGP Sessions
     # ------------------------------------------
     content += "---\n\n"
-    content += "### BGP Configuration\n\n"
+    content += "### BGP Sessions\n\n"
     if getattr(validation, 'bgp_checks', []):
         content += "Validation of BGP routing session health across spine and superspine switches.\n\n"
         content += "> [!WARNING]\n"
@@ -2400,7 +2747,7 @@ def generate_validation_report(model, validation, output_dir):
 
         # Add link-BGP mismatch section if any found
         if getattr(validation, 'bgp_link_mismatches', []):
-            content += "\n#### ❌ Physical Links Missing BGP Sessions\n\n"
+            content += "\n#### Physical Links Missing BGP Sessions\n\n"
             content += "The following interfaces have physical connectivity but NO BGP session configured:\n\n"
             content += "| Device | Missing BGP Interfaces | Count |\n"
             content += "| --- | --- | --- |\n"
@@ -2414,7 +2761,7 @@ def generate_validation_report(model, validation, output_dir):
         # Add recommendations if there are issues
         issues_found = [c for c in validation.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
         if issues_found or getattr(validation, 'bgp_link_mismatches', []):
-             content += "\n**💡 Recommendations:**\n\n"
+             content += "\n**Recommendations:**\n\n"
              content += "1. **Check L3 Reachability (80% of Cases)**: Verify interface IPs and pings in the underlay VRF/namespace.\n"
              content += "2. **Review Physical Layer**: High FEC uncorrectable rates can cause TCP 179 resets and session flapping.\n"
              content += "3. **Diagnose Non-Established States**:\n"
@@ -2432,92 +2779,7 @@ def generate_validation_report(model, validation, output_dir):
     else:
         content += "✅ **No BGP Data Available**: BGP may not be configured on this fabric or discovery artifacts are missing.\n\n"
 
-    # ------------------------------------------
-    # Section: Temperature Violations
-    # ------------------------------------------
-    content += "---\n\n"
-    content += "### Temperature Violations\n\n"
 
-    # Extract temperature violations from summary issues
-    temp_violations = []
-    if 'issues' in model.summary:
-        for issue in model.summary['issues']:
-            if 'Temperature Violation' in str(issue):
-                # Parse: "⚠️ Temperature Violation: Rail1-L1:Ethernet8<->smci355-ccs-aus-g12-06:eth2 is 75°C (Threshold 70°C)"
-                match = re.search(r'Temperature Violation: (.+?) is ([\d.]+)°C \(Threshold ([\d.]+)°C\)', str(issue))
-                if match:
-                    temp_violations.append({
-                        'link': match.group(1),
-                        'temperature': float(match.group(2)),
-                        'threshold': float(match.group(3))
-                    })
-
-    if temp_violations:
-        content += f"**Total Links with Temperature Violations**: {len(temp_violations)}\n\n"
-        content += "> [!WARNING]\n"
-        content += "> High transceiver temperatures can lead to increased bit error rates, link flapping, "
-        content += "and potential hardware failure. Prolonged operation above temperature thresholds significantly "
-        content += "reduces transceiver lifespan and can cause intermittent connectivity issues.\n\n"
-
-        content += "| Link | Temperature | Threshold | Exceedance | Status |\n"
-        content += "| --- | --- | --- | --- | --- |\n"
-        for viol in sorted(temp_violations, key=lambda x: x['temperature'], reverse=True):
-            exceedance = viol['temperature'] - viol['threshold']
-            status = "🔴 Critical" if exceedance > 10 else ("🟠 High" if exceedance > 5 else "🟡 Elevated")
-            content += f"| {viol['link']} | {viol['temperature']:.1f}°C | {viol['threshold']:.0f}°C | +{exceedance:.1f}°C | {status} |\n"
-        content += "\n"
-
-        content += "**💡 Recommendations:**\n\n"
-        content += "1. **Increase Fan Speed (Immediate Action)**:\n\n"
-        content += "   ```bash\n"
-        content += "   # Set fans to full speed mode via Redfish\n"
-        content += "   ansible-playbook playbooks/monitor/redfish_fanmode.yaml --tags fan_full\n"
-        content += "   \n"
-        content += "   # Or use IPMI directly on specific BMC\n"
-        content += "   ipmitool -I lanplus -H <bmc_ip> -U <user> -P <pass> raw 0x30 0x45 0x01 0x01\n"
-        content += "   ```\n\n"
-
-        content += "2. **Verify Airflow & Cooling**:\n"
-        content += "   - Ensure all server fans are operational (check with `ansible-playbook playbooks/monitor/redfish_fanmode.yaml`)\n"
-        content += "   - Verify datacenter HVAC is maintaining proper ambient temperature (recommended: <25°C)\n"
-        content += "   - Check for blocked air vents or cable management issues restricting airflow\n"
-        content += "   - Confirm hot/cold aisle containment is properly sealed\n\n"
-
-        content += "3. **Monitor Temperature Trends:**\n\n"
-        content += "   ```bash\n"
-        content += "   # Collect transceiver temperature data\n"
-        content += "   show interface transceiver eeprom --dom | grep Temperature\n"
-        content += "   \n"
-        content += "   # Run continuous monitoring\n"
-        content += "   watch -n 60 'show interface transceiver eeprom --dom | grep Temperature'\n"
-        content += "   ```\n\n"
-
-        content += "4. **Reduce Link Utilization (If Persistent)**:\n"
-        content += "   - Review traffic patterns to identify heavily utilized links\n"
-        content += "   - Consider rebalancing workloads across rail topology\n"
-        content += "   - Evaluate if additional cooling capacity is needed for sustained high-bandwidth operations\n\n"
-
-        content += "5. **Hardware Assessment**:\n"
-        content += "   - For transceivers consistently >10°C above threshold, consider replacement\n"
-        content += "   - Check for firmware updates to transceivers or NIC cards\n"
-        content += "   - Verify transceiver specs are appropriate for ambient conditions\n\n"
-
-        # Get unique devices from violations
-        devices_affected = set()
-        for viol in temp_violations:
-            parts = viol['link'].split('<->')
-            if len(parts) == 2:
-                for part in parts:
-                    device = part.split(':')[0]
-                    devices_affected.add(device)
-
-        content += f"**Devices Affected**: {len(devices_affected)} devices have links with temperature violations\n"
-        content += f"  - {', '.join(sorted(devices_affected)[:10])}"
-        if len(devices_affected) > 10:
-            content += f" (and {len(devices_affected) - 10} more)"
-        content += "\n\n"
-    else:
-        content += "✅ **No Action Required**: All link temperatures are within acceptable thresholds.\n\n"
 
 
     with open(path, 'w') as f:
@@ -2576,7 +2838,7 @@ def main():
                 elif isinstance(exceptions, dict):
                     host_exceptions = list(exceptions.keys())
                 print(f"Loaded {len(host_exceptions)} host exceptions from {rules_path}: {host_exceptions}")
-                print(f"Loaded graph rules: {graph_rules}")
+                print(f"Loaded Topology graph rules: {graph_rules}")
         except Exception as e:
             print(f"Warning: Could not load host_exceptions from fabric_rules.yaml: {e}")
 

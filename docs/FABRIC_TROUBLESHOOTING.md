@@ -4,35 +4,35 @@ This guide provides comprehensive troubleshooting steps for issues identified by
 
 ## Quick Reference Table
 
-| Category         | Check                                                | Symptom                                  | Severity      |
-| :--------------- | :--------------------------------------------------- | :--------------------------------------- | :------------ |
-| **Physical**     | [Link Integrity (FEC)](#link-integrity-fec-uncorr)   | `FEC Uncorrectable` errors (>15 symbols) | Critical      |
-| **Physical**     | [Bit Error Rate](#symbol--crc-errors)                | `RX_SYM` or `RX_CRC` errors              | Critical/Warn |
-| **Physical**     | [Transceiver Temperature](#transceiver-temperature)  | Transceiver Temp > Threshold             | Warning       |
-| **Physical**     | [Link Speed/State](#link-speed--state-mismatch)      | Speed mismatch or Link Down              | Critical      |
-| **Physical**     | [Lane Health](#lane-health-per-lane-diagnostics)     | Single-lane FEC/Symbol errors            | Critical      |
-| **Physical**     | [Tx Bias/Voltage](#tx-biasvoltage-dom)               | DOM Tx bias or voltage out of spec       | Warning       |
-| **Connectivity** | [Missing Links](#missing-links)                      | Actual link count < Expected             | Critical      |
-| **Connectivity** | [Cable Swap](#cable-swap)                            | Incorrect wiring detected                | Critical      |
-| **Connectivity** | [LLDP Mismatch](#lldp-mismatch)                      | Neighbor identity/port mismatch          | Critical      |
-| **Topology**     | [Architecture & Rail Topo](#architecture--rail-topo) | Invalid Rail/Plane design                | Critical      |
-| **Topology**     | [Topology Consistency](#topology-consistency)        | Graph rules violation                    | Warning       |
-| **Topology**     | [Rail Balance](#rail-balance)                        | Uneven host distribution                 | Warning       |
-| **Routing**      | [BGP Sessions](#bgp-session-issues)                  | Idle or Missing BGP sessions             | Critical      |
-| **Routing**      | [ECMP Path Asymmetry](#ecmp-path-asymmetry)          | Unequal path counts across leaves        | Warning       |
-| **Capacity**     | [Oversubscription](#oversubscription-capacity)       | Bandwidth ratio > 1:1 (or Design Spec)   | Info/Warn     |
-| **Capacity**     | [PFC Deadlock Risk](#pfc-deadlock-risk)              | PFC pause frames > threshold             | Critical      |
-| **Config**       | [QoS/PFC Consistency](#qos--pfc-consistency)         | Mismatched QoS profiles across hosts     | Warning       |
-| **Config**       | [DCQCN Config](#dcqcn-config)                        | Inconsistent Congestion Control          | Warning       |
-| **Config**       | [PFC Config](#pfc-config)                            | Inconsistent Flow Control                | Critical      |
-| **Config**       | [Cross-Layer PFC](#cross-layer-pfc)                  | Host-Switch PFC negotiation fail         | Critical      |
-| **Config**       | [MTU Mismatch](#mtu-mismatch)                        | Frame drops due to MTU variance          | Critical      |
-| **System**       | [IP Configuration](#ip-configuration)                | Invalid RDMA/BDF/Netplan                 | Critical      |
-| **System**       | [Leaf-Host IP Pattern](#leaf-host-ip-pattern)        | Subnet/Rack alignment mismatch           | Warning       |
-| **System**       | [Host Redundancy](#host-redundancy-bonding)          | Bond interface degraded / Non-LACP       | Critical      |
-| **System**       | [Buffer Exhaustion](#buffer-exhaustion)              | Queue drops or memory pressure           | Critical      |
-| **Security**     | [MAC Flapping](#mac-flapping)                        | Port security violations                 | Critical      |
-| **Performance**  | [Congestion Signals](#congestion-signals)            | ECN marks or queue buildup               | Warning       |
+| Category         | Check                                               | Symptom                                  | Severity |
+| :--------------- | :-------------------------------------------------- | :--------------------------------------- | :------- |
+| **Physical**     | [Link Speed/State](#link-speed--state-mismatch)     | Speed mismatch or Link Down              | Critical |
+| **Physical**     | [Link Integrity](#link-integrity)                   | `FEC Uncorrectable` errors (>15 symbols) | Critical |
+| **Physical**     | [Bit Error Rate](#symbol--crc-errors)               | `RX_SYM` or `RX_CRC` errors              | Warning  |
+| **Physical**     | [Rx Lane Health](#rx-lane-health)                   | Rx Power, Loss of Signal, CDR Lock       | Critical |
+| **Physical**     | [Tx Lane Health](#tx-lane-health)                   | DOM Tx bias or voltage out of spec       | Warning  |
+| **Physical**     | [Transceiver Temperature](#transceiver-temperature) | Transceiver Temp > Threshold             | Warning  |
+| **Connectivity** | [Missing Links](#missing-links)                     | Actual module count < Expected           | Critical |
+| **Connectivity** | [Cable Swap](#cable-swap)                           | Incorrect wiring detected                | Critical |
+| **Connectivity** | [LLDP Mismatch](#lldp-mismatch)                     | Neighbor identity/port mismatch          | Critical |
+| **Topology**     | [Topology Architecture](#topology-architecture)     | Topology workload architecture mismatch  | Critical |
+| **Topology**     | [Topology Consistency](#topology-consistency)       | Topology graph rules violation           | Warning  |
+| **Topology**     | [Rail Balance](#rail-balance)                       | Uneven host distribution                 | Warning  |
+| **Config**       | [QoS Consistency](#qos-consistency)                 | Mismatched QoS profiles across hosts     | Warning  |
+| **Config**       | [DCQCN Config](#dcqcn-config)                       | Inconsistent Congestion Control          | Warning  |
+| **Config**       | [PFC Config](#pfc-config)                           | Inconsistent Flow Control                | Critical |
+| **Config**       | [Cross-Layer PFC](#cross-layer-pfc)                 | Host-Switch PFC negotiation fail         | Critical |
+| **Config**       | [MTU Mismatch](#mtu-mismatch)                       | Frame drops due to MTU variance          | Critical |
+| **System**       | [IP Configuration](#ip-configuration)               | Invalid RDMA/BDF/Netplan                 | Critical |
+| **System**       | [Leaf-Host IP Pattern](#leaf-host-ip-pattern)       | Subnet/Rack alignment mismatch           | Warning  |
+| **System**       | [Host Redundancy](#host-redundancy-bonding)         | Bond interface degraded / Non-LACP       | Critical |
+| **System**       | [Buffer Exhaustion](#buffer-exhaustion)             | Queue drops or memory pressure           | Critical |
+| **Routing**      | [MAC Flapping](#mac-flapping)                       | Port security violations                 | Critical |
+| **Routing**      | [BGP Sessions](#bgp-session-issues)                 | Idle or Missing BGP sessions             | Critical |
+| **Routing**      | [ECMP Path Asymmetry](#ecmp-path-asymmetry)         | Unequal path counts across leaves        | Warning  |
+| **Capacity**     | [Oversubscription](#oversubscription)               | Bandwidth ratio > 1:1 or Design Spec     | Warning  |
+| **Capacity**     | [PFC Deadlock Risk](#pfc-deadlock-risk)             | PFC pause frames > threshold             | Critical |
+| **Performance**  | [Congestion Signals](#congestion-signals)           | ECN marks or queue buildup               | Warning  |
 
 ---
 
@@ -53,7 +53,7 @@ This guide provides comprehensive troubleshooting steps for issues identified by
 
 ---
 
-### Link Integrity (FEC Uncorr)
+### Link Integrity
 
 **Alert**: FEC uncorrectable codeword errors incrementing (>100/hour under load, >10K/hour critical), indicating PAM4 bit error bursts exceeding RS(544,514)-FEC correction capability (15 symbols/codeword limit).
 
@@ -162,11 +162,13 @@ FEC uncorrectable = dirty optics 90% of time. Clean → Scope → Reference DAC 
 
 ---
 
-### Lane Health (Per-Lane Diagnostics)
+### Rx Lane Health
 
 **Alert**: Single lane within QSFP-DD 400G link shows disproportionate FEC uncorrectables (>10x other lanes), symbol errors, or Rx power imbalance (>3dB delta across 4 lanes).
 
 400G QSFP-DD uses 4×100G PAM4 electrical lanes multiplexed into one logical link. A single bad lane causes packet loss bursts while aggregate link appears "up/up," creating silent RCCL retransmits and 20-50% bus_bw degradation.
+
+**Focus**: Verifies the actual data path (the 4 parallel lanes of light) is intact and functional over the cable. This corresponds to the "Signal Path".
 
 **Why This Matters**:
 
@@ -275,11 +277,13 @@ Single bad lane = invisible 25% capacity loss. `show transceiver lanes detail` f
 
 ---
 
-### Tx Bias/Voltage (DOM)
+### Tx Lane Health
 
 **Alert**: Transceiver Tx bias current, Tx power, or supply voltage outside module specification thresholds (high/low alarm/warning), detected via `show interfaces transceiver dom thresholds`.
 
 Tx-side DOM anomalies predict intermittent failures under load—aging lasers clip during RCCL bursts, voltage ripple causes PAM4 eye closure, creating FEC uncorrectables that drop 400G links during peak AI training traffic.
+
+**Focus**: Verifies the physical health of the transceiver module components themselves. This corresponds to the "Hardware Engine".
 
 **Why This Matters**:
 
@@ -1175,7 +1179,7 @@ LLDP mismatches are a high-signal indicator that the live fabric no longer match
 
 ---
 
-### Architecture & Rail Topo
+### Topology Architecture
 
 **Alert**: Fabric topology deviates from intended workload-specific reference design (missing spine planes, wrong leaf-to-spine ratio, or incomplete rail topology).
 
@@ -1838,7 +1842,7 @@ ECMP asymmetry = BGP session failure 95% of time. One missing spine path creates
 
 ---
 
-### Oversubscription (Capacity)
+### Oversubscription
 
 **Alert**: Measured ratio of downlink bandwidth (host-facing leaf ports) to uplink bandwidth (leaf-spine uplinks) exceeds target design ratio (e.g., measured 3.5:1 vs target 1:1 or 3:1).
 
@@ -2086,7 +2090,7 @@ PFC storms = fabric emergency. >1000 PFC frames/5min = 5 minutes from total dead
 
 ---
 
-### QoS & PFC Consistency
+### QoS Consistency
 
 **Alert**: Fabric analyzer detects QoS profile drift across nodes ("Host X has different QoS profile") or PFC enabled on lossy fabric paths ("PFC enabled in Lossy fabric").
 

@@ -189,20 +189,9 @@ def analyze_fabric(hostvars):
             scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
             bonding_info = scaleout_net.get('bonding', {})
             pause_params = scaleout_net.get('pause_params', {})
-
-            model.add_device(hostname, 'host', mgmt_ip, metadata={
-                'bonding': bonding_info,
-                'pause_params': pause_params
-            })
-
-            lldp = vars.get('lldp_info', {})
-            interfaces = lldp.get('lldp', {}).get('interface', [])
-            if isinstance(interfaces, dict): interfaces = [interfaces]
-
-            # Extract custom network facts if available
-            scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
             nic_interfaces = scaleout_net.get('interfaces', [])
 
+            # Custom Port Aggregator Linkage
             # Helper to find metrics for an interface
             def get_iface_metrics(if_name):
                 # Basic info from sysfs scan
@@ -252,9 +241,13 @@ def analyze_fabric(hostvars):
                         identity['Link'] = matched_status.get('operational_status', 'Unknown')
                         identity['Speed'] = matched_status.get('port_speed', 'N/A')
 
-                        # Collect transceiver temperature (new requirement)
+                        # Collect transceiver details (new requirement)
                         temp = matched_status.get('transceiver_temperature', matched_status.get('temperature', 'N/A'))
                         identity['Temperature'] = temp
+                        identity['transceiver_type'] = matched_status.get('transceiver_type', 'N/A')
+                        identity['transceiver_state'] = matched_status.get('transceiver_state', 'N/A')
+                        identity['transceiver_pid'] = matched_status.get('transceiver_pid', 'N/A')
+                        identity['LinkSM'] = matched_status.get('link_fsm_state', 'N/A')
 
                         # 3. Stats - Structure: {'nic': [{'id': 'uuid', 'port': [{'statistics': {...}}]}]}
                         stats_data = scaleout_net.get('port_stats', {})
@@ -278,6 +271,27 @@ def analyze_fabric(hostvars):
                         identity['Port UUID'] = 'Not Found (Non-Pollara?)'
 
                 return identity, stats
+
+            # Enrich all interfaces with hardware metrics BEFORE adding device
+            enriched_interfaces = []
+            for iface_obj in nic_interfaces:
+                if_name = iface_obj.get('iface')
+                if if_name:
+                    ident, _ = get_iface_metrics(if_name)
+                    iface_obj.update(ident)
+                enriched_interfaces.append(iface_obj)
+
+            model.add_device(hostname, 'host', mgmt_ip, metadata={
+                'bonding': bonding_info,
+                'pause_params': pause_params,
+                'interfaces': enriched_interfaces
+            })
+
+            lldp = vars.get('lldp_info', {})
+            interfaces = lldp.get('lldp', {}).get('interface', [])
+            if isinstance(interfaces, dict): interfaces = [interfaces]
+
+
 
             host_ifaces = []
 
@@ -389,8 +403,47 @@ def analyze_fabric(hostvars):
             model.devices[hostname]['metadata']['qos'] = vars.get('node_qos', {})
             model.devices[hostname]['metadata']['counters'] = vars.get('node_counters', {})
             model.devices[hostname]['metadata']['xcvr'] = vars.get('node_xcvr', {})
+            model.devices[hostname]['metadata']['xcvr_details'] = vars.get('node_xcvr_details', '')
+            model.devices[hostname]['metadata']['xcvr_details_json'] = vars.get('node_xcvr_details_json', {})
             model.devices[hostname]['metadata']['ports_cfg'] = vars.get('node_ports', {})
             model.devices[hostname]['metadata']['rdma_stats'] = vars.get('node_rdma_stats', {})
+
+            # Process RDMA Links (Add disconnected interfaces)
+            rdma_links = vars.get('node_rdma_links', [])
+            if isinstance(rdma_links, list):
+                 for rlink in rdma_links:
+                     ifname = rlink.get('ifname') or rlink.get('netdev')
+                     if not ifname: continue
+
+                     # Check if link exists
+                     exists = False
+                     for l in model.links:
+                         if l['source'] == hostname and l['source_port'] == ifname:
+                             exists = True
+                             # Enhance existing link
+                             if 'custom_fields' not in l: l['custom_fields'] = {}
+                             l['custom_fields']['rdma_state'] = rlink.get('state')
+                             l['custom_fields']['rdma_phys_state'] = rlink.get('physical_state')
+                             l['status'] = rlink.get('state', l['status'])
+                             break
+
+                     if not exists:
+                         # Add Stub Link
+                         details = {
+                             'RDMA State': rlink.get('state', 'Unknown'),
+                             'Physical State': rlink.get('physical_state', 'Unknown'),
+                             'Netdev': rlink.get('netdev', 'Unknown')
+                         }
+                         # Determine Rail
+                         rid = rail_map.get(ifname, -1)
+
+                         model.add_link(
+                             hostname, ifname, "Disconnected", "N/A",
+                             speed=0, status=rlink.get('state', 'Unknown'),
+                             type='host-link', details=details, rail=rid
+                         )
+
+
 
 
         # Phase 2: Ingest Switches
@@ -619,10 +672,14 @@ def generate_dynamic_rules(model, output_dir):
                                 discovered_rdma_subnets[rdma_dev] = int(subnet)
 
             # Count NICs per host
-            host_link_count = sum(1 for l in model.links
-                                 if l.get('source') == hostname or l.get('target') == hostname)
-            if host_link_count > 0:
-                host_nic_counts.append(host_link_count)
+            nic_interfaces = device.get('metadata', {}).get('interfaces', [])
+            if nic_interfaces:
+                host_nic_counts.append(len(nic_interfaces))
+            else:
+                host_link_count = sum(1 for l in model.links
+                                     if l.get('source') == hostname or l.get('target') == hostname)
+                if host_link_count > 0:
+                    host_nic_counts.append(host_link_count)
 
     # ---------------------------------------------------------
     # Dynamic Rail & IP Pattern Detection
@@ -1713,6 +1770,165 @@ def validate_fabric(model, output_dir=None):
 
     return summary, leaf_rail_map
 
+# ==============================================================================
+# Helper for Offline Analysis
+# ==============================================================================
+
+def hydrate_hostvars_from_disk(hostvars, output_dir):
+    """
+    Scan the output directory for device folders and load their JSON artifacts
+    into hostvars if not already present. This allows offline/incremental analysis.
+    """
+    if not os.path.exists(output_dir):
+        return
+
+    print(f"Hydrating hostvars from artifacts in {output_dir}...")
+
+    items = [i for i in os.listdir(output_dir) if os.path.isdir(os.path.join(output_dir, i)) and i not in ['raw_data', 'exports']]
+    has_short_names = any(i.startswith('amd-s') for i in items)
+
+    # Check for subdirectories
+    for item in items:
+        if has_short_names and item.startswith('hpe-darkstar-ccs-'):
+            continue
+
+        item_path = os.path.join(output_dir, item)
+
+        hostname = item
+
+        if hostname not in hostvars:
+            hostvars[hostname] = {'group_names': [], 'ansible_local': {}}
+
+        vars = hostvars[hostname]
+
+        # Determine if Switch or Node based on artifacts
+        is_switch = os.path.exists(os.path.join(item_path, 'port_matrix.json'))
+        is_node = (os.path.exists(os.path.join(item_path, 'rdma_stats.json')) or
+                   (os.path.exists(os.path.join(item_path, 'counters.json')) and not is_switch))
+
+        if is_switch:
+             if 'switch_servers' not in vars.get('group_names', []):
+                 vars.setdefault('group_names', []).append('switch_servers')
+
+             mapping = {
+                 'switch_port_data': 'port_matrix.json',
+                 'switch_lldp_data': 'lldp.json',
+                 'switch_buffer_data': 'buffer_profile.json',
+                 'switch_wred_data': 'wred_policy.json',
+                 'switch_xcvr_data': 'xcvr_detail.json',
+                 'switch_pfc_config': 'pfc_config.json',
+                 'switch_bgp_data': 'bgp_summary.json'
+             }
+
+             for var_name, filename in mapping.items():
+                 fpath = os.path.join(item_path, filename)
+                 if os.path.exists(fpath):
+                     try:
+                         with open(fpath) as f:
+                             vars[var_name] = json.load(f)
+                     except:
+                         vars[var_name] = {}
+
+        elif is_node:
+             if 'node_servers' not in vars.get('group_names', []):
+                 vars.setdefault('group_names', []).append('node_servers')
+
+             mapping = {
+                 'node_counters': 'counters.json',
+                 'node_qos': 'qos_config.json',
+                 'node_xcvr': 'xcvr.json',
+                 'node_ports': 'ports.json',
+                 'node_rdma_stats': 'rdma_stats.json',
+                 'node_rdma_links': 'rdma_link.json',
+                 'node_dcqcn': 'dcqcn_cfg.json',
+                 'node_profile': 'profile.json',
+                 'node_acs': 'acs_cfg.json',
+                 'node_network': 'network.json',
+                 'node_xcvr_details': 'xcvr_details.txt',
+                 'node_xcvr_details_json': 'xcvr_details.json',
+             }
+
+             for var_name, filename in mapping.items():
+                 fpath = os.path.join(item_path, filename)
+                 if os.path.exists(fpath):
+                     try:
+                         with open(fpath) as f:
+                             if filename.endswith('.json'):
+                                 vars[var_name] = json.load(f)
+                             else:
+                                 vars[var_name] = f.read()
+                     except:
+                         vars[var_name] = {}
+
+             # Special handling for LLDP to reconstruct lldp_info
+             fpath = os.path.join(item_path, 'lldp.json')
+             if os.path.exists(fpath):
+                 try:
+                     with open(fpath) as f:
+                         node_lldp = json.load(f)
+                         interfaces = []
+                         for item in node_lldp:
+                             local_if = item.get('local_if')
+                             details = item.get('details', {})
+                             if local_if:
+                                 interfaces.append({local_if: details})
+
+                         if interfaces:
+                             vars['lldp_info'] = {'lldp': {'interface': interfaces}}
+                 except: pass
+
+             # Populate scaleout_net facts
+             if 'ansible_local' not in vars: vars['ansible_local'] = {}
+             if 'scaleout_net' not in vars['ansible_local']: vars['ansible_local']['scaleout_net'] = {}
+
+             sn = vars['ansible_local']['scaleout_net']
+             sn['port'] = vars.get('node_ports', {})
+             sn['port_stats'] = vars.get('node_counters', {})
+
+             sn['port'] = vars.get('node_ports', {})
+             sn['port_stats'] = vars.get('node_counters', {})
+
+             # Fake interfaces list using rdma_stats or lldp_info if not present
+             if 'interfaces' not in sn:
+                 fake_interfaces = []
+                 seen_ifaces = set()
+
+                 # Strategy 0: Use LSHW output (Best Source for Hardware)
+                 if 'node_network' in vars and isinstance(vars['node_network'], list):
+                     for item in vars['node_network']:
+                         # Skip non-claimed or disabled networks if preferred, but for inventory we want everything
+                         ifname = item.get('logicalname')
+                         if ifname and ifname not in seen_ifaces:
+                            entry = {
+                                'iface': ifname,
+                                'rdma_dev': ifname,
+                                'pci': item.get('businfo', '0000:00:00.0').replace('pci@', ''),
+                                'mac': item.get('serial', '00:00:00:00:00:00')
+                            }
+                            fake_interfaces.append(entry)
+                            seen_ifaces.add(ifname)
+
+                 # Strategy 1: Use RDMA Stats (Most comprehensive for RDMA devices)
+                 if 'node_rdma_stats' in vars and isinstance(vars['node_rdma_stats'], list):
+                     for item in vars['node_rdma_stats']:
+                         ifname = item.get('ifname')
+                         if ifname and ifname not in seen_ifaces:
+                             entry = {'iface': ifname, 'rdma_dev': ifname, 'pci': '00:00.0', 'mac': '00:00:00:00:00:00'}
+                             fake_interfaces.append(entry)
+                             seen_ifaces.add(ifname)
+
+                 # Strategy 2: Use LLDP Info (For connected links that might not be in RDMA stats)
+                 if 'lldp_info' in vars:
+                     lldp_ifaces = vars['lldp_info'].get('lldp', {}).get('interface', [])
+                     for item in lldp_ifaces:
+                         for ifname in item.keys():
+                             if ifname not in seen_ifaces:
+                                 entry = {'iface': ifname, 'rdma_dev': ifname, 'pci': '00:00.0', 'mac': '00:00:00:00:00:00'}
+                                 fake_interfaces.append(entry)
+                                 seen_ifaces.add(ifname)
+
+                 if fake_interfaces:
+                     sn['interfaces'] = fake_interfaces
 
 # ==============================================================================
 # Main
@@ -1726,6 +1942,9 @@ def main():
 
     print("Loading fabric data...")
     hostvars = load_data(args.input)
+
+    # Hydrate missing data
+    hydrate_hostvars_from_disk(hostvars, args.output_dir)
 
     print("Analyzing topology...")
     model = analyze_fabric(hostvars)

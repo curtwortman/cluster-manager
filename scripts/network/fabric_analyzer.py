@@ -323,9 +323,135 @@ class FabricValidator:
         self.device_port_data = {}
         for dev, d_data in self.model.devices.items():
             pmap = {}
+            # Base ports from metadata
             for p in d_data.get('metadata', {}).get('ports', []):
-                pmap[p.get('interface')] = p
+                # Handle nicctl output (interface) vs switch output (iface)
+                name = p.get('interface') or p.get('iface')
+                if name:
+                    pmap[name] = p
+
+            # Supplement with link-specific details if missing from metadata
+            # Link details often contain enriched data from nicctl or switch show commands
+            for l in self.model.links:
+                if l.get('source') == dev:
+                    pname = l.get('source_port')
+                    if pname:
+                        if pname not in pmap: pmap[pname] = {}
+                        # Port-level metrics from host or switch
+                        p_details = l.get('details', {})
+                        if 'Host Interface' in p_details:
+                            pmap[pname].update(p_details['Host Interface'])
+                        if 'Switch Port' in p_details:
+                            pmap[pname].update(p_details['Switch Port'])
+                        # Also merge top-level details (e.g. Netdev for disconnected links)
+                        if 'Netdev' in p_details:
+                            pmap[pname]['Netdev'] = p_details['Netdev']
+                elif l.get('target') == dev:
+                    pname = l.get('target_port')
+                    if pname:
+                        if pname not in pmap: pmap[pname] = {}
+                        p_details = l.get('details', {})
+                        if 'Host Interface' in p_details:
+                            pmap[pname].update(p_details['Host Interface'])
+                        if 'Switch Port' in p_details:
+                            pmap[pname].update(p_details['Switch Port'])
+                        if 'Netdev' in p_details:
+                            pmap[pname]['Netdev'] = p_details['Netdev']
+
             self.device_port_data[dev] = pmap
+
+            # Load per-lane diagnostics from xcvr_details.json
+            # Structure: {nic: [{port: [{id, lane_details: {lanes, thresholds}}]}]}
+            xcvr_json = d_data.get('metadata', {}).get('xcvr_details_json', {})
+            if xcvr_json and 'nic' in xcvr_json:
+                # Step 1: Build netdev → BDF mapping from network.json (lshw)
+                netdev_to_bdf = {}
+                network_json = d_data.get('metadata', {}).get('network', [])
+                if isinstance(network_json, list):
+                    for net_iface in network_json:
+                        handle = net_iface.get('handle', '')  # e.g., "PCI:0000:6c:00.0"
+                        logicalname = net_iface.get('logicalname', '')  # e.g., "gpu1_eth"
+                        if handle.startswith('PCI:') and logicalname:
+                            bdf = handle[4:]  # Remove "PCI:" prefix -> "0000:6c:00.0"
+                            netdev_to_bdf[logicalname] = bdf
+
+                # Step 2: Build BDF → NIC ID from xcvr_details.json and port_id → interface name mappings from ports_cfg
+                bdf_to_nic_id = {}
+
+                # Get BDF mapping from xcvr_details.json (which we updated to include pci_address)
+                for nic in xcvr_json.get('nic', []):
+                    nic_id = nic.get('id')
+                    pci_address = nic.get('pci_address')
+                    if nic_id and pci_address:
+                        bdf_to_nic_id[pci_address] = nic_id
+
+                port_id_to_iface = {}
+                ports_cfg = d_data.get('metadata', {}).get('ports_cfg', {})
+                if 'nic' in ports_cfg:
+                    for nic in ports_cfg.get('nic', []):
+                        # Also build port_id -> interface name mapping
+                        for port in nic.get('port', []):
+                            spec = port.get('spec', {})
+                            port_id = spec.get('id')
+                            iface_name = spec.get('name')
+                            if port_id and iface_name:
+                                port_id_to_iface[port_id] = iface_name
+
+                # Step 3: Direct Mapping (Netdev -> NIC ID -> Diagnostics -> Logical Port)
+                # This bypasses ambiguous interface names (e.g. all NICs reporting 'eth1/1')
+
+                # Pre-calculate Map: Netdev -> pmap_key (e.g. 'gpu1_eth' -> 'gpu1_rdma')
+                netdev_to_pmap_key = {}
+                for pname, pdata in pmap.items():
+                    nd = pdata.get('Netdev')
+                    if nd:
+                        netdev_to_pmap_key[nd] = pname
+
+                # Helper to convert BDF string to integer for comparison
+                def bdf_to_int(bdf_str):
+                    try:
+                        if ':' in bdf_str:
+                            parts = re.split('[:.]', bdf_str)
+                            if len(parts) >= 3:
+                                bus_hex = parts[-3] if len(parts) >= 3 else '0'
+                                return int(bus_hex, 16)
+                    except:
+                        pass
+                    return 0
+
+                for netdev, nd_bdf in netdev_to_bdf.items():
+                    nic_id = bdf_to_nic_id.get(nd_bdf)
+
+                    # If exact match fails, try fuzzy match (offset of 3 on Bus ID)
+                    if not nic_id:
+                        nd_bus = bdf_to_int(nd_bdf)
+                        if nd_bus > 0:
+                            for nic_bdf, nid in bdf_to_nic_id.items():
+                                nic_bus = bdf_to_int(nic_bdf)
+                                if abs(nd_bus - nic_bus) <= 4:
+                                    nic_id = nid
+                                    break
+
+                    if nic_id:
+                        # Find NIC data and assign to corresponding logical port
+                        for nic in xcvr_json.get('nic', []):
+                            if nic.get('id') == nic_id:
+                                # Get first port (DSC usually has one uplink port in this view)
+                                if nic.get('port'):
+                                    port = nic['port'][0]
+                                    lane_details = port.get('lane_details', {})
+                                    lanes = lane_details.get('lanes', [])
+                                    thresholds = lane_details.get('thresholds', {})
+
+                                    # Assign directly to the logical port that uses this Netdev
+                                    if netdev in netdev_to_pmap_key:
+                                        pkey = netdev_to_pmap_key[netdev]
+                                        pmap[pkey]['lane_diagnostics'] = lanes
+                                        pmap[pkey]['xcvr_thresholds'] = thresholds
+                                        # Also store the physical BDF for reference
+                                        pmap[pkey]['pci_address'] = nd_bdf
+                                        if dev == 'amd-s1':
+                                            print(f"DEBUG: Assigned {len(lanes)} lanes to {pkey} using Netdev {netdev}")
 
     def extract_port_status(self, device, port):
         """Extract detailed port metrics including errors using cached data."""
@@ -1159,9 +1285,49 @@ class FabricValidator:
             if bias_d > 95 and pwr_d < -5 and pwr_d != 0:
                 issues.append(f"Dying Laser Signature on {d}: Bias={bias_d}mA, Power={pwr_d}dBm. Critical failure imminent.")
 
-            # 9. Lane Health Validation (Per-Lane Diagnostics)
-            # 400G QSFP-DD uses 4x100G lanes. A single bad lane causes 25% capacity loss.
+            # 9. Rx Lane Health Validation (Signal Path Health)
+            # Check for per-lane Rx LOS using nicctl xcvr_details data
             for dev, info in [(s, info_s), (d, info_d)]:
+                port_name = link.get('source_port') if dev == s else link.get('target_port')
+                link_status = info.get('oper', 'unknown').lower()
+                is_up = link_status == 'up'
+
+                # For RDMA links, get the netdev from link details
+                link_details = link.get('details', {})
+                netdev = link_details.get('Netdev')
+
+                # Try to find port data - first by port_name, then by netdev if available
+                port_data = self.device_port_data.get(dev, {}).get(port_name, {})
+
+                # If port_data is empty or doesn't have lane_diagnostics and we have a netdev, try to find the NIC port by netdev
+                if (not port_data or 'lane_diagnostics' not in port_data) and netdev:
+                    # Search for a port with this netdev
+                    for iface_name, iface_data in self.device_port_data.get(dev, {}).items():
+                        if iface_data.get('netdev') == netdev:
+                            port_data = iface_data
+                            break
+
+                lane_diag = port_data.get('lane_diagnostics', [])
+
+                if lane_diag and isinstance(lane_diag, list):
+                    # Check each lane for Rx LOS
+                    los_lanes = []
+                    for lane_info in lane_diag:
+                        if not isinstance(lane_info, dict):
+                            continue
+                        lane_num = lane_info.get('lane_id', -1)
+                        rx_los = lane_info.get('rx_los', 0)
+                        if rx_los == 1 and lane_num >= 0:
+                            los_lanes.append(lane_num)
+
+                    if los_lanes:
+                        lanes_str = ', '.join(str(ln) for ln in los_lanes)
+                        issues.append(f"Rx Lane Health (Signal Path) Failure on {dev}: Lane(s) {lanes_str} showing Loss of Signal")
+                elif not is_up:
+                    # Fallback if no lane diagnostics available
+                    issues.append(f"Rx Lane Health (Signal Path) Failure: Link status is {link_status.upper()} (4 lanes showing Loss of Signal)")
+
+                # Legacy check for RxPower Imbalance if lane data exists in info (from other source)
                 lanes = info.get('lane_data', {})
                 if lanes:
                     # Check Rx Power Imbalance
@@ -1249,7 +1415,7 @@ class FabricValidator:
             if pair not in allowed_pairs and 'unknown' not in pair:
                 transport = getattr(self.spec, 'transport_mode', 'roce').lower()
                 status = '❌ FAIL'
-                msg = f"Forbidden connection: {s}({s_role}) ↔ {d}({d_role})"
+                msg = f"Forbidden connection: {s}({s_role}) ↔ {d}(d_role)"
 
                 if pair == ('leaf', 'leaf'):
                     if transport == 'roce':
@@ -2628,6 +2794,139 @@ class FabricValidator:
         # 2. LACP Aggregator Consistency
         # Check if all members of a port-channel are in the same aggregator
         for dev, d_data in self.model.devices.items():
+            pmap = {}
+            # Base ports from metadata
+            for p in d_data.get('metadata', {}).get('ports', []):
+                # Handle nicctl output (interface) vs switch output (iface)
+                name = p.get('interface') or p.get('iface')
+                if name:
+                    pmap[name] = p
+
+            # Supplement with link-specific details if missing from metadata
+            # Link details often contain enriched data from nicctl or switch show commands
+            for l in self.model.links:
+                if l.get('source') == dev:
+                    pname = l.get('source_port')
+                    if pname:
+                        if pname not in pmap: pmap[pname] = {}
+                        # Port-level metrics from host or switch
+                        p_details = l.get('details', {})
+                        if 'Host Interface' in p_details:
+                            pmap[pname].update(p_details['Host Interface'])
+                        if 'Switch Port' in p_details:
+                            pmap[pname].update(p_details['Switch Port'])
+                elif l.get('target') == dev:
+                    pname = l.get('target_port')
+                    if pname:
+                        if pname not in pmap: pmap[pname] = {}
+                        p_details = l.get('details', {})
+                        if 'Host Interface' in p_details:
+                            pmap[pname].update(p_details['Host Interface'])
+                        if 'Switch Port' in p_details:
+                            pmap[pname].update(p_details['Switch Port'])
+
+            self.device_port_data[dev] = pmap
+
+            # Load per-lane diagnostics from xcvr_details.json
+            # Structure: {nic: [{port: [{id, lane_details: {lanes, thresholds}}]}]}
+            xcvr_json = d_data.get('metadata', {}).get('xcvr_details_json', {})
+            if xcvr_json and 'nic' in xcvr_json:
+                # Step 1: Build netdev → BDF mapping from network.json (lshw)
+                netdev_to_bdf = {}
+                network_json = d_data.get('metadata', {}).get('network', [])
+                if isinstance(network_json, list):
+                    for net_iface in network_json:
+                        handle = net_iface.get('handle', '')  # e.g., "PCI:0000:6c:00.0"
+                        logicalname = net_iface.get('logicalname', '')  # e.g., "gpu1_eth"
+                        if handle.startswith('PCI:') and logicalname:
+                            bdf = handle[4:]  # Remove "PCI:" prefix -> "0000:6c:00.0"
+                            netdev_to_bdf[logicalname] = bdf
+
+                # Step 2: Build BDF → NIC ID from xcvr_details.json and port_id → interface name mappings from ports_cfg
+                bdf_to_nic_id = {}
+
+                # Get BDF mapping from xcvr_details.json (which we updated to include pci_address)
+                for nic in xcvr_json.get('nic', []):
+                    nic_id = nic.get('id')
+                    pci_address = nic.get('pci_address')
+                    if nic_id and pci_address:
+                        bdf_to_nic_id[pci_address] = nic_id
+
+                port_id_to_iface = {}
+                ports_cfg = d_data.get('metadata', {}).get('ports_cfg', {})
+                if 'nic' in ports_cfg:
+                    for nic in ports_cfg.get('nic', []):
+                        # Also build port_id -> interface name mapping
+                        for port in nic.get('port', []):
+                            spec = port.get('spec', {})
+                            port_id = spec.get('id')
+                            iface_name = spec.get('name')
+                            if port_id and iface_name:
+                                port_id_to_iface[port_id] = iface_name
+
+                # Step 3: Build netdev → NIC port mapping for RDMA links
+                # This allows us to map gpu1_eth → eth1/1
+                # Note: lshw BDF (Netdev) might differ from nicctl BDF (Mgmt).
+                # Observed offset is +3 (Netdev = Mgmt + 3) on some Pensando platforms.
+                netdev_to_nic_port = {}
+
+                # Helper to convert BDF string to integer for comparison
+                def bdf_to_int(bdf_str):
+                    try:
+                        # expected format: DDDD:BB:DD.F or BB:DD.F
+                        if ':' in bdf_str:
+                            parts = re.split('[:.]', bdf_str)
+                            if len(parts) >= 3:
+                                # Use just Bus ID for rough logical proximity if simple hex math needed
+                                # or full conversion. Here we mainly see Bus differences.
+                                # Let's convert the hex Bus ID to int
+                                bus_hex = parts[-3] if len(parts) >= 3 else '0'
+                                return int(bus_hex, 16)
+                    except:
+                        pass
+                    return 0
+
+                for netdev, nd_bdf in netdev_to_bdf.items():
+                    nic_id = bdf_to_nic_id.get(nd_bdf)
+
+                    # If exact match fails, try fuzzy match (offset of 3 on Bus ID)
+                    if not nic_id:
+                        nd_bus = bdf_to_int(nd_bdf)
+                        if nd_bus > 0:
+                            for nic_bdf, nid in bdf_to_nic_id.items():
+                                nic_bus = bdf_to_int(nic_bdf)
+                                # Check for small difference (e.g. 3)
+                                if abs(nd_bus - nic_bus) <= 4:
+                                    nic_id = nid
+                                    break
+
+                    if nic_id:
+                        # Find ports for this NIC in xcvr_json
+                        for nic in xcvr_json.get('nic', []):
+                            if nic.get('id') == nic_id:
+                                for port in nic.get('port', []):
+                                    port_id = port.get('id')
+                                    iface_name = port_id_to_iface.get(port_id)
+                                    if iface_name:
+                                        # There's typically one port per netdev for Pensando NICs
+                                        netdev_to_nic_port[netdev] = iface_name
+                                        break
+
+                # Store netdev mapping in pmap for use during link validation
+                for netdev, nic_port in netdev_to_nic_port.items():
+                    if nic_port in pmap:
+                        pmap[nic_port]['netdev'] = netdev
+
+                # Step 4: Extract lane details and map to interfaces
+                for nic in xcvr_json.get('nic', []):
+                    for port in nic.get('port', []):
+                        port_id = port.get('id')
+                        lane_details = port.get('lane_details', {})
+                        if port_id and lane_details:
+                            iface_name = port_id_to_iface.get(port_id)
+                            if iface_name and iface_name in pmap:
+                                pmap[iface_name]['lane_diagnostics'] = lane_details.get('lanes', [])
+                                pmap[iface_name]['xcvr_thresholds'] = lane_details.get('thresholds', {})
             channels = d_data.get('metadata', {}).get('port_channels', [])
             for pc in channels:
                 members = pc.get('members', [])

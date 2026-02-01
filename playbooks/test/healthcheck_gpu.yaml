@@ -96,6 +96,8 @@
         update_cache: yes
         upgrade: dist
       become: yes
+      async: 300
+      poll: 5
       tags: [install]
 
     - name: Install ROCm packages
@@ -106,6 +108,8 @@
           - rocm-bandwidth-test
         state: present
       become: yes
+      async: 300
+      poll: 5
       tags: [install]
 
     - name: Install development dependencies
@@ -127,6 +131,8 @@
           - libc++abi-dev
         state: present
       become: yes
+      async: 300
+      poll: 5
       tags: [install]
 
     - name: Install OpenMPI and dependencies
@@ -136,6 +142,8 @@
           - libopenmpi-dev
         state: present
       become: yes
+      async: 300
+      poll: 5
       tags: [install]
 
     - name: Clone and build ROCm Validation Suite (RVS)
@@ -151,6 +159,8 @@
         name: rccl
         state: present
       become: yes
+      async: 300
+      poll: 5
       tags: [install]
 
     - name: Clone RCCL-tests repo

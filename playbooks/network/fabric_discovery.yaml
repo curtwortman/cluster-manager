@@ -75,6 +75,7 @@
         nicctl show port statistics --json > /tmp/fabric_discovery/counters.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/counters.json
         nicctl show qos --json > /tmp/fabric_discovery/qos_config.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/qos_config.json
         nicctl show port transceiver --json > /tmp/fabric_discovery/xcvr.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/xcvr.json
+        nicctl show port transceiver --detail > /tmp/fabric_discovery/xcvr_details.txt 2>/dev/null || echo "" > /tmp/fabric_discovery/xcvr_details.txt
         nicctl show port --json > /tmp/fabric_discovery/ports.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/ports.json
 
         # Capture RDMA LLDP (Parsed to Standard JSON Array via JQ)
@@ -89,7 +90,13 @@
         nicctl show card profile --json > /tmp/fabric_discovery/profile.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/profile.json
         nicctl show acs --json > /tmp/fabric_discovery/acs_cfg.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/acs_cfg.json
         rdma statistic -j | jq . > /tmp/fabric_discovery/rdma_stats.json 2>/dev/null || echo "{}" > /tmp/fabric_discovery/rdma_stats.json
+        rdma link -j | jq . > /tmp/fabric_discovery/rdma_link.json 2>/dev/null || echo "[]" > /tmp/fabric_discovery/rdma_link.json
+        lshw -c network -json > /tmp/fabric_discovery/network.json 2>/dev/null || echo "[]" > /tmp/fabric_discovery/network.json
       become: yes
+      ignore_errors: yes
+
+    - name: Convert xcvr_details to JSON
+      script: ../../scripts/network/convert_xcvr_details.py /tmp/fabric_discovery/xcvr.json /tmp/fabric_discovery/xcvr_details.txt /tmp/fabric_discovery/xcvr_details.json
       ignore_errors: yes
 
     - name: Fetch NIC Data Artifacts
@@ -101,12 +108,16 @@
         - counters.json
         - qos_config.json
         - xcvr.json
+        - xcvr_details.txt
+        - xcvr_details.json
         - ports.json
         - lldp.json
         - dcqcn_cfg.json
         - profile.json
         - acs_cfg.json
         - rdma_stats.json
+        - rdma_link.json
+        - network.json
 
     - name: Read Captured Node Data
       slurp:
@@ -116,12 +127,16 @@
         - counters.json
         - qos_config.json
         - xcvr.json
+        - xcvr_details.txt
+        - xcvr_details.json
         - ports.json
         - lldp.json
         - dcqcn_cfg.json
         - profile.json
         - acs_cfg.json
         - rdma_stats.json
+        - rdma_link.json
+        - network.json
       ignore_errors: yes
 
     - name: Parse Node Data to Facts
@@ -129,12 +144,16 @@
         node_counters: "{{ (node_files.results[0].content | b64decode | from_json) if node_files.results[0].content is defined else {} }}"
         node_qos: "{{ (node_files.results[1].content | b64decode | from_json) if node_files.results[1].content is defined else {} }}"
         node_xcvr: "{{ (node_files.results[2].content | b64decode | from_json) if node_files.results[2].content is defined else {} }}"
-        node_ports: "{{ (node_files.results[3].content | b64decode | from_json) if node_files.results[3].content is defined else {} }}"
-        node_lldp: "{{ (node_files.results[4].content | b64decode | from_json) if node_files.results[4].content is defined else [] }}"
-        node_dcqcn: "{{ (node_files.results[5].content | b64decode | from_json) if node_files.results[5].content is defined else {} }}"
-        node_profile: "{{ (node_files.results[6].content | b64decode | from_json) if node_files.results[6].content is defined else {} }}"
-        node_acs: "{{ (node_files.results[7].content | b64decode | from_json) if node_files.results[7].content is defined else {} }}"
-        node_rdma_stats: "{{ (node_files.results[8].content | b64decode | from_json) if node_files.results[8].content is defined else {} }}"
+        node_xcvr_details: "{{ (node_files.results[3].content | b64decode) if node_files.results[3].content is defined else '' }}"
+        node_xcvr_details_json: "{{ (node_files.results[4].content | b64decode | from_json) if node_files.results[4].content is defined else {} }}"
+        node_ports: "{{ (node_files.results[5].content | b64decode | from_json) if node_files.results[5].content is defined else {} }}"
+        node_lldp: "{{ (node_files.results[6].content | b64decode | from_json) if node_files.results[6].content is defined else [] }}"
+        node_dcqcn: "{{ (node_files.results[7].content | b64decode | from_json) if node_files.results[7].content is defined else {} }}"
+        node_profile: "{{ (node_files.results[8].content | b64decode | from_json) if node_files.results[8].content is defined else {} }}"
+        node_acs: "{{ (node_files.results[9].content | b64decode | from_json) if node_files.results[9].content is defined else {} }}"
+        node_rdma_stats: "{{ (node_files.results[10].content | b64decode | from_json) if node_files.results[10].content is defined else {} }}"
+        node_rdma_links: "{{ (node_files.results[11].content | b64decode | from_json) if node_files.results[11].content is defined else [] }}"
+        node_network: "{{ (node_files.results[12].content | b64decode | from_json) if node_files.results[12].content is defined else [] }}"
 
 - name: Discovery on Switches
   hosts: switch_servers
@@ -149,12 +168,16 @@
         path: "{{ remote_results_dir }}"
         state: directory
         mode: "0777"
+      ignore_errors: yes
+      ignore_unreachable: yes
 
     - name: Copy Parser Script
       copy:
         src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
         dest: "{{ remote_results_dir }}/sonic_parser.py"
         mode: "0755"
+      ignore_errors: yes
+      ignore_unreachable: yes
 
     - name: "[Phase 1] Capture Switch Data"
       shell: |

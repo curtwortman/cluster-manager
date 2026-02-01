@@ -471,27 +471,38 @@
         echo -e "\n--- [Phase 3] DDR Speed & Config ---" >> {{ detail_log }}
         CMD="dmidecode -t 17"
         echo "CMD: $CMD | grep -E 'Speed|Configured Memory Speed'" >> {{ detail_log }}
-        echo "EXPECT: Configured memory speed should match rated speed (typically 4800 MT/s for DDR5)" >> {{ detail_log }}
+
+        # Detect CPU Generation for Target Speed
+        # EPYC 9xx5 (Turin) -> 6400 MT/s
+        # EPYC 9xx4 (Genoa) -> 4800 MT/s
+        CPU_MODEL=$(lscpu | grep "Model name" | head -1)
+        TARGET_SPEED=4800
+        if echo "$CPU_MODEL" | grep -q "9..5"; then
+            TARGET_SPEED=6400
+        fi
+
+        echo "Detected CPU: $CPU_MODEL" >> {{ detail_log }}
+        echo "EXPECT: Configured memory speed should be ≥ ${TARGET_SPEED} MT/s" >> {{ detail_log }}
+        echo "TARGET_SPEED:$TARGET_SPEED"
 
         # Get configured speeds and find max
         SPEEDS=$($CMD | grep "Configured Memory Speed" | grep -oP '\d+' | sort -n | uniq)
         MAX_SPEED=$(echo "$SPEEDS" | tail -1)
-        MIN_SPEED=$(echo "$SPEEDS" | head -1)
 
         echo "Memory speeds found: $SPEEDS" >> {{ detail_log }}
         echo "Max configured speed: ${MAX_SPEED} MT/s" >> {{ detail_log }}
 
         if [ -z "$MAX_SPEED" ] || [ "$MAX_SPEED" = "0" ]; then
-            echo "WARN - Could not determine DDR speed - Exp: 4800 MT/s, Cur: unknown" | tee -a {{ detail_log }}
+            echo "WARN - Could not determine DDR speed - Exp: ${TARGET_SPEED} MT/s, Cur: unknown" | tee -a {{ detail_log }}
             echo "DDR_WARN:unknown"
-        elif [ "$MAX_SPEED" -ge 4800 ]; then
-            echo "PASS - Memory at max speed - Exp: ≥4800 MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
+        elif [ "$MAX_SPEED" -ge "$TARGET_SPEED" ]; then
+            echo "PASS - Memory at max speed - Exp: ≥${TARGET_SPEED} MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
             echo "DDR_PASS:$MAX_SPEED"
-        elif [ "$MAX_SPEED" -ge 4000 ]; then
-            echo "WARN - Memory below rated speed - Exp: ≥4800 MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
+        elif [ "$MAX_SPEED" -ge $((TARGET_SPEED - 800)) ]; then
+            echo "WARN - Memory below rated speed - Exp: ≥${TARGET_SPEED} MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
             echo "DDR_WARN:$MAX_SPEED"
         else
-            echo "FAIL - Memory significantly underclocked - Exp: ≥4800 MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
+            echo "FAIL - Memory significantly underclocked - Exp: ≥${TARGET_SPEED} MT/s, Cur: ${MAX_SPEED} MT/s" | tee -a {{ detail_log }}
             echo "DDR_FAIL:$MAX_SPEED"
         fi
       register: mem_check
@@ -499,11 +510,13 @@
       changed_when: false
 
     - name: "[Phase 3] Update Summary (Memory)"
+      vars:
+        ts: "{{ mem_check.stdout | regex_search('TARGET_SPEED:(\\d+)', '\\1') | first | default('4800') }}"
       set_fact:
         cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: DDR Speed: ' +
-          (('PASS - Memory at max speed - Exp: ≥4800 MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_PASS:(\\d+)', '\\1') | first) + ' MT/s') if 'DDR_PASS' in mem_check.stdout
-           else (('WARN - Memory below rated speed - Exp: ≥4800 MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_WARN:(\\w+)', '\\1') | first)) if 'DDR_WARN' in mem_check.stdout
-                 else ('FAIL - Memory significantly underclocked - Exp: ≥4800 MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_FAIL:(\\d+)', '\\1') | first | default('unknown')))))] }}"
+          (('PASS - Memory at max speed - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_PASS:(\\d+)', '\\1') | first) + ' MT/s') if 'DDR_PASS' in mem_check.stdout
+           else (('WARN - Memory below rated speed - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_WARN:(\\w+)', '\\1') | first)) if 'DDR_WARN' in mem_check.stdout
+                 else ('FAIL - Memory significantly underclocked - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_FAIL:(\\d+)', '\\1') | first | default('unknown')))))] }}"
       tags: [phase3]
 
     # ==========================================
