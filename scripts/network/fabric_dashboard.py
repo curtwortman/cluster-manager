@@ -878,23 +878,20 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Use embedded data
             setTimeout(() => {{
-                let html = '';
-
                 if (['summary', 'details', 'validation', 'rules'].includes(type)) {{
                     if (mdData[type]) {{
-                        html = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
+                        modalBody.innerHTML = `<div class="markdown-content">${{marked.parse(mdData[type])}}</div>`;
                     }} else {{
-                        html = '<p style="color: var(--text-muted);">Report not available</p>';
+                        modalBody.innerHTML = '<p style="color: var(--text-muted);">Report not available</p>';
                     }}
-                }}
-                else if (type === 'critical' || type === 'warnings') {{
+                }} else if (type === 'critical' || type === 'warnings') {{
                     // Combine filtered Issues + Links
                     const severity = type === 'critical' ? 'Critical' : 'Warning';
                     const linkStatus = type === 'critical' ? 'critical' : 'warning';
                     const icon = type === 'critical' ? '❌' : '⚠️';
 
                     let contentFound = false;
-                    html = '';
+                    let html = '';
 
                     // 1. High-Level Issues (from CSV)
                     let filteredIssues = [];
@@ -940,7 +937,6 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                         html = '<p style="color: var(--text-muted);">No issues found in this category.</p>';
                     }}
                     modalBody.innerHTML = html;
-
                 }} else if (csvData[type] && csvData[type].length > 0) {{
                     modalBody.innerHTML = arrayToTable(csvData[type]);
                 }} else {{

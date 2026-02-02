@@ -143,6 +143,9 @@ class FabricDesignSpec:
         # RDMA Subnets
         self.rdma_subnets = val_rules.get('rdma_subnets', {})
 
+        # Validation Exceptions
+        self.host_exceptions = val_rules.get('host_exceptions', [])
+
 # ==============================================================================
 # 2. Fabric Validator Engine
 # ==============================================================================
@@ -151,7 +154,11 @@ class FabricValidator:
     def __init__(self, model, output_dir, inventory_path=None, nic_debug_path=None, baseline_nic_path=None):
         self.model = model
         # Load spec from rules file if available
-        rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
+        # Priority: config/fabric_rules.yaml > output_dir/fabric_rules.yaml
+        config_rules_path = os.path.abspath(os.path.join(output_dir, "../../config/fabric_rules.yaml"))
+        output_rules_path = os.path.join(output_dir, 'fabric_rules.yaml')
+
+        rules_path = config_rules_path if os.path.exists(config_rules_path) else output_rules_path
         self.spec = FabricDesignSpec(rules_path=rules_path if os.path.exists(rules_path) else None)
         self.output_dir = output_dir
         self.inventory_path = inventory_path
@@ -799,6 +806,8 @@ class FabricValidator:
         leaf_hosts = defaultdict(set)
         for l in self.model.links:
             s, d = l['source'], l['target']
+            if s in self.spec.host_exceptions or d in self.spec.host_exceptions: continue
+
             s_role = self.model.devices.get(s,{}).get('role')
             d_role = self.model.devices.get(d,{}).get('role')
             if s_role == 'leaf' and d_role == 'host': leaf_hosts[s].add(d)
@@ -810,14 +819,23 @@ class FabricValidator:
                 count = len(leaf_hosts[leaf])
                 exp_count = self.spec.exp_hosts_per_leaf
 
-                # Flexible check using allowed range if available
                 if self.spec.allowed_host_counts:
                     is_balanced = count in self.spec.allowed_host_counts
+                    if is_balanced:
+                        status = "✅ BALANCED"
+                    else:
+                        status = "❌ IMBALANCED (Fail)"
+                        self.rail_stats[r_name]['lh_status'] = False
                 else:
-                    is_balanced = (count == exp_count)
-
-                status = "✅ BALANCED" if is_balanced else "⚠️ IMBALANCED"
-                if not is_balanced: self.rail_stats[r_name]['lh_status'] = False
+                    if count == exp_count:
+                        status = "✅ BALANCED"
+                    elif abs(count - exp_count) <= 1:
+                        # User Rule: +/- 1 is allowed as a Warning
+                        status = "⚠️ IMBALANCED (Warn)"
+                        self.rail_stats[r_name]['lh_status'] = False
+                    else:
+                        status = "❌ IMBALANCED (Fail)"
+                        self.rail_stats[r_name]['lh_status'] = False
 
                 self.balance_checks.append({
                     'leaf': leaf,
@@ -917,6 +935,7 @@ class FabricValidator:
         # 3. Host Rail Coverage (Multi-Plane Consistency)
         # Ensure every host connects to ALL defined rails
         for host in self.hosts:
+             if host in self.spec.host_exceptions: continue
              connected_rails = set()
              for r_name in self.rails:
                  # Check connectivity to any leaf in this rail
@@ -959,6 +978,8 @@ class FabricValidator:
                 details = l.get('details', {}).get('Host Interface', {})
                 rdma = details.get('RDMA Dev')
                 host = l.get('source') if self.model.devices.get(l.get('source'), {}).get('role') == 'host' else l.get('target')
+                if host in self.spec.host_exceptions: continue
+
                 iface = details.get('Interface', 'Unknown')
                 driver = details.get('Driver', 'Unknown')
                 bdf = details.get('BDF', 'Unknown')
@@ -985,6 +1006,7 @@ class FabricValidator:
         # 2. Inventory Alignment (SSD Swap Detection)
         if self.inventory_data:
             for host, inv_data in self.inventory_data.items():
+                if host in self.spec.host_exceptions: continue
                 if host not in self.model.devices: continue
                 inv_mac = inv_data.get('mac', '').lower()
                 topo_ip = self.model.devices[host].get('mgmt_ip', '')
@@ -1026,6 +1048,8 @@ class FabricValidator:
                 leaf, host = src, dst
             else:
                 leaf, host = dst, src
+
+            if host in self.spec.host_exceptions: continue
 
             details = link.get('details', {}).get('Host Interface', {})
             host_ip = details.get('IP Address', 'N/A')
@@ -1096,6 +1120,7 @@ class FabricValidator:
 
         # Iterate Current Data (Truth)
         for host, info in self.nic_debug_data.items():
+            if host in self.spec.host_exceptions: continue
             current_ifaces = info.get('interfaces', [])
 
             baseline_host = self.baseline_nic_data.get(host)
@@ -1151,6 +1176,10 @@ class FabricValidator:
 
         for link in self.model.links:
             s, d = link['source'], link['target']
+            # Exclude link if either end is an exception
+            if s in self.spec.host_exceptions or d in self.spec.host_exceptions:
+                continue
+
             s_port, d_port = link['source_port'], link['target_port']
 
             # Get port details
@@ -1288,6 +1317,9 @@ class FabricValidator:
             # 9. Rx Lane Health Validation (Signal Path Health)
             # Check for per-lane Rx LOS using nicctl xcvr_details data
             for dev, info in [(s, info_s), (d, info_d)]:
+                # Already excluded via link check above, but keeping safety
+                if dev in self.spec.host_exceptions:
+                    continue
                 port_name = link.get('source_port') if dev == s else link.get('target_port')
                 link_status = info.get('oper', 'unknown').lower()
                 is_up = link_status == 'up'
@@ -1398,6 +1430,8 @@ class FabricValidator:
         # Allowed: Leaf-Spine, Spine-SuperSpine, Leaf-Host
         for link in self.model.links:
             s, d = link['source'], link['target']
+            if s in self.spec.host_exceptions or d in self.spec.host_exceptions:
+                continue
             s_role = self.model.devices.get(s, {}).get('role', 'unknown')
             d_role = self.model.devices.get(d, {}).get('role', 'unknown')
 
@@ -1459,6 +1493,7 @@ class FabricValidator:
         self.red_checks = []
 
         for host in self.hosts:
+             if host in self.spec.host_exceptions: continue
              data = self.model.devices.get(host, {})
              bonding = data.get('metadata', {}).get('bonding', {})
 
@@ -1520,6 +1555,8 @@ class FabricValidator:
 
                 # Determine peer
                 peer = l['target'] if l['source'] == leaf else l['source']
+                if peer in self.spec.host_exceptions: continue
+
                 peer_role = self.model.devices.get(peer, {}).get('role', 'unknown')
 
                 try:
@@ -1764,6 +1801,7 @@ class FabricValidator:
         configs = defaultdict(list)
 
         for host in self.hosts:
+            if host in self.spec.host_exceptions: continue
             data = self.model.devices.get(host, {})
             qos_raw = data.get('metadata', {}).get('qos', {})
 
@@ -2035,6 +2073,7 @@ class FabricValidator:
         host_configs = {} # Cache for diff generation
 
         for host in self.hosts:
+             if host in self.spec.host_exceptions: continue
              cfg_path = os.path.join(self.output_dir, host, "dcqcn_cfg.json")
              if not os.path.exists(cfg_path):
                  configs["MISSING"].append(host)
@@ -2221,6 +2260,7 @@ class FabricValidator:
              self.pfc_checks.append({'scope': 'Node', 'status': '⚠️ SKIP', 'details': 'No hosts found'})
         else:
              for host in hosts:
+                 if host in self.spec.host_exceptions: continue
                  path = os.path.join(self.output_dir, host, 'qos_config.json')
                  if not os.path.exists(path):
                      node_configs["MISSING"].append(host)
@@ -2312,12 +2352,17 @@ class FabricValidator:
             # Determine Status based on Diagnostic Matrix
             status = '✅ PASS'
             issues = []
+            is_uec = (getattr(self.spec, 'transport_mode', 'roce') == 'uec')
 
             # Metric 1: Port Coverage
             # If 0 enabled -> All Lossy
             if enabled_ports == 0:
-                status = '❌ FAIL'
-                issues.append("All ports Lossy (PFC Disabled)")
+                if is_uec:
+                    status = '✅ PASS'
+                    issues.append("PFC Disabled (UEC Compliant)")
+                else:
+                    status = '❌ FAIL'
+                    issues.append("All ports Lossy (PFC Disabled)")
             elif enabled_ports < total_ports * 0.9: # Allow some uplinks/mgmt to vary, but <90% is suspicious for fabrics
                  status = '⚠️ WARN'
                  issues.append(f"Half-configured: {enabled_ports}/{total_ports} ports enabled")
@@ -2342,7 +2387,10 @@ class FabricValidator:
                 fabric_issues += 1
                 details = "; ".join(issues)
             else:
-                details = f"Healthy: {enabled_ports}/{total_ports} ports {expected_set}"
+                if enabled_ports == 0 and is_uec:
+                    details = f"Healthy (UEC): PFC Disabled on all {total_ports} ports"
+                else:
+                    details = f"Healthy: {enabled_ports}/{total_ports} ports {expected_set}"
 
             # Only append if there are issues or if we want verbose reporting.
             # To reduce noise, maybe only append non-PASS or summarize?
@@ -2388,6 +2436,7 @@ class FabricValidator:
             # Check if this is a Host-Switch link
             src = link['source']
             dst = link['target']
+            if src in self.spec.host_exceptions or dst in self.spec.host_exceptions: continue
 
             # Identify which is host and which is switch
             host = None
@@ -2509,8 +2558,10 @@ class FabricValidator:
             if 'details' not in link: continue
 
             src_device = link.get('source', 'Unknown')
-            src_role = self.model.devices.get(src_device, {}).get('role', 'unknown')
             target_device = link.get('target', 'Unknown')
+            if src_device in self.spec.host_exceptions or target_device in self.spec.host_exceptions: continue
+
+            src_role = self.model.devices.get(src_device, {}).get('role', 'unknown')
             target_port = link.get('target_port', 'Unknown')
 
             # Extract discovered neighbor info from details
@@ -2591,6 +2642,9 @@ class FabricValidator:
         for link in self.model.links:
             src = link.get('source')
             tgt = link.get('target')
+
+            if src in self.spec.host_exceptions or tgt in self.spec.host_exceptions: continue
+
             src_port = link.get('source_port')
             tgt_port = link.get('target_port')
 
@@ -2950,6 +3004,8 @@ class FabricValidator:
             host_mac = details.get('MAC Address')
             host = l.get('source') if self.model.devices.get(l.get('source'), {}).get('role') == 'host' else l.get('target')
 
+            if host in self.spec.host_exceptions: continue
+
             if host_mac and host_mac != 'N/A':
                 if host_mac in mac_seen and mac_seen[host_mac] != host:
                     self.mac_checks.append({
@@ -2982,6 +3038,7 @@ class FabricValidator:
 
         # Check counts
         for host, count in host_link_counts.items():
+            if host in self.spec.host_exceptions: continue
             if count < 2:
                  self.red_checks.append({
                      'host': host,
@@ -3003,6 +3060,7 @@ class FabricValidator:
         storm_detected = False
 
         for host in hosts:
+             if host in self.spec.host_exceptions: continue
              cfg_path = os.path.join(self.output_dir, host, "counters.json")
              if not os.path.exists(cfg_path): continue
 
@@ -3094,6 +3152,12 @@ class FabricValidator:
 
         data = {
             'timestamp': datetime.now().isoformat(),
+            'spec': {
+                'transport_mode': getattr(self.spec, 'transport_mode', 'roce'),
+                'workload': getattr(self.spec, 'workload', 'training'),
+                'target_oversubscription': getattr(self.spec, 'target_oversubscription', 1.0),
+                'exp_hosts_per_leaf': getattr(self.spec, 'exp_hosts_per_leaf', 4)
+            },
             'summary': {
                 'issues': len(self.issues),
                 'checks_run': len(self.checks) + len(getattr(self, 'phy_checks', [])) + len(getattr(self, 'capacity_checks', []))

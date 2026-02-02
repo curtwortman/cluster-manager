@@ -15,6 +15,7 @@ from datetime import datetime
 from collections import defaultdict, Counter
 from itertools import groupby
 from operator import itemgetter
+from types import SimpleNamespace
 
 # ==============================================================================
 # Helper Functions
@@ -142,7 +143,7 @@ class ValidationData:
         self.fixation_plan = data.get('fixation_plan', []) # Not always present
         self.swap_issues = data.get('swap_issues', [])
         self.config_issues = data.get('config_issues', [])
-        self.spec = data.get('spec', {})
+        self.spec = SimpleNamespace(**data.get('spec', {}))
 
         # V2 / Advanced fields
         self.bgp_checks = data.get('bgp_checks', [])
@@ -1510,10 +1511,12 @@ def generate_validation_report(model, validation, output_dir):
 
     # Topology Consistency
     topo_checks = getattr(validation, 'topo_checks', [])
-    # topo_checks usually contains simple strings if failed.
-    # If empty -> Pass.
-    f_topo = len(topo_checks)
-    c_topo = [1 - f_topo if f_topo == 0 else 0, 0, f_topo] # Binary pass/fail for graph rule
+    # Filter out passing checks from the failure count
+    topo_fails = [c for c in topo_checks if isinstance(c, dict) and 'FAIL' in c.get('status', 'FAIL')]
+    # Also handle legacy string checks which are implicit fails
+    topo_fails_str = [c for c in topo_checks if not isinstance(c, dict)]
+    f_topo = len(topo_fails) + len(topo_fails_str)
+    c_topo = [1 if f_topo == 0 else 0, 0, f_topo]
 
     # Rail Balance
     bal_checks = getattr(validation, 'balance_checks', [])
@@ -1654,7 +1657,7 @@ def generate_validation_report(model, validation, output_dir):
 
              det_str = f"Netdev: {det.get('Netdev', '-')}"
              content += f"| {l.get('id')} | {l.get('source')} ({l.get('source_port')}) | {l.get('target')} ({l.get('target_port')}) | **{status}** | {phys_state} | {l.get('speed')} | {det_str} |\n"
-        content += "\n**Recommendations:**\n"
+        content += "\n**Recommendations**:\n"
         content += "1. **Check Cables**: Verify physical connectivity for DOWN links.\n"
         content += "2. **Verify Configuration**: Ensure ports are administratively UP.\n\n"
     else:
@@ -1945,7 +1948,7 @@ def generate_validation_report(model, validation, output_dir):
         for check in validation.lldp_checks:
              content += f"| {check.get('link_id')} | {check.get('source')} | {check.get('port')} | {check.get('expected_neighbor')} | {check.get('discovered_neighbor')} | {check.get('status')} |\n"
 
-        content += "\n**Recommendations:**\n\n"
+        content += "\n**Recommendations**:\n\n"
         content += "1. **Logical vs Physical**: Link is UP but logically miswired. Do not trust \"up/up\" status without LLDP matching design.\n"
         content += "2. **Cable Trace**: Physically follow the cable from source port to patch panel and destination.\n"
         content += "3. **Role Validation**: Ensure host ports see hosts and spine ports see spines. Role violations indicate serious topology errors.\n\n"
@@ -1962,7 +1965,7 @@ def generate_validation_report(model, validation, output_dir):
         for check in validation.mtu_checks:
             content += f"| {check.get('link')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n**Recommendations:**\n\n"
+        content += "\n**Recommendations**:\n\n"
         content += "1. **Standardize on 9216**: All Host NICs, Bonds, Switching Ports (Leaf/Spine).\n"
         content += "2. **Avoid 9000/9198**: These values cause fragmentation with VXLAN overlays (50B overhead) which kills RCCL performance.\n"
         content += "3. **Pollara/ConnectX Defaults**: Ensure NIC drivers are not defaulting to 4096.\n\n"
@@ -2035,7 +2038,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "| PFC Storms | >90% | >80% | Insufficient Alpha Headroom |\n"
         content += "| Random Disconnects | >95% | >90% | ASIC Shared Pool Drain (Bug) |\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Mitigate Microbursts**: Increase lossless queue headroom using Alpha Scaling (`alpha 5`).\n"
         content += "2. **PFC Watchdog**: Enable `priority-flow-control watchdog` to prevent fabric-wide congestion deadlocks.\n"
         content += "3. **Entropy Validation**: If drops occur with low pool usage, verify ECMP hashing and RCCL flow entropy.\n\n"
@@ -2087,7 +2090,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "| Same Rack Leaf Ports | Multiple Hosts | STP Loop | Audit rack cabling |\n"
         content += "| Cross-Rack Ports | Single MAC | Duplicate MAC | Fix vNIC/VF config |\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Check LACP Health**: If bond members are flapping, verify `show port-channel summary` on the switch and `/proc/net/bonding/bond0` on the host.\n"
         content += "2. **Physical Cleanup**: Clean MPO/LC connectors and optics for any port showing `FEC_UNCORRECTABLE` errors.\n"
         content += "3. **STP Validation**: Check for `show spanning-tree inconsistentports` to ensure no active loops are causing relearning storms.\n\n"
@@ -2129,7 +2132,7 @@ def generate_validation_report(model, validation, output_dir):
             content += f"| {viol['link']} | {viol['temperature']:.1f}°C | {viol['threshold']:.0f}°C | +{exceedance:.1f}°C | {status} |\n"
         content += "\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Increase Fan Speed (Immediate Action)**:\n\n"
         content += "   ```bash\n"
         content += "   # Set fans to full speed mode via Redfish\n"
@@ -2250,7 +2253,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "- ✅ **Physical**: High-speed signals detected (`LinkSM: SIGNAL_DETECT` or `ACTIVE`) on all cables.\n"
         content += "- ✅ **Alignment**: All modules match the expected vendor PID (e.g., QSFP-400G-DR4).\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Physical Audit**: For any `Missing Transceiver`, visually inspect QSFP-DD lights. No Light = Dead Optic/Cabling.\n"
         content += "2. **Bad Cable Connection**: If module is present but link is down, reseat optics at both ends.\n"
         content += "3. **Validation**: Run `fabric_analyzer.py` after physical fixes to confirm 100% hardware presence.\n\n"
@@ -2291,7 +2294,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "- ✅ **LLDP**: 100% of physical links match the `fabric_topology.png` design.\n"
         content += "- ✅ **Performance**: Balanced spine utilization during 1GB+ RCCL collective tests.\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Physical Trace**: Use the MGD plan above to identify and label cables BEFORE disconnecting.\n"
         content += "2. **Standardization**: Ensure MPO patch panels are correctly labeled to prevent future technician errors.\n"
         content += "3. **Post-Fix**: Run `fabric_analyzer.py` again to confirm all REWIRE actions are complete.\n\n"
@@ -2325,11 +2328,20 @@ def generate_validation_report(model, validation, output_dir):
     content += "---\n\n"
     content += "### Topology Consistency\n\n"
     if hasattr(validation, 'topo_checks') and validation.topo_checks:
-         content += "| Issue | Status |\n"
-         content += "| --- | --- |\n"
+         content += "| Check | Status | Details |\n"
+         content += "| --- | --- | --- |\n"
+         has_failures = False
          for check in validation.topo_checks:
-             content += f"| {check} | ❌ FAIL |\n"
-         content += "\n**Recommendations**: Check topology design against Topology graph rules.\n\n"
+             if isinstance(check, dict):
+                  status = check.get('status', 'Unknown')
+                  if 'FAIL' in status: has_failures = True
+                  content += f"| {check.get('check', 'Unknown')} | {status} | {check.get('details', '')} |\n"
+             else:
+                  has_failures = True
+                  content += f"| {check} | ❌ FAIL | - |\n"
+
+         if has_failures:
+             content += "\n**Recommendations**: Check topology design against Topology graph rules.\n\n"
     else:
          content += "✅ **No Action Required**: Topology graph is consistent with rules.\n\n"
 
@@ -2346,14 +2358,14 @@ def generate_validation_report(model, validation, output_dir):
         for b in sorted(imbalanced_leaves, key=itemgetter('leaf')):
             content += f"| {b['leaf']} | {b['exp']} | **{b['act']}** | {b['status']} |\n"
 
-        content += "\n**Recommendations:**\n\n"
-        exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
+        content += "\n**Recommendations**:\n\n"
+        exp_hosts = getattr(validation.spec, 'exp_hosts_per_leaf', '?')
         content += f"1. **Redistribute Hosts**: Move host connections to achieve target of {exp_hosts} hosts per leaf\n"
         content += "2. **Verify Topology**: Ensure physical cabling matches the intended design\n"
         content += "3. **Check LLDP**: Confirm LLDP neighbors report correct switch connections\n"
         content += "4. **Impact Assessment**: Imbalanced distribution may affect failover capacity and bandwidth\n\n"
     else:
-        exp_hosts = validation.spec.get('exp_hosts_per_leaf', '?')
+        exp_hosts = getattr(validation.spec, 'exp_hosts_per_leaf', '?')
         content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {exp_hosts} hosts each.\n\n"
 
     # ------------------------------------------
@@ -2380,7 +2392,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "| 4:1+ | 1:1 | ❌ CRIT | Fix spine links immediately |\n"
         content += "| 8:1 | 3:1 | ❌ CRIT | Half the spine tier is DOWN |\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Validate Spine Health**: Check for down links or high FEC/CRC error rates on uplinks (`show interfaces counters errors`).\n"
         content += "2. **Inference Tuning**: For 3:1 designs, ensure aggressive buffer alpha settings (e.g., Alpha=5) to handle microbursts.\n"
         content += "3. **Scale Hardware**: If measured ratio > design target, additional spine capacity is required to restore performance.\n\n"
@@ -2428,7 +2440,7 @@ def generate_validation_report(model, validation, output_dir):
         for check in ip_checks:
             content += f"| {check.get('host')} | {check.get('host_ip')} | {check.get('status')} | {check.get('details')} |\n"
 
-        content += "\n**Recommendations:**\n\n"
+        content += "\n**Recommendations**:\n\n"
         content += "1. **Fix Driver Binding**: If `vfio-pci` detected, unbind and rebind to `mlx5_core`:\n"
         content += "   - `echo \"<BDF>\" > /sys/bus/pci/drivers/vfio-pci/unbind`\n"
         content += "   - `modprobe mlx5_core`\n"
@@ -2465,7 +2477,7 @@ def generate_validation_report(model, validation, output_dir):
         content += "| ECN >5% | >60% | >80% | CRITICAL | Emergency Port Isolation |\n"
         content += "| CNP Storm | >80% | 90%+ | PFC RISK | Enable Watchdog & Alpha=5 |\n\n"
 
-        content += "**Recommendations:**\n\n"
+        content += "**Recommendations**:\n\n"
         content += "1. **Check for Elephant Flows**: If ECN is high on specific spine uplinks, use `show sflow top-talkers` to identify rank-pairs hogging capacity.\n"
         content += "2. **Fix Hash Polarization**: If 3-4 spines are hot while others are cold, check BGP ECMP symmetry (Target: 8/8 paths per leaf).\n"
         content += "3. **Standardize DCQCN**: Ensure `RP=50us` and `NP=5us` across all AMD Pollara NICs to prevent oscillatory congestion.\n\n"
@@ -2681,7 +2693,7 @@ def generate_validation_report(model, validation, output_dir):
 
 
         if failed:
-             content += "**Recommendations:**\n\n"
+             content += "**Recommendations**:\n\n"
              content += "1. **Review Variants**: Identify the unintended configuration groups above.\n"
              content += "2. **Standardize**: Apply the 'Majority' configuration to all nodes using the fabric playbook.\n"
              content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
@@ -2720,7 +2732,7 @@ def generate_validation_report(model, validation, output_dir):
                  count += 1
              content += "\n"
 
-             content += "\n**Recommendations:**\n\n"
+             content += "\n**Recommendations**:\n\n"
              content += "1. **Enable Switch PFC**: If Host has Lossless Priorities (e.g. [3]), enable PFC on the switch port for that priority.\n"
              content += "2. **Disable Host PFC**: If Switch is not capable or configured for PFC, ensure Host is set to Lossy mode to avoid head-of-line blocking expectations.\n"
              content += "3. **Inspect**: Check `qos_config.json` for specific nodes to see differences.\n\n"
@@ -2761,7 +2773,7 @@ def generate_validation_report(model, validation, output_dir):
         # Add recommendations if there are issues
         issues_found = [c for c in validation.bgp_checks if '❌' in c['status'] or '⚠️' in c['status']]
         if issues_found or getattr(validation, 'bgp_link_mismatches', []):
-             content += "\n**Recommendations:**\n\n"
+             content += "\n**Recommendations**:\n\n"
              content += "1. **Check L3 Reachability (80% of Cases)**: Verify interface IPs and pings in the underlay VRF/namespace.\n"
              content += "2. **Review Physical Layer**: High FEC uncorrectable rates can cause TCP 179 resets and session flapping.\n"
              content += "3. **Diagnose Non-Established States**:\n"
