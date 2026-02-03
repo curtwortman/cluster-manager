@@ -412,22 +412,62 @@ def analyze_fabric(hostvars):
             rdma_links = vars.get('node_rdma_links', [])
             if isinstance(rdma_links, list):
                  for rlink in rdma_links:
-                     ifname = rlink.get('ifname') or rlink.get('netdev')
-                     if not ifname: continue
+                     # Prefer netdev to match existing Link model (Physical Interface)
+                     rdma_dev_name = rlink.get('ifname')
+                     phys_dev_name = rlink.get('netdev')
+
+                     if not rdma_dev_name and not phys_dev_name: continue
 
                      # Check if link exists
                      exists = False
                      for l in model.links:
-                         if l['source'] == hostname and l['source_port'] == ifname:
+                         # Link could be stored as Source->Target or Target->Source due to normalization
+                         is_source = (l['source'] == hostname)
+                         is_target = (l['target'] == hostname)
+
+                         if not is_source and not is_target:
+                             continue
+
+                         is_match = False
+                         link_port = l['source_port'] if is_source else l['target_port']
+
+                         # Match 1: Physical Interface Name (netdev)
+                         if phys_dev_name and link_port == phys_dev_name:
+                             is_match = True
+
+                         # Match 2: RDMA Device Name (ifname) matched against Link Metadata
+                         if not is_match and rdma_dev_name:
+                             # Extract details from the correct side
+                             details = l.get('details', {})
+                             # Details might be bi-directional or just flat, usually we put host details under 'Host Interface'
+                             # But we need to ensure we are looking at THIS host's metadata
+                             # If both are hosts, it's tricky, but usually host links are Host<->Switch or Host<->Host
+                             # Assuming 'Host Interface' generally refers to the 'host' role side or merged details.
+                             # For now, simplistic check of the common 'Host Interface' key
+
+                             link_rdma_dev = details.get('Host Interface', {}).get('RDMA Dev')
+                             if link_rdma_dev and link_rdma_dev == rdma_dev_name:
+                                 is_match = True
+
+                         # Match 3: Direct match of ifname (fallback)
+                         if not is_match and rdma_dev_name and link_port == rdma_dev_name:
+                             is_match = True
+
+                         if is_match:
                              exists = True
                              # Enhance existing link
                              if 'custom_fields' not in l: l['custom_fields'] = {}
                              l['custom_fields']['rdma_state'] = rlink.get('state')
                              l['custom_fields']['rdma_phys_state'] = rlink.get('physical_state')
-                             l['status'] = rlink.get('state', l['status'])
+                             # Only update status if it's currently generic/unknown to avoid overwriting UP with polling
+                             if l['status'] in ['Unknown', 'N/A']:
+                                 l['status'] = rlink.get('state', l['status'])
                              break
 
                      if not exists:
+                         # Use physical name if possible, else RDMA name
+                         ifname = phys_dev_name or rdma_dev_name
+
                          # Add Stub Link
                          details = {
                              'RDMA State': rlink.get('state', 'Unknown'),
@@ -442,6 +482,8 @@ def analyze_fabric(hostvars):
                              speed=0, status=rlink.get('state', 'Unknown'),
                              type='host-link', details=details, rail=rid
                          )
+
+
 
 
 

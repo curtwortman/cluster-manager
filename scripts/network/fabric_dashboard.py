@@ -1028,9 +1028,14 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             // Updated Stats Calculation (Dynamic)
             let balancedCount = 0;
             let imbalancedCount = 0;
+            let totalHostLinks = 0;
 
             railData.forEach(row => {{
                 const counts = rails.map(r => row['rail'+r] || 0).filter(v => v > 0);
+
+                // Calculate total links
+                counts.forEach(c => totalHostLinks += c);
+
                 if (counts.length > 0) {{
                     const max = Math.max(...counts);
                     const min = Math.min(...counts);
@@ -1043,7 +1048,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 }}
             }});
 
-            document.getElementById('rail-stats').innerHTML = `Balanced Leaves: <span style="color:#10b981">${{balancedCount}}</span> | Imbalanced: <span style="color:#f59e0b">${{imbalancedCount}}</span>`;
+            document.getElementById('rail-stats').innerHTML = `
+                <div>Balanced Leaves: ${{balancedCount}} | Imbalanced: ${{imbalancedCount}}</div>
+                <div style="margin-top: 5px; color: var(--text-muted);">Total NIC Links: ${{totalHostLinks}}</div>
+            `;
+
         }}
         function closeModal() {{
             document.getElementById('csvModal').style.display = 'none';
@@ -1571,8 +1580,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Update Stats UI
             document.getElementById('switch-stats').innerHTML = `
-                <div><strong>SuperSpine:</strong> ${{ssCount}} | <strong>Spine:</strong> ${{sCount}} | <strong>Leaf:</strong> ${{lCount}}</div>
-                <div style="margin-top: 5px; color: var(--text-muted);"><strong>Total Switch Links:</strong> ${{totalSwitchLinks}}</div>
+                <div>SuperSpine: ${{ssCount}} | Spine: ${{sCount}} | Leaf: ${{lCount}}</div>
+                <div style="margin-top: 5px; color: var(--text-muted);">Total Switch Links: ${{totalSwitchLinks}}</div>
             `;
 
             // Sort: Superspine -> Spine -> Leaf -> Alphabetical
@@ -1683,8 +1692,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Update Stats UI
             document.getElementById('host-stats').innerHTML = `
-                <div><strong>Nodes:</strong> ${{hostCount}} | <strong>Links Per Node:</strong> ~${{avgLinks}}</div>
-                <div style="margin-top: 5px; color: var(--text-muted);"><strong>Total Host Links:</strong> ${{totalHostLinks}}</div>
+                <div>Nodes: ${{hostCount}} | Links Per Node: ${{avgLinks}}</div>
+                <div style="margin-top: 5px; color: var(--text-muted);">Total Host Links: ${{totalHostLinks}}</div>
             `;
 
             // Initialize Matrix
