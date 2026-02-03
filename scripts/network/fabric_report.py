@@ -856,14 +856,15 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None, graph_rules=Non
             f.write('invisible_right; ')
             f.write("}\n")
 
-            # Define SSP node styling - Red for Superspines
+            # Define SSP node styling - Medium Orchid for Superspines
             for node in ssp_nodes:
                 ip = model.devices[node].get('mgmt_ip', '')
                 if show_ips and ip:
                      label_text = f"{node}\\n{ip}"
                 else:
                      label_text = node
-                f.write(f'  "{node}" [fillcolor="#ffcdd2", color="#e53935", penwidth=2.0, label="{label_text}"];\n')
+                # Medium Orchid Border
+                f.write(f'  "{node}" [fillcolor="#d8bfd8", color="#ba55d3", penwidth=2.0, label="{label_text}"];\n')
 
             # Add invisible edges for ordering: spacer -> SSPs -> spacer
             f.write(f'  invisible_left -> "{ssp_nodes[0]}" [style=invis];\n')
@@ -898,13 +899,13 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None, graph_rules=Non
             for node in nodes:
                 role = model.devices[node].get('role', 'unknown')
                 if role == 'spine':
-                    # Orange for Spines
-                    fill_color = "#ffe0b2"
-                    border_color = "#ff6f00"
+                    # Violet for Spines
+                    fill_color = "#d1c4e9"
+                    border_color = "#7c4dff"
                 elif role == 'leaf':
-                    # Green for Leafs
-                    fill_color = "#c8e6c9"
-                    border_color = "#43a047"
+                    # Indigo A200 for Leafs
+                    fill_color = "#c5cae9"
+                    border_color = "#536dfe"
                 else:
                     fill_color = "#ffffff"
                     border_color = "#999999"
@@ -956,14 +957,14 @@ def generate_dot_topology(model, output_dir, ignored_hosts=None, graph_rules=Non
             f.write(f'    penwidth=2.0;\n')
             f.write(f'    margin=25;\n')
 
-            # Define host nodes - Blue for Hosts
+            # Define host nodes - Teal (#00C2DE) for Hosts
             for node in nodes:
                 ip = model.devices[node].get('mgmt_ip', '')
                 if show_ips and ip:
                      label_text = f"{shorten(node)}\\n{ip}"
                 else:
                      label_text = shorten(node)
-                f.write(f'    "{node}" [fillcolor="#bbdefb", color="#1976d2", penwidth=1.2, fontsize=8, label="{label_text}"];\n')
+                f.write(f'    "{node}" [fillcolor="#b2ebf2", color="#00c2de", penwidth=1.2, fontsize=8, label="{label_text}"];\n')
 
             # Force all hosts on same rank
             f.write("    { rank=same; ")
