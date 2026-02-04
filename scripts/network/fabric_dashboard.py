@@ -294,6 +294,14 @@ def _build_breakdown_data(devices, links, rules):
                      port_item['rdma'] = h_details.get('RDMA Dev', 'N/A')
                      port_item['ip'] = h_details.get('IP Address', 'N/A')
                      port_item['temperature'] = h_details.get('Temperature', 'N/A')
+                     port_item['RxOk'] = h_details.get('frames_rx_ok', '')
+                     if not port_item['RxOk'] and 'Host Statistics' in c['details']:
+                         port_item['RxOk'] = c['details']['Host Statistics'].get('frames_rx_ok', '')
+
+                     port_item['TxOk'] = h_details.get('frames_tx_ok', '')
+                     if not port_item['TxOk'] and 'Host Statistics' in c['details']:
+                         port_item['TxOk'] = c['details']['Host Statistics'].get('frames_tx_ok', '')
+
                      port_item['label'] = f"{c['local']}"
                  else:
                      port_item['type'] = 'switch'
@@ -314,16 +322,25 @@ def _build_breakdown_data(devices, links, rules):
 
              port_pairs.sort(key=lambda x: x['label'])
 
+             mgmt_ip = devices.get(neighbor, {}).get('mgmt_ip', 'N/A')
+             if mgmt_ip == 'N/A':
+                 # Try to fallback to neighbor IP if possible (not always available in devices dict if it's external)
+                 # But usually detailed neighbors are in devices dict
+                 pass
+
              neighbors.append({
                  "name": neighbor,
                  "role": n_role,
+                 "mgmt_ip": mgmt_ip,
                  "links": len(connections),
                  "ports": port_pairs
              })
 
+        mgmt_ip = devices.get(dev, {}).get('mgmt_ip', 'N/A')
         breakdown_data.append({
             "device": dev,
             "role": role.upper(),
+            "mgmt_ip": mgmt_ip,
             "total": total_conns[dev],
             "neighbors": neighbors
         })
@@ -1135,13 +1152,22 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             const neighborStatusDot = `<span style="display:inline-block; width:10px; height:10px; border-radius:50%; background-color:${{neighborWorstStatus === 'red' ? '#ef4444' : neighborWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{neighborWorstStatus}}"></span>`;
 
+            // Consistent Grid Layout for alignment: [Name (Flex) | IP (140px) | Info (110px) | Status (40px)]
+            const gridStyle = "display: grid; grid-template-columns: 1fr 140px 110px 40px; align-items: center; width: 100%; gap: 10px;";
+            const ipStyle = "text-align: right; color: #c084fc; font-family: monospace; font-size: 0.9em;";
+            const infoStyle = "text-align: right; font-size: 0.9em;";
+            const dotStyle = "display: flex; justify-content: center;";
+
             nSummary.innerHTML = `
-                <div>
-                    <strong>${{n.name}}</strong>
-                    <span style="color: var(--text-muted); font-size: 0.85em;">(${{n.role}})</span>:
-                    ${{n.links}} links
+                <div style="${{gridStyle}}">
+                    <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                        <strong>${{n.name}}</strong>
+                        <span style="color: var(--text-muted); font-size: 0.85em;">(${{n.role}})</span>
+                    </div>
+                    <div style="${{ipStyle}}">${{n.mgmt_ip}}</div>
+                    <div style="${{infoStyle}}">${{n.links}} links</div>
+                    <div style="${{dotStyle}}">${{neighborStatusDot}}</div>
                 </div>
-                ${{neighborStatusDot}}
             `;
 
             const nContent = document.createElement('div');
@@ -1153,27 +1179,31 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
                 let displayHtml = p.label;
                 if (p.type === 'host') {{
-                        displayHtml = `<div style="display: grid; grid-template-columns: 1fr 100px 100px 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
-                                        <span>
-                                            <span style="color: #94a3b8;">${{p.dev}} :</span>
-                                            <span style="color: #e2e8f0;">${{p.local}}</span>
-                                            <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
-                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
-                                        </span>
-                                        <span style="color: #c084fc;">${{p.ip}}</span>
-                                        <span style="color: #60a5fa;">${{p.rdma}}</span>
-                                        ${{statusDot}}
-                                    </div>`;
+                    // Host Grid: [Name | IP | RDMA | Status]
+                    displayHtml = `<div style="${{gridStyle}}">
+                                    <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                        <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                        <span style="color: #e2e8f0;">${{p.local}}</span>
+                                        <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                        <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                    </div>
+                                    <div style="${{ipStyle}}">${{p.ip}}</div>
+                                    <div style="${{infoStyle}} color: #60a5fa;">${{p.rdma}}</div>
+                                    <div style="${{dotStyle}}">${{statusDot}}</div>
+                                </div>`;
                 }} else {{
-                        displayHtml = `<div style="display: grid; grid-template-columns: 1fr 30px; gap: 10px; align-items: center; font-family: monospace; width: 100%;">
-                                        <span>
-                                            <span style="color: #94a3b8;">${{p.dev}} :</span>
-                                            <span style="color: #e2e8f0;">${{p.local}}</span>
-                                            <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
-                                            <span style="color: #e2e8f0;">${{p.remote}}</span>
-                                        </span>
-                                        ${{statusDot}}
-                                    </div>`;
+                    // Switch Grid: [Name | - | - | Status]
+                    displayHtml = `<div style="${{gridStyle}}">
+                                    <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                        <span style="color: #94a3b8;">${{p.dev}} :</span>
+                                        <span style="color: #e2e8f0;">${{p.local}}</span>
+                                        <span style="color: #94a3b8;"> &harr; ${{p.neighbor}} :</span>
+                                        <span style="color: #e2e8f0;">${{p.remote}}</span>
+                                    </div>
+                                    <div style="${{ipStyle}}"></div>
+                                    <div style="${{infoStyle}}"></div>
+                                    <div style="${{dotStyle}}">${{statusDot}}</div>
+                                </div>`;
                 }}
 
                 if (p.details && Object.keys(p.details).length > 0) {{
@@ -1237,17 +1267,34 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                                         fontWeight = 'bold';
                                     }}
 
-                                    return `<div style="margin-left: 10px; font-size: 0.9em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: ${{textColor}}; font-weight: ${{fontWeight}};"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`;
-                                }}).join('');
+                                    return `<div style="margin-left: 10px; font-size: 0.95em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: ${{textColor}}; font-weight: ${{fontWeight}};"><span style="opacity: 0.7">${{sk}}</span> <span>${{sv}}</span></div>`;
+                                }});
+
+                                // Special handling to add RxOk/TxOk if they exist in this object but weren't fully iterated or just to ensure position
+                                if ('frames_rx_ok' in v && !subRows.some(r => r.includes('>frames_rx_ok<'))) {{
+                                    const rxVal = v['frames_rx_ok'];
+                                    subRows.unshift(`<div style="margin-left: 10px; font-size: 0.95em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color); font-weight: normal;"><span style="opacity: 0.7">RxOk (frames_rx_ok)</span> <span>${{rxVal}}</span></div>`);
+                                }}
+                                if ('frames_tx_ok' in v && !subRows.some(r => r.includes('>frames_tx_ok<'))) {{
+                                    const txVal = v['frames_tx_ok'];
+                                    subRows.unshift(`<div style="margin-left: 10px; font-size: 0.95em; display: flex; justify-content: space-between; border-bottom: 1px solid rgba(128,128,128,0.2); padding: 2px 0; color: var(--text-color); font-weight: normal;"><span style="opacity: 0.7">TxOk (frames_tx_ok)</span> <span>${{txVal}}</span></div>`);
+                                }}
+
+                                const subRowsHtml = subRows.join('');
                                 return `<div style="margin-top: 8px; margin-bottom: 8px;">
                                         <details open>
                                             <summary style="opacity: 0.9; color: var(--text-color); font-weight: bold; cursor: pointer; outline: none;">${{k}}</summary>
-                                            <div style="background: rgba(128,128,128,0.1); border-radius: 4px; padding: 8px; margin-top: 4px; color: var(--text-color);">${{subRows}}</div>
+                                            <div style="background: rgba(128,128,128,0.1); border-radius: 4px; padding: 8px; margin-top: 4px; color: var(--text-color); font-family: monospace;">${{subRowsHtml}}</div>
                                         </details>
                                         </div>`;
                             }}
                             // For non-object values (simple key-value pairs like "Alias", "Temperature", etc.)
                             // Check if this is a temperature field that should be highlighted in red
+                            let displayKey = k;
+                            if (k === 'Temperature') {{
+                                displayKey = 'Transceiver Temperature';
+                            }}
+
                             const isTemp = k.toUpperCase().includes('TEMPERATURE');
                             let fieldColor = 'var(--text-color)';
                             let fieldWeight = 'normal';
@@ -1261,9 +1308,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                                 }}
                             }}
 
-                            return `<div style="margin-bottom: 2px; color: ${{fieldColor}}; font-weight: ${{fieldWeight}};"><strong style="opacity: 0.8">${{k}}:</strong> ${{v}}</div>`;
+                            return `<div style="margin-bottom: 2px; color: ${{fieldColor}}; font-weight: ${{fieldWeight}};"><strong style="opacity: 0.8">${{displayKey}}:</strong> ${{v}}</div>`;
                         }}).join('');
-                        const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.9em; color: var(--text-color);">${{rows}}</div>`;
+                        const detailBlock = `<div style="padding: 8px 12px; background: rgba(128,128,128,0.1); border-left: 2px solid var(--border-color); margin-top: 4px; border-radius: 4px; font-size: 0.95em; color: var(--text-color); font-family: monospace;">${{rows}}</div>`;
                         return `<details class="level-3" style="margin-bottom: 4px;">
                                     <summary style="display: flex; align-items: center; cursor: pointer; outline: none; padding: 2px 0; width: 100%; list-style: none;">
                                         <span class="custom-marker">&#9654;</span>
@@ -1300,14 +1347,21 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             const devStatusDot = `<span style="display:inline-block; width:12px; height:12px; border-radius:50%; background-color:${{devWorstStatus === 'red' ? '#ef4444' : devWorstStatus === 'yellow' ? '#f59e0b' : '#10b981'}}; margin-left: 8px;" title="Worst status: ${{devWorstStatus}}"></span>`;
 
+            // Consistent Grid Layout
+            const gridStyle = "display: grid; grid-template-columns: 1fr 140px 110px 40px; align-items: center; width: 100%; gap: 10px;";
+            const ipStyle = "text-align: right; color: #c084fc; font-family: monospace; font-size: 0.9em;";
+            const infoStyle = "text-align: right; font-weight: 600; font-size: 0.9em;";
+            const dotStyle = "display: flex; justify-content: center;";
+
             summary.innerHTML = `
-                <div>
-                    <strong>${{dev.device}}</strong>
-                    <span style="font-size: 0.85em; opacity: 0.8; margin-left: 8px; background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 4px;">${{dev.role}}</span>
-                </div>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <span style="font-size: 0.9em; font-weight: 600;">${{dev.total}} Links</span>
-                    ${{devStatusDot}}
+                <div style="${{gridStyle}}">
+                    <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                        <strong>${{dev.device}}</strong>
+                        <span style="font-size: 0.85em; opacity: 0.8; margin-left: 8px; background: rgba(0,0,0,0.1); padding: 2px 6px; border-radius: 4px;">${{dev.role}}</span>
+                    </div>
+                    <div style="${{ipStyle}}">${{dev.mgmt_ip}}</div>
+                    <div style="${{infoStyle}}">${{dev.total}} Links</div>
+                    <div style="${{dotStyle}}">${{devStatusDot}}</div>
                 </div>
             `;
 

@@ -163,97 +163,197 @@
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/fabric_discovery"
 
   tasks:
-    - name: Create Remote Results Directory
-      file:
-        path: "{{ remote_results_dir }}"
-        state: directory
-        mode: "0777"
+    - name: Check Connectivity
+      wait_for:
+        port: 22
+        host: "{{ ansible_host }}"
+        timeout: 2
+      delegate_to: localhost
       ignore_errors: yes
-      ignore_unreachable: yes
+      register: ssh_check
 
-    - name: Copy Parser Script
-      copy:
-        src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
-        dest: "{{ remote_results_dir }}/sonic_parser.py"
-        mode: "0755"
-      ignore_errors: yes
-      ignore_unreachable: yes
+    - name: End play if unreachable
+      meta: end_host
+      when: ssh_check is failed
 
-    - name: "[Phase 1] Capture Switch Data"
-      shell: |
-        # LLDP Verbose
-        show lldp neighbors --verbose > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null || true
+    - name: SONiC Discovery Block
+      block:
+        - name: Create Remote Results Directory
+          file:
+            path: "{{ remote_results_dir }}"
+            state: directory
+            mode: "0777"
+          ignore_errors: yes
+          ignore_unreachable: yes
 
-        # Interface Status
-        show interfaces status > {{ remote_results_dir }}/int_status.txt 2>/dev/null || true
+        - name: Copy Parser Script
+          copy:
+            src: "{{ playbook_dir }}/../../scripts/network/sonic_parser.py"
+            dest: "{{ remote_results_dir }}/sonic_parser.py"
+            mode: "0755"
+          ignore_errors: yes
+          ignore_unreachable: yes
 
-        # Interface Counters
-        show interfaces counters > {{ remote_results_dir }}/int_counters.txt 2>/dev/null || true
+        - name: "[Phase 1] Capture Switch Data"
+          shell: |
+            # LLDP Verbose
+            show lldp neighbors --verbose > {{ remote_results_dir }}/lldp_detail.txt 2>/dev/null || true
 
-        # IP Interfaces
-        show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
+            # Interface Status
+            show interfaces status > {{ remote_results_dir }}/int_status.txt 2>/dev/null || true
 
-        # [v2.0] Buffer Configuration (Pools and Profiles)
-        show buffer configuration > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
+            # Interface Counters
+            show interfaces counters > {{ remote_results_dir }}/int_counters.txt 2>/dev/null || true
 
-        # [v2.0] ECN/WRED Policy
-        show ecn > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
+            # IP Interfaces
+            show ip interfaces > {{ remote_results_dir }}/ip_interfaces.txt 2>/dev/null || true
 
-        # [v2.0] Transceiver Details (Link Integrity)
-        show interface transceiver eeprom --dom > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
+            # [v2.0] Buffer Configuration (Pools and Profiles)
+            show buffer configuration > {{ remote_results_dir }}/buffer_profile.txt 2>/dev/null || true
 
-        # [v2.0] PFC Config (UEC/ROCE Validation)
-        show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
+            # [v2.0] ECN/WRED Policy
+            show ecn > {{ remote_results_dir }}/wred_policy.txt 2>/dev/null || true
 
-        # [v2.1] BGP Session Summary (Routing Health)
-        vtysh -c 'show ip bgp summary' > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || show ip bgp summary > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || echo "BGP not available" > {{ remote_results_dir }}/bgp_summary.txt
-      register: capture_out
-      ignore_errors: yes
+            # [v2.0] Transceiver Details (Link Integrity)
+            show interface transceiver eeprom --dom > {{ remote_results_dir }}/xcvr_detail.txt 2>/dev/null || true
 
-    - name: "[Phase 2] Parse Switch Data to JSON"
-      shell: |
-        CMD="python3 {{ remote_results_dir }}/sonic_parser.py"
-        Dir="{{ remote_results_dir }}"
+            # [v2.0] PFC Config (UEC/ROCE Validation)
+            show pfc priority > {{ remote_results_dir }}/pfc_config.txt 2>/dev/null || true
 
-        # Parse LLDP
-        $CMD lldp $Dir/lldp_detail.txt $Dir/lldp.json
+            # [v2.1] BGP Session Summary (Routing Health)
+            vtysh -c 'show ip bgp summary' > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || show ip bgp summary > {{ remote_results_dir }}/bgp_summary.txt 2>/dev/null || echo "BGP not available" > {{ remote_results_dir }}/bgp_summary.txt
+          register: capture_out
+          ignore_errors: yes
 
-        # Parse Counters
-        $CMD counters $Dir/int_counters.txt $Dir/counters.json
+        - name: "[Phase 2] Parse Switch Data to JSON"
+          shell: |
+            CMD="python3 {{ remote_results_dir }}/sonic_parser.py"
+            Dir="{{ remote_results_dir }}"
 
-        # Generate Matrix (Status + IP + Counters)
-        $CMD matrix $Dir/int_status.txt $Dir/ip_interfaces.txt $Dir/int_counters.txt $Dir/port_matrix.json
+            # Parse LLDP
+            $CMD lldp $Dir/lldp_detail.txt $Dir/lldp.json
 
-        # [v2.0] Parse New Data
-        $CMD buffer $Dir/buffer_profile.txt $Dir/buffer_profile.json
-        $CMD bgp $Dir/bgp_summary.txt $Dir/bgp_summary.json
-        $CMD wred $Dir/wred_policy.txt $Dir/wred_policy.json
-        $CMD xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json
-        $CMD pfc_config $Dir/pfc_config.txt $Dir/pfc_config.json
-      args:
-        executable: /bin/bash
+            # Parse Counters
+            $CMD counters $Dir/int_counters.txt $Dir/counters.json
 
-    - name: "[Phase 3] Fetch JSON Artifacts"
-      fetch:
-        src: "{{ remote_results_dir }}/{{ item }}"
-        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
-        flat: yes
-      loop:
-        - lldp.json
-        - port_matrix.json
-        - counters.json
-        - buffer_profile.json
-        - wred_policy.json
-        - xcvr_detail.json
-        - pfc_config.json
-        - bgp_summary.json
+            # Generate Matrix (Status + IP + Counters)
+            $CMD matrix $Dir/int_status.txt $Dir/ip_interfaces.txt $Dir/int_counters.txt $Dir/port_matrix.json
+
+            # [v2.0] Parse New Data
+            $CMD buffer $Dir/buffer_profile.txt $Dir/buffer_profile.json
+            $CMD bgp $Dir/bgp_summary.txt $Dir/bgp_summary.json
+            $CMD wred $Dir/wred_policy.txt $Dir/wred_policy.json
+            $CMD xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json
+            $CMD pfc_config $Dir/pfc_config.txt $Dir/pfc_config.json
+          args:
+            executable: /bin/bash
+
+        - name: "[Phase 3] Fetch JSON Artifacts"
+          fetch:
+            src: "{{ remote_results_dir }}/{{ item }}"
+            dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
+            flat: yes
+          loop:
+            - lldp.json
+            - port_matrix.json
+            - counters.json
+            - buffer_profile.json
+            - wred_policy.json
+            - xcvr_detail.json
+            - pfc_config.json
+            - bgp_summary.json
+      when: ansible_network_os is not defined or ansible_network_os != 'ios'
+
+    - name: IOS Discovery Block
+      block:
+        - name: Ensure Local Results Directory Exists
+          file:
+            path: "{{ local_results_dir }}/{{ inventory_hostname }}"
+            state: directory
+            mode: "0755"
+          delegate_to: localhost
+
+        - name: Collect LLDP Neighbors Detail (IOS)
+          ios_command:
+            commands:
+              - show lldp neighbors detail
+          register: ios_lldp_out
+          ignore_errors: yes
+
+        - name: Save IOS LLDP Output
+          copy:
+            content: "{{ ios_lldp_out.stdout[0] }}"
+            dest: "{{ local_results_dir }}/{{ inventory_hostname }}/lldp_detail.txt"
+          delegate_to: localhost
+          when: ios_lldp_out.stdout is defined
+
+        - name: Collect Extensive IOS/NX-OS Data
+          ios_command:
+            commands:
+              - show ip bgp summary
+              - show interface status
+              - show interface counters
+              - show interface transceiver details
+          register: ios_extended_out
+          ignore_errors: yes
+
+        - name: Save IOS Extended Data
+          copy:
+            content: "{{ item.content }}"
+            dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item.dest }}"
+          delegate_to: localhost
+          loop:
+            - { content: "{{ ios_extended_out.stdout[0] | default('') }}", dest: "bgp_summary.txt" }
+            - { content: "{{ ios_extended_out.stdout[1] | default('') }}", dest: "int_status.txt" }
+            - { content: "{{ ios_extended_out.stdout[2] | default('') }}", dest: "int_counters.txt" }
+            - { content: "{{ ios_extended_out.stdout[3] | default('') }}", dest: "xcvr_detail.txt" }
+          when: ios_extended_out.stdout is defined
+
+        - name: Parse IOS LLDP
+          command: >
+            python3 {{ playbook_dir }}/../../scripts/network/sonic_parser.py
+            ios-lldp
+            {{ local_results_dir }}/{{ inventory_hostname }}/lldp_detail.txt
+            {{ local_results_dir }}/{{ inventory_hostname }}/lldp.json
+          delegate_to: localhost
+          ignore_errors: yes
+
+        - name: Parse IOS Extended Data
+          shell: |
+            CMD="python3 {{ playbook_dir }}/../../scripts/network/sonic_parser.py"
+            Dir="{{ local_results_dir }}/{{ inventory_hostname }}"
+
+            # BGP
+            $CMD ios-bgp $Dir/bgp_summary.txt $Dir/bgp_summary.json || echo "{}" > $Dir/bgp_summary.json
+
+            # Matrix (Status + Counters) -> port_matrix.json
+            $CMD ios-matrix $Dir/int_status.txt $Dir/int_counters.txt $Dir/port_matrix.json || echo "[]" > $Dir/port_matrix.json
+
+            # Counters -> counters.json
+            $CMD ios-counters $Dir/int_counters.txt $Dir/counters.json || echo "[]" > $Dir/counters.json
+
+            # Transceivers -> xcvr_detail.json
+            $CMD ios-xcvr $Dir/xcvr_detail.txt $Dir/xcvr_detail.json || echo "[]" > $Dir/xcvr_detail.json
+          delegate_to: localhost
+          ignore_errors: yes
+
+        - name: Generate Empty Placeholders for IOS (Remaining Missing Features)
+          copy:
+            content: "{}"
+            dest: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
+          delegate_to: localhost
+          loop:
+            - buffer_profile.json
+            - wred_policy.json
+            - pfc_config.json
+      when: ansible_network_os is defined and ansible_network_os == 'ios'
 
     - name: Register Switch Data
-      # Read the files we just fetched into Ansible facts for the local aggregator to use
-      # (Ideally we'd read locally in the next play, but registering here makes them available in hostvars)
+      # Read the files from LOCAL result store into Ansible facts
       slurp:
-        src: "{{ remote_results_dir }}/{{ item }}"
+        src: "{{ local_results_dir }}/{{ inventory_hostname }}/{{ item }}"
       register: switch_files
+      delegate_to: localhost
       loop:
         - lldp.json
         - port_matrix.json

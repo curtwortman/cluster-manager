@@ -177,11 +177,62 @@ class FabricModel:
 def analyze_fabric(hostvars):
     model = FabricModel()
 
+    # Phase 0: Build Identity Map (IP -> SysName) from all LLDP data
+    # This allows us to resolve Inventory Names (e.g. spine1-ccs...) to Real Hostnames (e.g. amd-spine1)
+    ip_to_hostname = {}
+
+    for vars in hostvars.values():
+        # Check switch LLDP
+        lldp = vars.get('switch_lldp_data', [])
+        for n in lldp:
+            sysname = n.get('Chassis SysName', n.get('IOS System Name', n.get('remote_device')))
+            mgmt_ip = n.get('Chassis MgmtIP', n.get('mgmt_ip'))
+
+            if sysname and mgmt_ip:
+                clean_name = sysname.split('.')[0]
+                ip_to_hostname[mgmt_ip] = clean_name
+
+        # Check Linux LLDP
+        linux_lldp = vars.get('lldp_info', {}).get('lldp', {}).get('interface', [])
+        if isinstance(linux_lldp, dict): linux_lldp = [linux_lldp]
+        for item in linux_lldp:
+            for ifname, data in item.items():
+                 chassis = data.get('chassis', {})
+                 if isinstance(chassis, list): chassis = chassis[0]
+
+                 sysname = None
+                 if isinstance(chassis, dict):
+                     sysname = chassis.get('name', {}).get('value') if isinstance(chassis.get('name'), dict) else chassis.get('name')
+
+                 mgmt_ip = None # Extracting MgmtIP from Linux LLDP nested structure is harder, usually under chassis
+                 if isinstance(chassis, dict) and 'mgmt-ip' in chassis:
+                      ip_val = chassis['mgmt-ip']
+                      if isinstance(ip_val, list): ip_val = ip_val[0]
+                      if isinstance(ip_val, dict): ip_val = ip_val.get('value')
+                      mgmt_ip = ip_val
+
+                 if sysname and mgmt_ip:
+                      clean_name = sysname.split('.')[0]
+                      ip_to_hostname[mgmt_ip] = clean_name
+
     for hostname, vars in hostvars.items():
-        # Normalize hostname
-        hostname = hostname.split('.')[0]
-        group_names = vars.get('group_names', [])
+        # Normalize hostname properties
+
+        # SPECIAL CASE: Map localhost to amd-s0
+        # The local controller often gathers facts as 'localhost' but is physically 'amd-s0'
+        if hostname == 'localhost':
+            hostname = 'amd-s0'
+
+        # If we have a resolution for this IP, use the resolved name (Real Hostname)
         mgmt_ip = vars.get('ansible_host', vars.get('ansible_ssh_host', ''))
+
+        original_inventory_name = hostname
+        if mgmt_ip in ip_to_hostname:
+            hostname = ip_to_hostname[mgmt_ip]
+        elif hostname != 'amd-s0': # Don't re-split if we just renamed it
+            hostname = hostname.split('.')[0]
+
+        group_names = vars.get('group_names', [])
 
         # Phase 1: Ingest Hosts
         if 'node_servers' in group_names:
@@ -260,11 +311,13 @@ def analyze_fabric(hostvars):
                                 break
 
                         if matched_stats:
-                             stats['FEC Uncorr'] = matched_stats.get('rsfec_uncorrectable_word', '0')
-                             stats['TxBad'] = matched_stats.get('frames_tx_bad', '0')
+                             stats['RxOk'] = matched_stats.get('frames_rx_ok', '0')
+                             stats['TxOk'] = matched_stats.get('frames_tx_ok', '0')
                              stats['RxBad'] = matched_stats.get('frames_rx_bad_all', '0')
-                             stats['TxPause'] = matched_stats.get('frames_tx_pause', '0')
+                             stats['TxBad'] = matched_stats.get('frames_tx_bad', '0')
                              stats['RxPause'] = matched_stats.get('frames_rx_pause', '0')
+                             stats['TxPause'] = matched_stats.get('frames_tx_pause', '0')
+                             stats['FEC Uncorr'] = matched_stats.get('rsfec_uncorrectable_word', '0')
                         else:
                              stats['Note'] = "Stats not found for UUID"
                     else:

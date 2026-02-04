@@ -684,6 +684,91 @@ def parse_lldp(input_file, output_file):
     print(f"Successfully converted {input_file} to {output_file} ({len(data)} neighbors)")
 
 
+def parse_text_ios_lldp(lines):
+    """
+    Parse Cisco IOS 'show lldp neighbors detail' text output.
+    """
+    data = []
+    entry = {'details': {}}
+
+    # regex for "Local Intf: Gi1/0/1" or "Local Interface: GigabitEthernet1/0/1" or "Local Port id: Eth1/1/1"
+    local_intf_re = re.compile(r'Local (?:Int(?:erface|f)|Port id):\s+(.+)', re.IGNORECASE)
+
+    for line in lines:
+        line = line.strip()
+        if not line: continue
+
+        # New block often starts with Chassis id
+        if line.lower().startswith('chassis id:'):
+            # If previous entry valid, save it
+            if entry.get('local_if') and (entry.get('remote_device') or entry.get('remote_port')):
+                data.append(entry)
+            entry = {'details': {}}
+
+            # Allow falling through to parse 'Chassis id' field below
+
+        # Parse fields
+        # Local Interface
+        m_local = local_intf_re.match(line)
+        if m_local:
+            entry['local_if'] = m_local.group(1).strip()
+            continue
+
+        if ':' in line:
+            parts = line.split(':', 1)
+            key = parts[0].strip()
+            val = parts[1].strip()
+
+            # Map common IOS fields to SONiC-like structure (for compatibility with fabric_discovery.py)
+            if key.lower() == 'chassis id':
+                entry['details']['Chassis ChassisID'] = val
+            elif key.lower() == 'port id':
+                entry['details']['Port PortID'] = val
+                entry['remote_port'] = val
+            elif key.lower() == 'port description':
+                entry['details']['Port PortDescr'] = val
+            elif key.lower() == 'system name':
+                entry['details']['Chassis SysName'] = val
+                entry['remote_device'] = val
+            elif key.lower() == 'system description':
+                # Sys desc usually spans multiple lines in IOS, simplified here or needs multi-line handling
+                entry['details']['Chassis SysDescr'] = val
+                entry['remote_desc'] = val
+            elif key.lower() == 'time remaining':
+                entry['details']['TTL'] = val
+            elif key.lower() == 'management address':
+                 entry['details']['Chassis MgmtIP'] = val
+                 entry['mgmt_ip'] = val
+            elif key.lower() == 'ip':
+                entry['details']['Chassis MgmtIP'] = val
+                entry['mgmt_ip'] = val
+
+            # Store raw in details too just in case
+            entry['details'][f"IOS {key}"] = val
+
+    # Save last entry
+    if entry.get('local_if') and (entry.get('remote_device') or entry.get('remote_port')):
+        data.append(entry)
+
+    return data
+
+
+def parse_ios_lldp(input_file, output_file):
+    """Parse IOS LLDP neighbors from text."""
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"Error: Input file {input_file} not found.")
+        sys.exit(1)
+
+    data = parse_text_ios_lldp(lines)
+
+    with open(output_file, 'w') as f:
+        json.dump(data, f, indent=2)
+    print(f"Successfully converted {input_file} to {output_file} ({len(data)} neighbors)")
+
+
 # ============================================================
 # Buffer Profile Parsing
 # ============================================================
@@ -1092,6 +1177,187 @@ def generate_metrics_summary(counters_file, queue_file, output_file):
 # Main Entry Point
 # ============================================================
 
+
+# ============================================================
+# IOS/NX-OS Parsing Extensions
+# ============================================================
+
+def parse_text_ios_bgp(lines):
+    result = {'neighbors': [], 'total_neighbors': 0, 'established': 0, 'idle': 0}
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 10 and '.' in parts[0] and parts[2].isdigit():
+             # Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd
+             peer = parts[0]
+             asn = parts[2]
+             state_field = parts[-1]
+
+             state = "Established" if state_field.isdigit() else state_field
+
+             result['neighbors'].append({
+                 'neighbor': peer,
+                 'as': asn,
+                 'state': state,
+                 'pfx_rcd': state_field if state_field.isdigit() else "0",
+                 'up_down': parts[-2]
+             })
+
+    result['total_neighbors'] = len(result['neighbors'])
+    result['established'] = len([n for n in result['neighbors'] if n['state'] == 'Established'])
+    result['idle'] = len([n for n in result['neighbors'] if n['state'].lower() == 'idle'])
+    return result
+
+def parse_ios_bgp(input_file, output_file):
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except:
+        lines = []
+    data = parse_text_ios_bgp(lines)
+    with open(output_file, 'w') as f:
+        import json
+        json.dump(data, f, indent=2)
+
+def parse_text_ios_status(lines):
+    data = {}
+    start = False
+    for line in lines:
+        if 'Port' in line and 'Status' in line:
+            start = True
+            continue
+        if not start: continue
+        if line.startswith('---'): continue
+        if not line.strip(): continue
+
+        parts = line.split()
+        if len(parts) >= 4:
+            port = parts[0]
+            data[port] = {
+                'interface': port,
+                'status': parts[2],
+                'vlan': parts[3],
+                'speed': parts[5] if len(parts) > 5 else 'N/A',
+                'type': parts[6] if len(parts) > 6 else 'N/A'
+            }
+    return data
+
+def parse_text_ios_counters(lines):
+    data = {}
+    current_headers = []
+
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith('---'): continue
+
+        if 'Port' in line:
+            current_headers = line.split()
+            continue
+
+        parts = line.split()
+        if not parts or not current_headers: continue
+
+        port = parts[0]
+        if port not in data: data[port] = {'Interface': port}
+
+        for i, val in enumerate(parts[1:]):
+            h_idx = i + 1
+            if h_idx < len(current_headers):
+                header = current_headers[h_idx]
+                if header == 'InOctets': data[port]['RX_OK'] = val
+                elif header == 'OutOctets': data[port]['TX_OK'] = val
+                elif header == 'InDiscards': data[port]['RX_DRP'] = val
+                elif header == 'InErrors': data[port]['RX_ERR'] = val
+                elif header == 'OutErrors': data[port]['TX_ERR'] = val
+                elif header == 'InUcastPkts': data[port]['RX_PKT'] = val
+                elif header == 'OutUcastPkts': data[port]['TX_PKT'] = val
+
+    return list(data.values())
+
+def parse_ios_counters(input_file, output_file):
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except:
+        lines = []
+    data = parse_text_ios_counters(lines)
+    with open(output_file, 'w') as f:
+        import json
+        json.dump(data, f, indent=2)
+
+def parse_ios_matrix(status_file, counters_file, output_file):
+    try:
+        with open(status_file, 'r') as f:
+            lines1 = f.readlines()
+        with open(counters_file, 'r') as f:
+            lines2 = f.readlines()
+    except:
+        lines1 = []
+        lines2 = []
+
+    status_data = parse_text_ios_status(lines1)
+    counter_data = parse_text_ios_counters(lines2)
+    counter_map = {c['Interface']: c for c in counter_data}
+
+    matrix = []
+    for port, s in status_data.items():
+        c = counter_map.get(port, {})
+        row = {
+            'interface': port,
+            'link_status': s['status'],
+            'speed': s['speed'],
+            'type': s['type'],
+            'vlan': s['vlan'],
+            'RX_ERR': c.get('RX_ERR', '0'),
+            'TX_ERR': c.get('TX_ERR', '0'),
+            'RX_DRP': c.get('RX_DRP', '0'),
+            'TX_DRP': c.get('TX_DRP', '0'),
+            'status': 'GOOD'
+        }
+        # Determine Status
+        if row['link_status'] not in ['connected', 'up']:
+             row['status'] = 'DOWN'
+        elif int(row['RX_ERR']) > 0 or int(row['TX_ERR']) > 0:
+             row['status'] = 'BAD'
+
+        matrix.append(row)
+
+    with open(output_file, 'w') as f:
+        import json
+        json.dump(matrix, f, indent=2)
+
+def parse_ios_xcvr(input_file, output_file):
+    try:
+        with open(input_file, 'r') as f:
+            lines = f.readlines()
+    except:
+        lines = []
+
+    data = {}
+    current_iface = None
+
+    for line in lines:
+        if line.startswith('Ethernet'):
+            current_iface = line.strip()
+        elif current_iface:
+            if 'Temperature' in line and 'C' in line and 'Current' not in line:
+                # "  Temperature           54.97 C             75.00 C"
+                # Avoid "Lane Number..." headers
+                parts = line.split()
+                try:
+                    idx = parts.index('Temperature')
+                    temp = parts[idx+1]
+                    # Clean it
+                    data[current_iface] = {'temperature': temp}
+                    current_iface = None
+                except:
+                    pass
+
+    result = [{'interface': k, 'temperature': v['temperature']} for k,v in data.items()]
+    with open(output_file, 'w') as f:
+        import json
+        json.dump(result, f, indent=2)
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -1106,154 +1372,58 @@ def main():
         parse_counters(sys.argv[2], sys.argv[3])
 
     elif command == "pfc":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py pfc <input> <output>")
-            sys.exit(1)
         parse_pfc(sys.argv[2], sys.argv[3])
 
     elif command == "matrix":
-        if len(sys.argv) != 6:
-            print("Usage: sonic_parser.py matrix <status> <ip> <counters> <output>")
-            sys.exit(1)
         parse_matrix(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
 
     elif command == "port-info":
         generate_port_info()
 
     elif command == "lldp":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py lldp <input> <output>")
-            sys.exit(1)
         parse_lldp(sys.argv[2], sys.argv[3])
 
+    elif command == "ios-lldp":
+        parse_ios_lldp(sys.argv[2], sys.argv[3])
+
     elif command == "buffer":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py buffer <input> <output>")
-            sys.exit(1)
         parse_buffer(sys.argv[2], sys.argv[3])
 
     elif command == "wred":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py wred <input> <output>")
-            sys.exit(1)
         parse_wred(sys.argv[2], sys.argv[3])
 
     elif command == "xcvr":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py xcvr <input> <output>")
-            sys.exit(1)
         parse_xcvr(sys.argv[2], sys.argv[3])
 
     elif command == "bgp":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py bgp <input> <output>")
-            sys.exit(1)
         parse_bgp(sys.argv[2], sys.argv[3])
 
     elif command == "pfc_config":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py pfc_config <input> <output>")
-            sys.exit(1)
         parse_pfc_config(sys.argv[2], sys.argv[3])
 
     elif command == "queue":
-        if len(sys.argv) != 4:
-            print("Usage: sonic_parser.py queue <input> <output>")
-            sys.exit(1)
         parse_queue(sys.argv[2], sys.argv[3])
 
     elif command == "metrics_summary":
-        if len(sys.argv) != 5:
-            print("Usage: sonic_parser.py metrics_summary <counters_json> <queue_json> <output>")
-            sys.exit(1)
         generate_metrics_summary(sys.argv[2], sys.argv[3], sys.argv[4])
+
+    # --- IOS Extensions ---
+    elif command == "ios-bgp":
+        parse_ios_bgp(sys.argv[2], sys.argv[3])
+
+    elif command == "ios-counters":
+        parse_ios_counters(sys.argv[2], sys.argv[3])
+
+    elif command == "ios-matrix":
+        parse_ios_matrix(sys.argv[2], sys.argv[3], sys.argv[4])
+
+    elif command == "ios-xcvr":
+        parse_ios_xcvr(sys.argv[2], sys.argv[3])
 
     else:
         print(f"Unknown command: {command}")
-        print(__doc__)
         sys.exit(1)
-
-
-
-def parse_bgp(input_file, output_file):
-    """Parse BGP summary output and extract neighbor statistics."""
-    import re
-
-    try:
-        with open(input_file, 'r') as f:
-            content = f.read()
-    except:
-        # If file doesn't exist or can't be read, create empty output
-        with open(output_file, 'w') as f:
-            json.dump({'total_neighbors': 0, 'established': 0, 'idle': 0, 'neighbors': []}, f, indent=2)
-        return
-
-    # Initialize result
-    result = {
-        'total_neighbors': 0,
-        'established': 0,
-        'idle': 0,
-        'active': 0,
-        'connect': 0,
-        'neighbors': []
-    }
-
-    # Parse summary line if available
-    for line in content.split('\n'):
-        if 'BGP Neighbors: Total configured=' in line or 'Total configured=' in line:
-            match = re.search(r'Total configured=(\d+), Established=(\d+)', line)
-            if match:
-                result['total_neighbors'] = int(match.group(1))
-                result['established'] = int(match.group(2))
-
-    # Parse individual neighbor lines from table
-    in_table = False
-    for line in content.split('\n'):
-        # Look for table header
-        if 'Neighbor' in line or 'Neighbhor' in line:  # Note: SONiC has typo sometimes
-            in_table = True
-            continue
-
-        if in_table and 'Ethernet' in line:
-            parts = line.split()
-            if len(parts) >= 10:
-                neighbor = {
-                    'interface': parts[0],
-                    'version': parts[1],
-                    'as': parts[2],
-                    'msg_rcvd': parts[3],
-                    'msg_sent': parts[4],
-                    'state': parts[-2],
-                    'pfx_rcd': parts[-1]
-                }
-
-                # Count by state
-                state = parts[-2].lower()
-                if state == 'idle':
-                    result['idle'] += 1
-                elif state == 'active':
-                    result['active'] += 1
-                elif state == 'connect':
-                    result['connect'] += 1
-                # Established neighbors have a number in state position, not a word
-                elif state.isdigit():
-                    neighbor['state'] = 'Established'
-                    neighbor['pfx_rcd'] = state
-
-                result['neighbors'].append(neighbor)
-
-    # Recalculate stats from parsed neighbors (more accurate than summary line)
-    result['established'] = len([n for n in result['neighbors'] if n.get('state') == 'Established'])
-    result['idle'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'idle'])
-    result['active'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'active'])
-    result['connect'] = len([n for n in result['neighbors'] if n.get('state', '').lower() == 'connect'])
-    result['total_neighbors'] = len([n for n in result['neighbors'] if n.get('as') != '0'])
-
-    # Write result
-    with open(output_file, 'w') as f:
-        json.dump(result, f, indent=2)
 
 
 if __name__ == "__main__":
     main()
-
