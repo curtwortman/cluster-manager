@@ -15,7 +15,8 @@ It focuses only on test enablement. For in-depth configuration and performance t
 8. [Install ANP Plugin](#8-install-anp-plugin)
 9. [Configuration](#configuration)
 
-**Prerequisites**
+**Prerequisites**:
+
 - Root or sudo access to the target machine.
 - Internet access for downloading packages (or a local mirror).
 - Supported OS (e.g., Ubuntu 22.04).
@@ -39,6 +40,7 @@ export WORKDIR=/opt
 ### 2. AI-NIC Setup (Software & Firmware)
 
 The **AI-NIC software package** contains:
+
 1. Pollara software package (`ainic_fw_salina.tar`)
 2. Ethernet + RDMA drivers (`ionic` and `ionic_rdma`)
 3. Host tools
@@ -46,6 +48,7 @@ The **AI-NIC software package** contains:
 Repositories are available at: https://repo.radeon.com/amdainic/pensando/
 
 #### 2.1 Install Software and Drivers
+
 Download and unpack the bundle (contains `firmware/` and `host_sw_pkg.tar.gz`):
 
 ```bash
@@ -59,9 +62,11 @@ cd host_sw_pkg
 ```
 
 **Verify Installation:**
+
 ```bash
 nicctl show version host-software
 ```
+
 Expected output should show versions for nicctl, IPC driver, ionic driver, and host tools. Such as the following:
 
 ```bash
@@ -72,6 +77,7 @@ host tools : 1.110.0-a-104
 ```
 
 #### 2.2 Upgrade Firmware
+
 Ensure compatible versions of `nicctl` and IPC driver before upgrading firmware.
 
 ```bash
@@ -86,8 +92,10 @@ nicctl update firmware -i $AINIC_FW_PACKAGE
 ```
 
 **Reset Cards to Apply Firmware:**
+
 ```bash
 nicctl reset card -all
+
 # Wait for cards to re-initialize
 ```
 
@@ -101,6 +109,7 @@ After installation, reboot and verify:
 
 ```bash
 sudo reboot
+
 # After reboot:
 amd-smi version
 rocminfo | head
@@ -130,6 +139,7 @@ export UCX_INSTALL_DIR=${WORKDIR}/ucx-${UCX_VERSION}/install
 ```
 
 **Verify UCX:**
+
 ```bash
 ${UCX_INSTALL_DIR}/bin/ucx_info -v
 ```
@@ -140,6 +150,7 @@ If UCX version changes, rebuild MPI.
 
 ```bash
 cd $WORKDIR
+
 # Choose version
 # export OMPI_VERSION="4.1.6"
 export OMPI_VERSION="5.0.8"
@@ -159,6 +170,7 @@ export OMPI_INSTALL_DIR=${WORKDIR}/ompi-${OMPI_VERSION}/install
 ```
 
 **Verify MPI:**
+
 ```bash
 ${OMPI_INSTALL_DIR}/bin/mpirun --version
 ```
@@ -168,11 +180,13 @@ ${OMPI_INSTALL_DIR}/bin/mpirun --version
 ### 6. Install RCCL
 
 Choose RCCL branch according to ROCm version:
+
 - ROCm 7.0.x → `drop/2025-08`
 - ROCm 6.3.x / 6.4.x → `drop/2025-06-J13A-1`
 
 ```bash
 cd $WORKDIR
+
 # Choose RCCL branch according to ROCm version (e.g., drop/2025-08 for ROCm 7.0.x)
 export RCCL_BRANCH="drop/2025-08"
 
@@ -183,7 +197,8 @@ git checkout $RCCL_BRANCH
 export RCCL_INSTALL_DIR=$(pwd)/build
 ```
 
-**Verify RCCL:**
+**Verify RCCL:**:
+
 - Check for `librccl.so.*` in `build/`
 - Check for `hipify/` and `include/` directories
 
@@ -201,7 +216,8 @@ rm -rf build
 make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j $(nproc)
 ```
 
-**Verify Build:**
+**Verify Build:**:
+
 - Check for `all_reduce_perf` and other binaries in `build/`
 
 ---
@@ -209,6 +225,7 @@ make MPI=1 MPI_HOME=${OMPI_INSTALL_DIR} NCCL_HOME=${RCCL_INSTALL_DIR} -j $(nproc
 ### 8. Install ANP Plugin
 
 Rebuild when OMPI or RCCL versions change.
+
 - ROCm 7.0.x → `tags/v1.1.0-5`
 - ROCm 6.3.x/6.4.x → `tags/v1.1.0-4D`
 
@@ -229,7 +246,8 @@ make RCCL_HOME=$RCCL_HOME MPI_INCLUDE=$MPI_INCLUDE MPI_LIB_PATH=$MPI_LIB_PATH
 make RCCL_HOME=$RCCL_HOME ROCM_PATH=${ROCM_PATH} install
 ```
 
-**Verify Build:**
+**Verify Build:**:
+
 - Check for `librccl-net.so` in `build/`
 
 ---

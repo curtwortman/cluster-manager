@@ -46,16 +46,20 @@ numactl --hardware
 ```
 
 #### Symptom:
+
 NUMA balancing allows the kernel to move pages between nodes to improve general CPU locality but creates instability for DMA buffers used by RDMA. Pages may shift between memory domains, forcing the NIC to perform remote memory access across interconnect links. When NICs and GPUs are placed on different NUMA sockets, data transfers traverse inter-socket paths, adding latency and throttling PCIe throughput.
 
 #### Issue:
+
 Cross-NUMA memory access or PCIe topology not aligned.
 
 #### Proposed Fix:
+
 Disable NUMA balancing and co-locate GPU and NIC devices under the same NUMA node. Validate locality using `lstopo` and reboot if BIOS-level reconfiguration is required.
 
 ```bash
 echo 0 | sudo tee /proc/sys/kernel/numa_balancing
+
 # or
 # Modify GRUB to include numa_balancing=disable
 ```
@@ -71,12 +75,15 @@ sudo lspci -vvv | grep -i acsctl | grep +
 ```
 
 #### Symptom:
+
 ACS (Access Control Services) restrict direct PCIe peer memory transactions, forcing packets to route through the CPU complex or memory controller. This increases memory latency and consumes CPU bandwidth, undermining RDMA’s direct memory semantics. Many workloads experience severe bandwidth loss or fail to enable GPU-direct RDMA paths when these features are active. For performance testing with perftest and RCCL, ACS should be disabled for optimal and consistent performance. If virtualization is not needed for this implementation, ACS can be permanently disabled in the BIOS for improved performance. In addition to disabling ACS in BIOS, it can temporarily be disabled in the system via software.
 
 #### Issue:
+
 Excessive PCIe latency or “peer memory mapping not enabled.”
 
 #### Proposed Fix:
+
 To temporarily disable ACS, use the script linked at: [https://github.com/ROCm/cluster-networking/blob/main/general_scripts/dis_acs.sh](dis_acs.sh) This change will only take effect on the system until it is rebooted.
 
 Disable ACS either in BIOS or throught the following:
@@ -96,25 +103,32 @@ sudo setpci -v -s ${BDF} ECAP_ACS+0x6.w=0000
 
 ```bash
 cpupower frequency-info | grep "performance"
+
 # or
 cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort -u
 ```
 
 #### Symptom:
+
 If the CPU governor is not set to "performance," bandwidth for workloads like allreduce with 256MB message size can degrade by about 30%. This occurs because lower-performance governors allow CPU frequency scaling that reduces peak compute and memory throughput, negatively impacting RDMA efficiency.
 
 #### Issue:
+
 Reduced bandwidth or degraded performance in communication-intensive workloads such as allreduce.
 
 #### Proposed Fix:
+
 Set all CPUs to performance governor:
 
 ```bash
 sudo cpupower frequency-set -r -g performance
+
 # or
 echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+
 # or
 echo 'governor="performance"' | sudo tee /etc/sysconfig/cpupower && sudo systemctl enable --now cpupower.service
+
 # or
 # Modify GRUB to include cpufreq.default_governor=performance
 ```
@@ -137,17 +151,21 @@ grep -E "nofile|memlock" /etc/security/limits.conf /etc/security/limits.d/*
 ```
 
 #### Symptom:
+
 Default maximum open file descriptors (typically 1024) and locked memory limits are insufficient for RDMA alltoall RCCL benchmarks which open many files/sockets concurrently and pin large amounts of GPU memory. Tests may fail or degrade because processes hit the "too many open files" system limit or cannot lock sufficient memory for RDMA operations, causing IPC and RDMA resource exhaustion.
 
 #### Issue:
+
 Failures or hangs in collective communication workloads attributed to file/socket limit exhaustion or memory locking failures, with messages about failed resource allocation.
 
 #### Proposed Fix:
+
 Increase both soft and hard limits for `nofile` (open files) to high values (e.g., 1,048,576) and `memlock` (locked memory) to `unlimited` in `/etc/security/limits.conf` or custom files under `/etc/security/limits.d/`. This ensures RDMA and PCIe memory locking can succeed and RCCL alltoall runs without file descriptor exhaustion.
 
 ```bash
 # Recommended permanent increase for RCCL alltoall tests
 cat <<EOF | sudo tee /etc/security/limits.d/99-rdmalimits.conf
+
 *               soft    memlock         unlimited
 *               hard    memlock         unlimited
 *               soft    nofile          1048576
@@ -169,17 +187,21 @@ EOF
 
 ```bash
 cat /sys/kernel/mm/transparent_hugepage/enabled
+
 # Or use rccl_diag.sh
 ./scripts/test/rccl_diag.sh | grep "Transparent Hugepages"
 ```
 
 #### Symptom:
+
 Transparent Hugepages (THP) can cause unpredictable performance for RDMA workloads. While THP aims to improve performance by using larger memory pages, it can introduce memory fragmentation, page faults during critical operations, and unpredictable latency spikes. For RDMA and GPU workloads that require deterministic memory access patterns, THP should typically be disabled.
 
 #### Issue:
+
 Inconsistent RDMA performance, occasional high-latency spikes, or memory allocation delays.
 
 #### Proposed Fix:
+
 Disable THP for consistent RDMA performance:
 
 ```bash
@@ -214,6 +236,7 @@ done
 ```
 
 #### Symptom:
+
 By default, IRQs (interrupts) for RDMA devices may be handled by a single CPU core or poorly distributed across cores. This creates CPU bottlenecks where one core becomes overloaded with interrupt processing while others remain idle. For high-bandwidth RDMA workloads, improper IRQ distribution leads to:
 
 - Unbalanced CPU utilization
@@ -222,9 +245,11 @@ By default, IRQs (interrupts) for RDMA devices may be handled by a single CPU co
 - CPU saturation on specific cores
 
 #### Issue:
+
 Degraded RDMA performance, high CPU usage on specific cores (visible in `top` or `htop`), or reduced aggregate bandwidth in multi-QP workloads.
 
 #### Proposed Fix:
+
 Distribute RDMA interrupts across CPU cores, ideally on the same NUMA node as the NIC.
 
 ```bash
@@ -259,12 +284,15 @@ sudo modprobe -v ionic
 ```
 
 #### Symptom:
+
 If the Pollara ionic driver (`ionic`) is not loaded, the `rdma link` command will show no RDMA devices, leading to misleading "No RDMA devices found" errors. This often occurs if the driver module was blacklisted or failed to load at boot.
 
 #### Issue:
+
 `rdma link` returns no output or `ibv_devices` fails to find devices.
 
 #### Proposed Fix:
+
 Manually load the ionic driver:
 
 ```bash
@@ -286,14 +314,17 @@ sudo dpkg --configure -a
 ```
 
 #### Symptom:
+
 The Pollara NIC driver stack installed by nicctl depends on the tawk-ipc DKMS module, which has build conflicts when adding new DKMS modules such as amdgpu or vastnfs. The underlying problem is that the tawk-ipc DKMS module fails to build or install cleanly, leaving the system in a partially configured state that interferes with adding or upgrading other DKMS modules.
 
 This conflict stems from kernel module dependencies and package management ordering. Without resolving it, attempts to install or update AMD GPU or NFS-related DKMS modules fail, potentially breaking RDMA capabilities or GPU acceleration.
 
 #### Issue:
+
 DKMS build errors typically include messages about tawk-ipc failing, and dpkg stuck with partially configured packages. Subsequent kernel or driver updates revert to older states or do not update cleanly.
 
 #### Proposed Fix:
+
 Removing tawk-ipc first, updating system packages and bootloader, then reinstalling tawk-ipc avoids DKMS conflicts and ensures stable kernel module deployment.
 
 ```bash
@@ -335,12 +366,15 @@ sudo nicctl show port
 ```
 
 #### Symptom:
+
 RDMA frameworks rely on consistent ABI and feature exposure between NIC firmware and host drivers. If firmware revisions are older than host utilities, expected attributes or queues may not exist, resulting in negotiation mismatches. This can cause degraded throughput, link negotiation instability, or RDMA queue allocation failures.
 
 #### Issue:
+
 Host and NIC software versions mismatch or missing features.
 
 #### Proposed Fix:
+
 Reflash or re-install the validated firmware bundle matched to the current driver version. Use `nicctl` post-update to verify compatibility.
 
 ---
@@ -378,9 +412,11 @@ rm /tmp/nicctl_qos.*
 ```
 
 #### Symptom:
+
 Mismatch between leaf switch QoS / PFC settings and host NIC QoS/PFC configurations causes degraded RDMA performance and potential packet loss. Newly provisioned nodes (e.g., re-image or reboot) frequently lose modifications made by nicctl, requiring re-application for cluster stability.
 
 #### Proposed Fix:
+
 Regularly audit QoS/PFC settings using the above script. Reapply nicctl QoS/PFC configurations as needed and work with infrastructure teams to ensure configs persist after reboots or re-images. Persistence of QoS/PFC settings may require coordination with switch/host vendors.
 
 ---
@@ -405,6 +441,7 @@ done
 ```
 
 #### Symptom:
+
 PCIe Relaxed Ordering (RO) is a critical optimization for high-bandwidth DMA (Direct Memory Access) operations used by RDMA NICs. When relaxed ordering is **disabled**, the PCIe bus enforces strict transaction ordering, meaning each memory write must complete before the next begins. This creates significant performance bottlenecks:
 
 - **Reduced DMA throughput**: Sequential transaction enforcement prevents pipelining of memory operations, limiting PCIe bandwidth utilization
@@ -422,9 +459,11 @@ When relaxed ordering is **enabled**, the PCIe controller can reorder transactio
 For AMD Pollara (AINIC) NICs, relaxed ordering should always be enabled to achieve optimal RDMA performance. Most modern server platforms support RO, but it may be disabled by default in firmware or require explicit driver configuration.
 
 #### Issue:
+
 PCIe relaxed ordering shown as `Disabled` in `nicctl show port` output, or RDMA bandwidth significantly below expected values despite proper network and system configuration.
 
 #### Proposed Fix:
+
 Enable PCIe relaxed ordering for each NIC interface:
 
 ```bash
@@ -454,7 +493,6 @@ The `nicctl` PCIe relaxed ordering setting should persist across reboots as it m
 cat <<'EOF' | sudo tee /usr/local/bin/check-pcie-relaxed-ordering.sh
 #!/bin/bash
 # Verify and enforce PCIe relaxed ordering for all RDMA NICs
-
 for iface in $(ls /sys/class/infiniband/*/device/net/ 2>/dev/null); do
   BDF=$(ethtool -i "$iface" | grep bus-info | awk '{print $2}')
   STATUS=$(sudo nicctl -pci "$BDF" show port | grep pcie_relaxed_ordering | awk '{print $NF}')
@@ -502,12 +540,15 @@ sudo nicctl show port statistics | grep -E "PAUSE|ERR|DROP"
 ```
 
 #### Symptom:
+
 Excessive PAUSE frames or link resets suggest network congestion, flow control imbalance, or hardware signal issues. When NIC internal buffers stall, RDMA completions delay and latency increases sharply. Long runs can further expose this through climbing PAUSE counters or link renegotiation events.
 
 #### Issue:
+
 Link not UP, high pause frames, or dropped packets.
 
 #### Proposed Fix:
+
 Check switch-side flow control policies, transceiver health, and cable quality. Clear counters and re-run load tests to confirm correction.
 
 ---
@@ -522,12 +563,15 @@ sudo nicctl show rdma queue-pair --raw | grep -i "cnp\|ecn" | grep -v "0x0"
 ```
 
 #### Symptom:
+
 Excessive ECN or CNP activity introduces premature transmission rate throttling. This can occur when traffic exceeds switch thresholds set for DCTCP queues, or when hardware interprets transient bursts as congestion. Overly sensitive ECN configuration can drop throughput by 20–60 percent in tight loops.
 
 #### Issue:
+
 Frequent ECN marks and noticeable performance dips.
 
 #### Proposed Fix:
+
 Adjust ECN marking thresholds on switches, use larger buffer allocations, and ensure Pollara NIC firmware uses adaptive congestion response rather than immediate throttling.
 
 ---
@@ -540,7 +584,6 @@ Adjust ECN marking thresholds on switches, use larger buffer allocations, and en
 sudo nicctl show port | grep "Auto negotiation"
 
 # or
-
 # Check autonegotiation status for specific interface
 ethtool ${IFACE} | grep -E "Auto-negotiation|Speed|Duplex"
 
@@ -555,14 +598,17 @@ done
 ```
 
 #### Symptom:
+
 When autonegotiation is enabled, the NIC may downgrade its link speed from the optimal 400Gb/s to lower rates (e.g., 200Gb/s, 100Gb/s, 50Gb/s, or even 10Gb/s) depending on cable quality, switch negotiation, or environmental factors. This can occur dynamically during operation, leading to unpredictable and degraded RDMA performance. For high-performance RDMA workloads, the link speed must remain fixed at 200G with full duplex to ensure consistent throughput and avoid latency spikes caused by link renegotiation events.
 
 Autonegotiation can also introduce instability during heavy loads, as the link may attempt to renegotiate mid-transfer, potentially causing: Temporary connection drops, Increased latency, Reduced aggregate bandwidth, RDMA timeout errors.
 
 #### Issue:
+
 Reduced link speed (below 400000 Mb/s), inconsistent bandwidth measurements, or autonegotiation shown as "on" in ethtool output.
 
 #### Proposed Fix:
+
 Disable autonegotiation and explicitly set the link speed to 200G with full duplex mode:
 
 ```bash
@@ -635,6 +681,7 @@ done
 ```
 
 #### Symptom:
+
 When the Maximum Transmission Unit (MTU) is not set to 9000, the network interface cannot utilize jumbo frames, which significantly improves performance for RDMA workloads. The default MTU is typically 1500 bytes, which causes:
 
 - **Increased packet fragmentation**: Large RDMA messages are split into many small packets, increasing CPU overhead for packet processing
@@ -652,9 +699,11 @@ Jumbo frames (MTU 9000) allow network packets up to 9000 bytes, reducing the num
 For AMD Pollara (AINIC) NICs operating at 200G or 400G speeds, MTU 9000 is essential to achieve optimal throughput. Without jumbo frames enabled, you may observe 20-40% bandwidth degradation in RDMA benchmarks.
 
 #### Issue:
+
 MTU shown as 1500 in `ip link show` output instead of 9000, or reduced bandwidth in RDMA performance tests despite proper system configuration.
 
 #### Proposed Fix:
+
 Set MTU to 9000 for all RDMA interfaces:
 
 ```bash
@@ -719,12 +768,14 @@ sudo rping -c -a 10.24.16.109 -v
 ```
 
 #### Symptom:
+
 The `rping` utility, part of the `rdma-core` package, validates RDMA CM (Connection Manager) connectivity between two endpoints. Failure to establish or complete the connection typically reflects problems in the RDMA stack setup such as missing GID configuration, subnet manager inactivity, or improper RDMA device selection. The issue can also occur when the RDMA-capable interface (e.g., `rdma0`) is not bound to the correct IP address or if RoCE traffic is being filtered by the network.
 
 #### Issue:
-Typical failures include:
 
+Typical failures include:
 ```
+
 Connection error: Connection refused
 rdma_create_ep failed
 rdma_resolve_addr() failed: -113
@@ -765,8 +816,8 @@ sudo nicctl clear port statistics
 
 **Expected Result**
 When correctly configured, both client and server report:
-
 ```
+
 Ping data match!
 Connection verified
 ```
@@ -788,15 +839,17 @@ kill $SERVER_PID
 ```
 
 #### Symptom:
-This test measures local loopback RDMA write bandwidth between a single Pollara NIC port and itself. The error
 
+This test measures local loopback RDMA write bandwidth between a single Pollara NIC port and itself. The error
 ```
+
 ionic_comp_msn:1277: cqe with error 10 for 0x1 (msn), qpid 2048 cqid 2049
 ```
 
 occurs when the RDMA Queue Pair (QP) completion queue reports a transmission or completion error. It typically indicates a mismatch in QP state transitions between the server and client processes or stale RDMA context not fully reset between tests. This is common when queue states persist from prior failed RDMA runs or when NIC internal states are uncleared.
 
 #### Issue:
+
 `ionic_comp_msn:1277: cqe with error 10 for 0x1 (msn), qpid 2048 cqid 2049`
 
 #### Proposed Fix:
@@ -834,15 +887,17 @@ ldconfig -p | grep librccl
 ```
 
 #### Symptom:
+
 Improper LD_LIBRARY_PATH setups or missing RCCL dependencies break shared object resolution for GPU collectives. As a result, the system falls back to non-RDMA or CPU-based data transfers, drastically lowering throughput. These mislinks typically surface during collective initialization or cause library load-time hangs.
 
 #### Issue:
-
 ```txt
+
 ionic_poll_recv:956: rq is empty 5
 ```
 
 #### Proposed Fix:
+
 Set correct paths to `LD_LIBRARY_PATH` and verify the correct librccl build package is called:
 
 ```bash
@@ -864,16 +919,18 @@ ldd $(which mpirun)
 ```
 
 #### Symptom:
+
 MPI compatibility with UCX and RCCL is critical; custom or misaligned builds lead to internal RDMA initialization failures. Inconsistent library symbols result in UCX errors during queue pair setup or RDMA device discovery. The effect manifests as failed job launches, crashes, or silently disabled RDMA pathways that degrade communication efficiency.
 
 #### Issue:
-
 ```txt
+
 bash: line 1: /opt/ompi/bin/orted: No such file or directory
 rc_iface.c:513  UCX ERROR ibv_create_srq() failed: Operation not supported
 ```
 
 #### Proposed Fix:
+
 Align MPI versions across all nodes, and ensure consistent UCX libraries. Prefer `/usr/bin/mpirun` or rebuild OpenMPI against the ROCm environment stack.
 
 ---
@@ -888,12 +945,15 @@ ps -as | grep perf
 ```
 
 #### Symptom:
+
 Residual queue pairs left from terminated benchmarks block available hardware resources and reduce queue allocation efficiency. RDMA queues are finite, so stale entries prevent new jobs from initializing or cause degraded submission latency. Unchecked background processes can consume CPU cores pinned for RDMA threads, masking performance problems as network limitations.
 
 #### Issue:
+
 Job hangs or consistently reduced bandwidth after multiple runs.
 
 #### Proposed Fix:
+
 Terminate orphaned benchmark tasks and clear internal NIC state:
 
 ```bash
@@ -912,15 +972,17 @@ mpirun --host 10.24.16.109 -np 1 hostname
 ```
 
 #### Symptom:
+
 Without an explicit hostfile, MPI attempts to auto-allocate ranks based on internal defaults that often mismatch cluster configurations. Missing or inaccurate slot data prevents cross-node RDMA rank registration. This appears as “not enough slots” errors or partial multi-node launches.
 
 #### Issue:
-
 ```txt
+
 There are not enough slots available in the system to satisfy...
 ```
 
 #### Proposed Fix:
+
 Create a hostfile listing all participating nodes and slot allocations. Use `--hostfile` for multi-node runs and verify node reachability via `ssh` before launch.
 
 ```bash
@@ -943,12 +1005,15 @@ all_reduce_perf -b 1M -e 8G -f 2 -g 8 -n 50
 ```
 
 #### Symptom:
+
 Low or flatlined all_reduce throughput implies poor CPU/GPU binding or incomplete RDMA offload configuration. Often, GPU threads communicate via host memory instead of direct NIC path due to binding misalignment or non-RDMA mode fallback. As the benchmark scales, communication overhead dominates computation time.
 
 #### Issue:
+
 Below expected GB/s or 0-copy message rates.
 
 #### Proposed Fix:
+
 Ensure consistent process binding per NUMA node (`--bind-to numa`) and link against MPI libraries compiled with UCX RDMA support.
 
 ---
@@ -1007,9 +1072,11 @@ ${EXT_STR} \
 ```
 
 #### Symptom:
+
 This test validates multi-host, 8-node, 8-GPU-per-node collective performance across the RDMA fabric. Suboptimal all_reduce throughput or high variation across ranks often indicates congestion, thread affinity misalignment, or incomplete RDMA offload usage by RCCL. The issue may stem from improper NIC binding (different NUMA domains per process), missed `LD_PRELOAD` injection, or incorrect NCCL/RCCL runtime parameters. Using the wrong OpenMPI build or missing UCX optimization flags can also limit transport efficiency.
 
 #### Issue:
+
 Low aggregate bandwidth (below expected ~394 GB/s per node aggregate) or inconsistent completion times across ranks during `all_reduce_perf`. In severe cases, hangs or premature termination can also occur if collective synchronization fails between GPUs or hosts.
 
 #### Proposed Fix:

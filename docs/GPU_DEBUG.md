@@ -898,6 +898,7 @@ amd-smi metric --fan
 
 ```bash
 amd-smi monitor --vram-usage --pcie
+
 # OR running a heavy kernel
 rocprof --stats ./hip_app
 ```
@@ -1144,6 +1145,7 @@ watch -n60 'rvs --health; amd-smi metric'
 
 ```bash
 amd-smi static --smu
+
 # Check sysfs for OverDrive tables usually in /sys/class/drm/cardX/device/pp_od_clk_voltage
 ```
 

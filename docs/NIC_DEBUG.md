@@ -153,8 +153,8 @@ done
 ### Expected Output Examples
 
 **RoCEv2 Mode (rdma profile):**
-
 ```
+
 Profile: rdma
 RDMA Enabled: Yes
 PFC Enabled: Yes (Priority 3, 4)
@@ -163,8 +163,8 @@ ECN: Enabled
 ```
 
 **UEC Mode (uec profile):**
-
 ```
+
 Profile: uec
 RDMA Enabled: Yes
 PFC Enabled: No
@@ -189,6 +189,7 @@ ECN: Enabled
    # On SONiC switches
    show ars  # Should show 'flowlet-quality' (RoCE) or 'packet-spray' (UEC)
    show pfc priority  # Should show [3,4] (RoCE) or empty (UEC)
+
    ```
 
 2. **Check NIC Profile:**
@@ -196,6 +197,7 @@ ECN: Enabled
    ```bash
    # On GPU nodes
    sudo nicctl show card profile | grep -E "(rdma|uec)"
+
    ```
 
 3. **Verify Consistency:**
@@ -244,15 +246,15 @@ The playbook sets the `uec_mode` fact and applies mode-specific validation throu
 | **Phase 4** | Port Errors       | **FAIL** (both modes)                  | **FAIL** (both modes)                               |
 
 **Example Summary Output:**
-
 ```
+
 Phase 1: NIC Profile Mode: UEC
 Phase 4: Port Errors/Drops/PFC (UEC): INFO - drops tolerated in UEC
 ```
 
 or
-
 ```
+
 Phase 1: NIC Profile Mode: RDMA
 Phase 4: Port Errors/Drops/PFC (RDMA): INFO - PFC activity normal in RDMA
 ```
@@ -284,10 +286,11 @@ For each mode-specific condition, detailed diagnostics explain the expected beha
 ```bash
 # Verify all NIC ports are UP
 nicctl show port | grep "Link status"
-# Expected: All ports show "UP"
 
+# Expected: All ports show "UP"
 # Verify all RDMA devices are Active
 ibstat | grep State
+
 # Expected: All show "State: Active"
 ```
 
@@ -539,10 +542,12 @@ ulimit -Sn; ulimit -Hn; ulimit -Sl; ulimit -Hl
 3. Add entries:
 
    ```
+
    * soft memlock unlimited
    * hard memlock unlimited
    * soft nofile 1048576
    * hard nofile 1048576
+
    ```
 
 4. Reboot or re-login: Limits apply to new sessions only
@@ -1249,8 +1254,8 @@ rdma res show qp -d
 ### Diagnostic Logging Format
 
 All FAIL and WARN conditions generate detailed diagnostics in the `detail_log` file with this consistent structure:
-
 ```
+
 === [FAIL|WARN] DIAGNOSTIC: <Problem Title> ===
 Expected: <what should be>
 Found: <what was actually found>
@@ -1276,6 +1281,7 @@ To automate the verification of all GPU links, use this script. It tests all NIC
 #!/bin/bash
 # Define your 9 GPU Nodes
 NODES=("node-01" "node-02" "node-03" "node-04" "node-05" "node-06" "node-07" "node-08" "node-09")
+
 # Define the 8 RDMA devices per node (ionic_0 through ionic_7)
 DEVICES=("ionic_0" "ionic_1" "ionic_2" "ionic_3" "ionic_4" "ionic_5" "ionic_6" "ionic to_7")
 

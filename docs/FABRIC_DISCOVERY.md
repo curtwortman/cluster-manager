@@ -1,6 +1,6 @@
 # Fabric Discovery Documentation
 
-**Network Topology Discovery & Analytics for HPC Fabrics**
+Objective: Network Topology Discovery & Analytics for HPC Fabrics
 
 ---
 
@@ -335,6 +335,7 @@ All located in `results/fabric_discovery/exports/`:
 Auto-generated on first run, can be customized:
 
 ```yaml
+
 validation_rules:
   # GLOBAL - Network-wide settings
   global:
@@ -407,7 +408,9 @@ validation_rules:
 To adapt for a different fabric design:
 
 ```yaml
+
 # Custom fabric with 6 ports to each spine
+
 links:
   leaf_spine_l1: 6 # Changed from 8
   leaf_spine_l2: 6 # Changed from 10
@@ -443,9 +446,11 @@ Rails are identified by:
 ### Health Scoring
 
 ```text
+
 Health % = (Healthy Links / Total Links) * 100
 
 Healthy Link Criteria:
+
 - Status: UP
 - No RX/TX errors
 - No drops
@@ -456,6 +461,7 @@ Healthy Link Criteria:
 ### Validation Flow
 
 ```text
+
 fabric_discovery.py
     ↓ Discovers topology
     ↓ Generates fabric_rules.yaml
@@ -545,6 +551,7 @@ config interface speed Ethernet<X> 400000
 Edit `fabric_rules.yaml` to match your design:
 
 ```yaml
+
 links:
   leaf_spine_l1: <your_count>
   hosts_per_leaf: <your_count>
@@ -565,7 +572,9 @@ links:
 ### CI/CD Integration
 
 ```yaml
+
 # GitLab CI example
+
 fabric_validation:
   script:
     - ansible-playbook playbooks/networking/fabric_discovery.yaml --tags discovery.yaml

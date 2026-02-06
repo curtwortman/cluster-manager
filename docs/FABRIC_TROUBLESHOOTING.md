@@ -80,6 +80,7 @@ Link stays up until 10+ consecutive uncorrectables → False security
    ```bash
    # Error rate diagnosis
    watch -n10 "show interfaces ethernet 1/1/1 counters errors | grep -E 'FEC|symbol|CRC'"
+
    ```
 
    - **Acceptable**: <10 uncorrectable/hour idle
@@ -99,6 +100,7 @@ Link stays up until 10+ consecutive uncorrectables → False security
 
    ```bash
    show interfaces ethernet 1/1/1 transceiver detail
+
    ```
 
    **400G DR4/FR4 targets**:
@@ -114,6 +116,7 @@ Link stays up until 10+ consecutive uncorrectables → False security
    int eth1/1/1 shut
    # Replace 50m MPO → 1m 400G DAC
    no shut
+
    ```
 
    - **Clean reference** = Bad plant/cable
@@ -132,6 +135,7 @@ Link stays up until 10+ consecutive uncorrectables → False security
    ```bash
    # Stress test reproduces intermittents
    iperf3 -c rack42-host02 -P 8 -u -b 0 -t 300
+
    ```
 
    - **Expected**: 0% loss at 395Gbps aggregate
@@ -206,6 +210,7 @@ Result: 25% lane capacity lost → RCCL ring timeouts → Job stragglers
 
    # Broadcom Jericho/Jerboa
    show fec stats interface ethernet 1/1/1 lane
+
    ```
 
    **Expected healthy**: All 4 lanes <1K uncorrectables/hour
@@ -224,6 +229,7 @@ Result: 25% lane capacity lost → RCCL ring timeouts → Job stragglers
    ```bash
    # MPO polarity verification
    show interfaces ethernet 1/1/1 transceiver polarity
+
    ```
 
    - **Expected for 400G DR4**: Type B (key-up to key-down)
@@ -236,6 +242,7 @@ Result: 25% lane capacity lost → RCCL ring timeouts → Job stragglers
    int eth1/1/1 shut
    # Move QSFP-DD → eth1/1/2 (adjacent port)
    no shut
+
    ```
 
    - **Bad lane follows optic** = Module failure → Replace
@@ -249,6 +256,7 @@ Result: 25% lane capacity lost → RCCL ring timeouts → Job stragglers
 
    # RCCL lane stress
    NCCL_DEBUG=INFO mpirun -np 8 nccl-tests perf -b 1G -f 4
+
    ```
 
 **Lane Health Matrix**:
@@ -312,9 +320,9 @@ Result: Burst errors → RCCL timeouts → Job restart
    # TxBias High Alarm: 90mA ← Current 88mA (WARNING)
    # TxPower Low Alarm: -4dBm ← Current -3.2dBm (OK)
    # Voltage Low Alarm: 2.9V ← Current 3.1V (OK)
-
    # Per-lane granularity (400G = 4x100G)
    show interfaces ethernet 1/1/1 transceiver detail lane
+
    ```
 
 2. **Historical trending (Degradation patterns)**:
@@ -325,6 +333,7 @@ Result: Burst errors → RCCL timeouts → Job restart
      show int eth1/1/1 trans dom | grep -E "TxBias|TxPower" >> tx_trend.log;
      sleep 3600;
    done
+
    ```
 
    - **CRITICAL**: TxBias rising >5mA/day = Aging laser → Replace
@@ -338,9 +347,9 @@ Result: Burst errors → RCCL timeouts → Job restart
 
    # Expected QSFP-DD: 3.135-3.465V nominal
    # CRITICAL: <3.0V OR >3.6V = PSU/cage issue
-
    # Chassis-level PSU correlation
    show environment power-supply | grep voltage
+
    ```
 
 4. **Tx bias vs Tx power decoupling (Laser failure signature)**:
@@ -361,6 +370,7 @@ Result: Burst errors → RCCL timeouts → Job restart
    int eth1/1/1 shut
    rm optic → insert known-good spare
    no shut int eth1/1/1
+
    ```
 
 6. **Preventive monitoring (Proactive replacement)**:
@@ -371,6 +381,7 @@ Result: Burst errors → RCCL timeouts → Job restart
      show int eth1/1/* trans dom | grep -B1 -A1 'TxBias' |
      awk '/High/{print \$NF > \"/tmp/tx_bias_high\"}'
    " --one-line
+
    ```
 
 **QSFP-DD 400G Tx DOM Thresholds**:
@@ -423,9 +434,9 @@ Symbol errors flag PCS/SerDes layer corruption (PAM4 symbol flips FEC couldn't f
 
    # Acceptable: <10 RX_SYM/hour idle, <100/minute under load
    # CRITICAL: >1000 RX_SYM/hour OR CRC incrementing → Action NOW
-
    # Correlate with app impact
    ssh rack42-host01 "dmesg | grep -i drop | tail -5"
+
    ```
 
 2. **Clean → Inspect → Reseat (90% fix rate)**:
@@ -441,6 +452,7 @@ Symbol errors flag PCS/SerDes layer corruption (PAM4 symbol flips FEC couldn't f
 
    ```bash
    show interfaces ethernet 1/1/1 transceiver detail
+
    ```
 
    **CRITICAL thresholds**:
@@ -459,6 +471,7 @@ Symbol errors flag PCS/SerDes layer corruption (PAM4 symbol flips FEC couldn't f
    int eth1/1/1 shut
    swap 50m MPO → 1m test cable
    no shut
+
    ```
 
    - **Errors stop** = Bad patch cord/plant → Tag bad cable OUT
@@ -538,9 +551,9 @@ Elevated transceiver temperatures degrade PAM4 signal integrity, causing laser w
 
    # Expected: Inlet <32°C, Exhaust <55°C, Fans 70-100% duty
    # CRITICAL: Any fan FAILED or Inlet >35°C
-
    # Transceiver temp leaderboard
    show interfaces transceiver temperature | sort -k2 -nr | head -10
+
    ```
 
 2. **Affected module deep dive**:
@@ -552,6 +565,7 @@ Elevated transceiver temperatures degrade PAM4 signal integrity, causing laser w
    # Correlate with power draw + errors
    show int eth1/1/5 trans dom thresholds | grep -E "Power|Bias"
    show int eth1/1/5 counters errors | grep -E "FEC|CRC"
+
    ```
 
    **CRITICAL patterns**:
@@ -573,6 +587,7 @@ Elevated transceiver temperatures degrade PAM4 signal integrity, causing laser w
    ```bash
    # Fan policy override (Arista/Cisco)
    fan-speed-policy high
+
    ```
 
    **Physical fixes (rank by impact)**:
@@ -592,6 +607,7 @@ Elevated transceiver temperatures degrade PAM4 signal integrity, causing laser w
      shutdown
    # After new optic + clean ferrules:
    no shutdown
+
    ```
 
    **Validate new optic**: `show int eth1/1/5 trans | grep Temperature` (<50°C target)
@@ -674,6 +690,7 @@ Hot optics = FEC death spiral. 75°C+ = laser runaway within 30 days. Rack optic
 
    # Watch negotiation
    watch -n1 "show int eth1/1/1 | grep -E 'speed|state'"
+
    ```
 
 3. **Media compatibility matrix**:
@@ -681,6 +698,7 @@ Hot optics = FEC death spiral. 75°C+ = laser runaway within 30 days. Rack optic
    ```bash
    # Exact optic/cable identification
    show int eth1/1/1 transceiver detail | grep -E "PN|SN|type"
+
    ```
 
    **SUPPORT MATRIX (400G)**:
@@ -707,6 +725,7 @@ Hot optics = FEC death spiral. 75°C+ = laser runaway within 30 days. Rack optic
    ```bash
    # Check port breakout mode
    show port breakout
+
    ```
 
    - **Host port expected**: Native 400G (NOT 4x100G breakout)
@@ -719,6 +738,7 @@ Hot optics = FEC death spiral. 75°C+ = laser runaway within 30 days. Rack optic
    # Link flap correlation
    show log | grep -E "link.*down|speed.*change" | tail -20
    show int eth1/1/1 counters errors | grep -E "FEC|symbol"
+
    ```
 
    - **Pattern**: 400G→200G flaps + FEC errors = Marginal optics
@@ -803,6 +823,7 @@ For links failing clean/reseat/swap—isolates plant vs hardware.
 
    # Compare to baseline trace
    diff trace_r42_spine01_day0.sor trace_r42_spine01_now.sor
+
    ```
 
    New events = plant degradation → Rework fiber
@@ -881,7 +902,6 @@ RCCL traffic → Predictably hashes to missing spine → Blackhole
    # Fabric analyzer pinpoints missing links
    cat fabric_report.txt | grep "MISSING_LINK" -A5
    # Example: "MISSING: leaf-r42-1 Eth1/1/56 → spine-r08-1 Eth1/1/24"
-
    # Cross-reference LLDP vs design
    ssh leaf-r42-1 "show lldp neighbors ethernet 1/56 detail"
    # Expected: spine-r08-1
@@ -932,6 +952,7 @@ RCCL traffic → Predictably hashes to missing spine → Blackhole
 
    # STP/VLAN blocks
    show spanning-tree interface ethernet 1/56
+
    ```
 
 6. **Fabric-wide missing link sweep**:
@@ -942,6 +963,7 @@ RCCL traffic → Predictably hashes to missing spine → Blackhole
      missing=\$(show int status eth1/1/49-56 | grep -c 'notconnect');
      echo '\$(hostname): \$missing/8 spine links missing';
    " --one-line | grep -v 0
+
    ```
 
    **PRIORITY**: >1 missing link/leaf = Capacity emergency
@@ -1003,7 +1025,6 @@ Result: Double traffic to spine-r02 → 200% oversub → PFC deadlock
    # Output example:
    # Eth1/49: spine-r02-2 Eth1/1/15  ← WRONG (should be spine-r01-1)
    # Eth1/50: spine-r99-9 Eth1/1/99  ← WRONG (non-existent spine)
-
    # Cross-reference design
    grep "leaf-r42-1" fabric_topology.png.txt
    # Expected: Eth1/49 → spine-r01-1 Eth1/1/49
@@ -1018,6 +1039,7 @@ Result: Double traffic to spine-r02 → 200% oversub → PFC deadlock
      expected=$(grep "eth1/1/$port" cabling_plan.csv | awk -F, '{print $3}')
      [[ "$actual" != "$expected" ]] && echo "SWAP: Eth1/1/$port $actual → $expected"
    done
+
    ```
 
 3. **Physical tracing workflow (Per mismatched cable)**:
@@ -1042,7 +1064,6 @@ Result: Double traffic to spine-r02 → 200% oversub → PFC deadlock
    # Verify ALL leaf-spine links correct
    ssh leaf-r42-1 "show lldp neighbors ethernet 1/49-56 | grep spine | wc -l"
    # Expected: 8 spines (full mesh)
-
    # ECMP symmetry test
    ssh leaf-r42-1 "show ip route 10.1.1.1 | grep -c via"
    # Expected: 8 equal-cost paths ✓
@@ -1106,6 +1127,7 @@ Even when the link is physically up, a logical mismatch at the LLDP layer can br
 
    ```bash
    show lldp neighbors interface ethernet 1/1/1 detail
+
    ```
 
    Extract:
@@ -1124,6 +1146,7 @@ Even when the link is physically up, a logical mismatch at the LLDP layer can br
 
    ```bash
    show lldp neighbors
+
    ```
 
    Look for patterns:
@@ -1156,6 +1179,7 @@ Even when the link is physically up, a logical mismatch at the LLDP layer can br
    ```bash
    clear lldp neighbors
    show lldp neighbors interface ethernet 1/1/1 detail
+
    ```
 
    Confirm:
@@ -1198,6 +1222,7 @@ All topologies valid for different workloads—no universal "correct" architectu
 **Why Each Topology Exists**:
 
 ```text
+
 RAIL-OPTIMIZED (RoCE Training):
 • NVLink rail → leaf pair → 8 spines (1:1)
 • 50% fewer switches vs fat-tree
@@ -1245,6 +1270,7 @@ cat cluster_design.md | grep topology
 **3. Topology-specific validation**:
 
 ```text
+
 ROCE AI TRAINING:
 CRITICAL: leaf-r42-1=8 ✓ leaf-r42-2=8 ✓
 
@@ -1260,8 +1286,8 @@ OK: Any symmetric topology ✓
 ```bash
 # RoCE requires rail_optimized
 NCCL_DEBUG=INFO mpirun -np 16 nccl-tests topology
-# Expected: "rail_optimized" (RoCE Training)
 
+# Expected: "rail_optimized" (RoCE Training)
 # UEC more flexible
 export NCCL_PROTO=Simple  # UEC mode
 mpirun -np 128 nccl-tests topology
@@ -1270,6 +1296,7 @@ mpirun -np 128 nccl-tests topology
 **Success Criteria (Workload-Specific)**:
 
 ```text
+
 ROCE AI TRAINING:
 ✅ Rail-optimized 1:1 ✓
 ✅ NCCL: "rail_optimized" ✓
@@ -1288,6 +1315,7 @@ UEC (Any workload):
 **Key Takeaway**:
 
 ```text
+
 RoCE AI Training → RAIL-OPTIMIZED MANDATORY
 RoCE Inference → SPLIT-RAIL PREFERRED
 RoCE HPC → FAT-TREE REQUIRED
@@ -1310,10 +1338,12 @@ RoCE requires **STRICT** bipartite graph (leaves→spines only). UEC is more tol
 **Why This Matters**:
 
 ```text
+
 RoCEv2: Leaf→Spine→Leaf (3-hop) STRICTLY REQUIRED
 UEC: Same topology PREFERRED (packet spraying tolerance)
 
 VIOLATIONS impact:
+
 - STP blocks legitimate paths
 - ECMP hash polarization → NCCL/RCCL stragglers
 - RoCE PFC storms (loops), UEC reduced spraying efficiency
@@ -1376,7 +1406,9 @@ ansible leaf_switches -m shell -a "
 **4. Physical cabling audit**:
 
 ```text
+
 For rogue leaf-r42-1 Eth1/1/49 → leaf-r43-1 Eth1/1/10:
+
 1. Document source→destination
 2. Trace patch panel path
 3. Photo BEFORE removal
@@ -1389,9 +1421,9 @@ For rogue leaf-r42-1 Eth1/1/49 → leaf-r43-1 Eth1/1/10:
 # RoCE PFC fragility requires IMMEDIATE action
 kubectl drain rack42-hosts
 int eth1/1/49 shutdown  # Both ends
+
 # Disconnect rogue cable
 # Connect correct spine port
-
 # Verify clean
 show lldp neigh int eth1/1/49  # spine-r01-1 ✓
 ```
@@ -1408,17 +1440,19 @@ clear spanning-tree detected-protocols
 ```bash
 # RoCE NCCL (strict)
 NCCL_DEBUG=INFO mpirun -np 16 nccl-tests topology
-# Expected: "rail_optimized"
 
+# Expected: "rail_optimized"
 # UEC RCCL (tolerant)
 export NCCL_PROTO=Simple
 mpirun -np 128 nccl-tests topology
+
 # Expected: "uec_*"
 ```
 
 **Valid Topology Rules**:
 
 ```text
+
 ✅ VALID (both transports):
 Leaf-r42-1 → spines only ✓
 Spine-r01 → leaves only ✓
@@ -1432,6 +1466,7 @@ Host → spine (bypasses leaf) ✗
 **Success Criteria**:
 
 ```text
+
 ROCEv2:
 ✅ 0 leaf-leaf links ✓
 ✅ All leaves 4-8 spines ✓
@@ -1479,12 +1514,12 @@ Result: Job waits for Leaf1 straggler → 30% total bus_bw penalty
    # Fabric analyzer output → rack:leaf distribution
    cat fabric_report.txt | grep "RAIL_BALANCE" -A20
    # Example: Rack42: leaf-r42-1=10hosts, leaf-r42-2=6hosts (UNBALANCED)
-
    # Real-time inventory
    ansible leaf_switches -m shell -a "
      echo '=== $(hostname) ===';
      show lldp neighbors | grep -c 'rack42\|gpu' || echo 0
    " --one-line | sort
+
    ```
 
 2. **Physical cabling audit (Ground truth)**:
@@ -1518,6 +1553,7 @@ Result: Job waits for Leaf1 straggler → 30% total bus_bw penalty
    swap ens3f0 cables → leaf-r42-2 ports 1/1/7-8
    boot host → verify LLDP neighbor = leaf-r42-2
    uncordon rack42-host01
+
    ```
 
 5. **Post-rebalance validation**:
@@ -1529,7 +1565,6 @@ Result: Job waits for Leaf1 straggler → 30% total bus_bw penalty
    " --one-line | sort
 
    # Expected: leaf-r42-1=8, leaf-r42-2=8 ✓
-
    # LACP bond verification
    ansible rack42-nodes -m shell -a "
      cat /proc/net/bonding/bond0 | grep 'Aggregator ID'
@@ -1605,7 +1640,6 @@ Result: Hash polarization → PFC storms → Job timeouts
    ping vrf underlay 10.1.3.3 source Loopback0 count 5  # Spine-r03 loopback
    # Expected: 0% loss, 1 hop
    # BAD: No route/timeout → Fix L3 first
-
    # Check underlay interface
    show ip interface brief vrf underlay | grep spine-r03
    # Expected: Port-channel10 → up/up, IP 10.42.255.1/30
@@ -1621,7 +1655,6 @@ Result: Hash polarization → PFC storms → Job timeouts
    # BGP state = Active → TCP 179 can't connect (firewall/reachability)
    # BGP state = Connect → TCP handshake timeout
    # Last read/write → Stuck >60s = dead session
-
    # Event log
    show logging | grep -i bgp | tail -20
    # Common: "Holdtime expired", "Notification sent: Cease(AdminReset)"
@@ -1636,9 +1669,9 @@ Result: Hash polarization → PFC storms → Job timeouts
    # router bgp 65042
    #  neighbor 10.1.3.3 remote-as 65003
    #  neighbor 10.1.3.3 update-source Loopback0
-
    # Spine side (ssh spine-r03)
    show run | grep "neighbor 10.42.255.1"  # Leaf loopback
+
    ```
 
 4. **Physical/optical validation (Silent killer)**:
@@ -1661,6 +1694,7 @@ Result: Hash polarization → PFC storms → Job timeouts
 
    # CoPP rate limiting
    show platform copp statistics | grep bgp
+
    ```
 
 6. **Emergency session reset (After fixing root cause)**:
@@ -1674,6 +1708,7 @@ Result: Hash polarization → PFC storms → Job timeouts
 
    # Verify convergence
    show bgp summary | grep 10.1.3.3  # Established + PfxRcv
+
    ```
 
 7. **ECMP restoration validation**:
@@ -1682,11 +1717,11 @@ Result: Hash polarization → PFC storms → Job timeouts
    # Confirm symmetric spine reachability
    show ip route 10.1.1.1  # Anycast gateway
    # Expected: 8 equal-cost paths to all spines
-
    # Fabric-wide check
    for leaf in leaf-r{42..44}-; do
      ssh $leaf "show bgp sum | grep -c Established | grep spine"
    done | sort | uniq -c  # All leaves = 8/8 spines
+
    ```
 
 **BGP State → Root Cause Matrix**:
@@ -1738,9 +1773,9 @@ Uneven ECMP paths cause hash polarization where multiple GPU flows from the same
    # On each leaf switch - baseline expected spines (typically 4-8)
    show bgp summary | grep -E "spine|routing" | grep Established | wc -l
    # Expected: ALL leaves show identical spine count (e.g., 6/6)
-
    # Detailed neighbor status
    show bgp neighbors | grep -E "Idle|Active|Established" | grep -v Established
+
    ```
 
 2. **Validate equal-cost paths to spine anycast gateway**:
@@ -1750,11 +1785,11 @@ Uneven ECMP paths cause hash polarization where multiple GPU flows from the same
    show ip route 10.1.1.1
    # Expected: [ECMP_COUNT]/48 [64/0] via X.X.X.X, Y.Y.Y.Y... (equal AD, metric)
    # BAD: Only 3/6 spines listed OR metric variance >10%
-
    # Check per-leaf spine reachability
    for leaf in leaf-r{42..44}-*; do
      ssh $leaf "show ip route 10.1.1.1 | grep -c via" | grep -v 6
    done
+
    ```
 
 3. **Pinpoint missing spine paths**:
@@ -1763,9 +1798,9 @@ Uneven ECMP paths cause hash polarization where multiple GPU flows from the same
    # Leaf missing spine-r03 connectivity
    show bgp neighbors 10.1.3.3  # Spine-r03 loopback
    # Look for: ConnectRetrans, HoldTimerExpired, or PrefixLimit
-
    # Check underlay interface to that spine
    show ip interface brief | grep -A5 spine-r03
+
    ```
 
 4. **Cross-check underlay L3 connectivity**:
@@ -1785,7 +1820,6 @@ Uneven ECMP paths cause hash polarization where multiple GPU flows from the same
    # Verify spine loopback prefixes received
    show bgp vrf underlay 10.1.1.1
    # Expected: nexthop 10.1.3.3 valid, path-count matches ECMP
-
    # Check for filtering
    show bgp neighbors 10.1.3.3 received-routes | grep 10.1.3.3
    show bgp neighbors 10.1.3.3 routes | grep 10.1.3.3
@@ -1801,6 +1835,7 @@ Uneven ECMP paths cause hash polarization where multiple GPU flows from the same
 
    # Check FEC/symbol errors on individual members
    show interfaces port-channel 10 members | grep -v U
+
    ```
 
 7. **ECMP hash polarization test (Production impact validation)**:
@@ -1871,13 +1906,13 @@ Result: RCCL microburst → spine saturation → 60% packet loss
    # Fabric analyzer output
    cat fabric_report.txt | grep OVERSUBSCRIPTION
    # Example: "CRITICAL: Rack42 3.5:1 (target 1:1)"
-
    # Manual calculation per leaf
    ssh leaf-r42-1 "
      host_ports=\$(show int status | grep -c '400G.*connected' | grep -E '1/1/[1-48]');
      spine_links=\$(show lldp neigh eth1/1/49-56 | grep -c spine);
      echo scale=1; echo \"\$host_ports*400 / (\$spine_links*400)\" | bc
    "
+
    ```
 
 2. **Validate spine uplink health (Most common issue)**:
@@ -1909,6 +1944,7 @@ Result: RCCL microburst → spine saturation → 60% packet loss
 4. **Design intent reconciliation**:
 
    ```text
+
    DESIGN DOC TARGETS:
    1:1 AI Training → 16 host ports = 16 spine links per leaf
    3:1 Inference  → 16 host ports = 4-6 spine links per leaf
@@ -1917,6 +1953,7 @@ Result: RCCL microburst → spine saturation → 60% packet loss
    Measured=1.5:1, Target=1:1  → Add 2 spines/leaf
    Measured=3:1, Target=3:1    → INFO: Design compliant
    Measured=8:1, Target=1:1    → CRITICAL: Fix 6/8 spine links
+
    ```
 
 5. **Immediate capacity restoration (Broken links)**:
@@ -2017,9 +2054,9 @@ Result: RCCL timeouts → Job OOM/abort → Hours of training lost
    # Leaf-spine uplink saturation (most common)
    show interface ethernet 1/49-52 counters  # Spine uplinks
    # Look for: TX utilization >95% + PFC_TX on spine-facing ports
-
    # Host downlink ports
    show interface ethernet 1/1/1-10 pfc statistics
+
    ```
 
 4. **PFC asymmetry validation (Cross-layer mismatch)**:
@@ -2046,6 +2083,7 @@ Result: RCCL timeouts → Job OOM/abort → Hours of training lost
 
    # Option 3: Drain congested queues
    clear counters ethernet 1/1/10
+
    ```
 
 6. **Root cause elimination**:
@@ -2054,11 +2092,11 @@ Result: RCCL timeouts → Job OOM/abort → Hours of training lost
    # Fix hash polarization (80% of PFC storms)
    show bgp nexthops  # Verify ECMP symmetry across spines
    # Missing spines → Fix BGP first (see ECMP section)
-
    # Increase buffer headroom for lossless queues
    qos lossless-profile ai-training
     queue 3 alpha 4 rp-percent 50
     queue 4 alpha 4 rp-percent 50
+
    ```
 
 **PFC Storm Severity Matrix**:
@@ -2184,6 +2222,7 @@ Result: Job waits for slowest host → Training straggler penalty
 
    # Validate: PFC frames incrementing, 0% drops on ALL paths
    ssh leaf-r42-1 "show int pfc stats ethernet 1/1/1-10"
+
    ```
 
 **Golden QoS/PFC Profile (AI Fabric Standard)**:
@@ -2191,6 +2230,7 @@ Result: Job waits for slowest host → Training straggler penalty
 **Leaf Host Ports (1/1/1-48)**:
 
 ```text
+
 interface ethernet 1/1/1-48
  qos trust dscp
  priority-flow-control mode on {3,4}
@@ -2201,6 +2241,7 @@ interface ethernet 1/1/1-48
 **Leaf-Spine Trunks (1/49-52)**:
 
 ```text
+
 interface ethernet 1/49-52
  qos trust dscp
  priority-flow-control mode on {3,4}
@@ -2209,6 +2250,7 @@ interface ethernet 1/49-52
 **Host NIC (ConnectX-6/7)**:
 
 ```text
+
 dcbtool sc ens3f0 app:3 e:roce_ipv4
 dcbtool sc ens3f0 pfc e:3,4
 mlnx_qos --pfc 3,4=1 --trust dcbx manual
@@ -2300,6 +2342,7 @@ Result: RCCL all-reduce stragglers, 2-5x job completion variance
 4. **Golden DCQCN profile deployment**:
 
    ```yaml
+
    # Ansible template for NVIDIA ConnectX-6/7 NICs
    - name: Standardize DCQCN across all GPU NICs
      copy:
@@ -2312,6 +2355,7 @@ Result: RCCL all-reduce stragglers, 2-5x job completion variance
    - name: Apply DCQCN standard
      shell: /tmp/dcqcn_std.sh
      become: yes
+
    ```
 
 5. **End-to-end congestion validation**:
@@ -2410,7 +2454,6 @@ Result: RoCEv2 traffic on prio 4 gets dropped → RCCL "connection reset"
    # Look for:
    # ✓ interface ethernet 1/1/1-48
    #    priority-flow-control mode on {3,4}
-
    # ✗ interface ethernet 1/1/5
    #    priority-flow-control mode on {3}  # Missing prio 4!
    ```
@@ -2436,6 +2479,7 @@ Result: RoCEv2 traffic on prio 4 gets dropped → RCCL "connection reset"
 5. **Force fabric-wide PFC standardization**:
 
    ```yaml
+
    # Ansible playbook (GOLDEN CONFIG)
    - name: Standardize PFC across fabric
      platform_cli:
@@ -2446,11 +2490,13 @@ Result: RoCEv2 traffic on prio 4 gets dropped → RCCL "connection reset"
          - command: "priority-flow-control willing"
          - command: "write memory"
      hosts: leaf_switches
+
    ```
 
    ```bash
    # Verify
    ansible leaf_switches -m shell -a "show int status | grep PFC" --one-line
+
    ```
 
 6. **PFC statistics baseline (Post-fix validation)**:
@@ -2561,6 +2607,7 @@ Result: Host floods switch → tail drops → RoCE timeouts → job OOM/abort
 
    # Host NIC: Match switch exactly
    mlnx_qos -i mlx5_0 --pfc 3,4=1 --trust dcbx manual
+
    ```
 
 5. **Validate end-to-end lossless**:
@@ -2571,6 +2618,7 @@ Result: Host floods switch → tail drops → RoCE timeouts → job OOM/abort
 
    # Multiple clients → verify no drops, PFC frames only
    iperf3 -c <server> -u -b 0 -t 300 -P 8 --set-fec 0x3
+
    ```
 
 6. **PFC watchdog timeout (Prevents deadlock)**:
@@ -2582,6 +2630,7 @@ Result: Host floods switch → tail drops → RoCE timeouts → job OOM/abort
 
    # Host NIC
    mlnx_qos -i mlx5_0 --pfc_watchdog timeout 10 action warn
+
    ```
 
 **Quick Diagnostic Table**:
@@ -2656,6 +2705,7 @@ Result: RoCE timeouts → Job stragglers → Hours of training lost
 
    # Spines
    ansible spine_switches -m shell -a "show int status | grep MTU | sort | uniq -c"
+
    ```
 
 3. **Pinpoint mismatch bottleneck**:
@@ -2672,6 +2722,7 @@ Result: RoCE timeouts → Job stragglers → Hours of training lost
    # Common offenders:
    ssh rack42-host01 "ip link show ens3f0"  # 4096? → Fix NIC
    ssh leaf-r42-1 "show int eth1/1/1"       # 9000? → Fix switch
+
    ```
 
 4. **Standardize to 9216 fabric-wide (Golden config)**:
@@ -2693,6 +2744,7 @@ Result: RoCE timeouts → Job stragglers → Hours of training lost
 
    # Verify convergence
    ansible all -m shell -a "ip link show | grep mtu | grep 9216" --one-line
+
    ```
 
 5. **Production validation (RCCL scale test)**:
@@ -2771,6 +2823,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
      echo \"\$(hostname): rack=\$rack_id ip3rd=\$ip3rd_octet\";
      ip route | grep default
    " --one-line | tee ip_audit.txt
+
    ```
 
    - **Expected**: rack=42 ip3rd=42 ✓
@@ -2785,6 +2838,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
      hops=\$(traceroute -n -m1 \$gw 2>/dev/null | tail -1 | grep -o '[0-9]* hop' | head -1);
      echo \"\$(hostname): gw=\$gw \$hops\"
    " --one-line | grep -v "1 hop"
+
    ```
 
    - **FAIL**: Anything >1 hop = wrong rail gateway
@@ -2798,6 +2852,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
      lspci -nnk -d 15b3: | grep -A3 mlx5 | grep 'Kernel driver';
      ibv_devices | grep mlx5; ibv_devinfo | grep mlx5_0 | grep state
    " --one-line
+
    ```
 
    - **Expected**: mlx5_core ✓ PORT_ACTIVE
@@ -2806,6 +2861,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
 4. **Netplan correction (Static IP fix via template)**:
 
    ```yaml
+
    # Golden /etc/netplan/01-rack42.yaml
    network:
      version: 2
@@ -2826,6 +2882,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
          gateway4: 10.42.1.1
          nameservers:
            addresses: [10.42.1.1]
+
    ```
 
    ```bash
@@ -2836,6 +2893,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
 
    ip addr show bond0 | grep 10.42.10.21
    ping -c3 10.42.1.1    # 1 hop only
+
    ```
 
 5. **SR-IOV BDF repair (RDMA DOWN)**:
@@ -2848,6 +2906,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
    # Verify RDMA restored
    ibv_devinfo | grep mlx5_0 | grep "state: PORT_ACTIVE"
    ibv_rc_pingpong -d mlx5_0 rack42-host02  # Test connectivity
+
    ```
 
 6. **RCCL fabric validation**:
@@ -2855,6 +2914,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
    ```bash
    # Ring connectivity test
    mpirun -np 8 -hostfile rack42-hosts nccl-tests perf -b 64K -e bus_bw -f 2
+
    ```
 
    - **Expected**: >95Gbps, 0 timeouts
@@ -2862,6 +2922,7 @@ Result: RCCL ring-allreduce → MPI fallback → 70% bus_bw loss
 **Diagnostic Decision Tree**:
 
 ```text
+
 ip addr ens3f0 → 10.37.X.X? ─→ Wrong rack subnet → Fix Netplan
        ↓
 ping gw → >1 hop? ───────→ Wrong rail gateway → Fix cabling+IP
@@ -2910,7 +2971,9 @@ In rail-optimized AI/ML fabrics, each rack/leaf switch serves a dedicated /24 su
 #### Method 1: Subnet-to-Rack Mapping Table
 
 ```text
+
 Expected Pattern: 10.<rack_id>.X.Y/24 where:
+
 - rack_id = 1-255 (Rack 1 = 10.1.X.Y, Rack 42 = 10.42.X.Y)
 - Leaf switch hostname contains rack_id (leaf-r42-1, leaf-r42-2)
 - Gateway IPs: .1 (primary), .2 (secondary/VLT peer)
@@ -2975,6 +3038,7 @@ ansible hosts -m shell -a "
 **2. Validate Against Design (3 minutes)**:
 
 ```text
+
 Expected: hostname=r42n01 → IP=10.42.X.Y → leaf=r42-
 Mismatch examples:
 ❌ r42n01 → 10.37.15.22 → leaf-r37-1  (Wrong rack wiring)
@@ -2985,7 +3049,9 @@ Mismatch examples:
 **3. Physical Wiring Audit (15-30 minutes)**:
 
 ```text
+
 For each mismatch:
+
 1. Trace ens3f0 cables from host → verify leaf rack labeling
 2. Check leaf port → rack/host labeling on patch panels
 3. Document: Host Rack # → Leaf Rack # → Correct? Y/N
@@ -2996,11 +3062,14 @@ For each mismatch:
 **Option A: Static Netplan Fix (Recommended for AI clusters)**:
 
 ```text
+
 # /etc/netplan/01-fabric.yaml - WRONG
+
 addresses: [10.37.15.22/24]  # Wrong rack prefix!
 gateway4: 10.37.1.1
 
 # CORRECT for rack 42
+
 addresses: [10.42.15.22/24]
 gateway4: 10.42.1.1
 nameservers:
@@ -3023,8 +3092,8 @@ pool rack42-pool {
 ```
 
 **Automated Validation Script (Deploy once fixed)**:
-
 ```python
+
 # validate_ip_alignment.py - run daily from fabric_analyzer
 #!/usr/bin/env python3
 import subprocess, re
@@ -3047,7 +3116,9 @@ def check_host_alignment(host):
 **Prevent Recurrence** (Ansible Inventory Best Practice):
 
 ```text
+
 # inventory/rack42.yml
+
 all:
   children:
     rack42:
@@ -3060,6 +3131,7 @@ all:
           rack_id: 42
 
 # Playbook auto-generates correct netplan from inventory
+
 - name: Deploy rack-correct IPs
   template:
     src: netplan-rack.yaml.j2
@@ -3072,6 +3144,7 @@ all:
 **Validation Success Criteria**:
 
 ```text
+
 ✅ ALL hosts pass:
   Host rack_id == IP 3rd octet == Leaf hostname rack_id
   Gateway reachable in 1 hop (local leaf)
@@ -3144,7 +3217,6 @@ Buffer exhaustion silently destroys sustained throughput during AI/ML microburst
 
    # Focus on PFC-enabled queues (3,4) during RCCL load
    # CRITICAL: TX_DROP incrementing + TX_QLEN >0 = active tail drops
-
    # Global shared pool status
    show platform buffer usage
    # ALERT: SharedPool>90% OR DynamicPool>80% = systemic exhaustion
@@ -3199,6 +3271,7 @@ Buffer exhaustion silently destroys sustained throughput during AI/ML microburst
 
    # Enable PFC watchdog (prevents deadlock)
    priority-flow-control watchdog timeout 15 action errdisable
+
    ```
 
 6. **Root cause elimination**:
@@ -3294,6 +3367,7 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
 
    # Both flapping ports (check LACP membership)
    show port-channel summary | grep -E "1/1/1|1/1/2"
+
    ```
 
 3. **LACP bond health check (Most common cause)**:
@@ -3302,7 +3376,6 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
    # Host side
    ssh rack42-host01 "cat /proc/net/bonding/bond0"
    # Look for: MII Status: one link up/down, Aggregator ID mismatch
-
    # Switch side
    show port-channel 42 detail | grep LACP
    # Expected: All members Active, same Actor/Partner System ID
@@ -3315,6 +3388,7 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
    # FEC/symbol errors on flapping ports
    show interfaces ethernet 1/1/1 counters errors | grep -E "FEC|CRC|symbol"
    show interfaces ethernet 1/1/1 transceiver detail | grep RxPower
+
    ```
 
    **CRITICAL**: FEC uncorrectable >10 → Clean optics IMMEDIATELY
@@ -3328,6 +3402,7 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
 
    # Broadcast storm indicators
    show interface ethernet 1/1/1 counters | grep -E "broadcast|multicast"
+
    ```
 
 6. **Immediate stabilization**:
@@ -3338,10 +3413,10 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
     shutdown  # 30s both ends
 
    # Fix root cause (clean optics, fix LACP, remove loop)
-
    # Errdisable recovery (prevents recurrence)
    errdisable recovery cause mac-flap
    errdisable recovery interval 60
+
    ```
 
 7. **Production validation**:
@@ -3352,6 +3427,7 @@ Switch floods unknown unicast → ARP storms → RCCL timeouts → Job restart
 
    # RCCL stability test
    mpirun -np 8 nccl-tests perf -b 1G -t 300  # 5min sustained
+
    ```
 
 **MAC Flap Root Cause Matrix**:
@@ -3422,6 +3498,7 @@ RoCE depends on ECN to prevent the "cliff" where 1ms queue buildup → full PFC 
 
    # Queue depth trends (active congestion)
    show queuing interface ethernet 1/1/* q-depth | grep -v 0 | grep -E "3|4"
+
    ```
 
    **CRITICAL THRESHOLDS**: ECN>1%, Queue>50%, PFC_TX>1000/5min = Active intervention required.
@@ -3437,6 +3514,7 @@ RoCE depends on ECN to prevent the "cliff" where 1ms queue buildup → full PFC 
    for spine in spine-r{01..08}-; do
      ssh $spine "show int eth1/1/* | grep utilization | grep -v 0%"
     done | sort -nr
+
    ```
 
    **Expected**: No single flow >15% spine capacity sustained.
@@ -3451,6 +3529,7 @@ RoCE depends on ECN to prevent the "cliff" where 1ms queue buildup → full PFC 
 
    # Check spine path distribution
    ssh leaf-r42-1 "show ip route 10.1.1.1 | grep via | wc -l"
+
    ```
 
    - **Expected**: 8 spines evenly utilized
@@ -3464,6 +3543,7 @@ RoCE depends on ECN to prevent the "cliff" where 1ms queue buildup → full PFC 
      rdmaecm show config | grep -E 'RP|Alpha|Beta';
      cat /sys/class/infiniband/mlx5_0/ports/1/cm_id_stats/cnp_received
    " --one-line
+
    ```
 
    **Expected uniform**: RP=50us, Alpha=2, Beta=2 across ALL NICs.

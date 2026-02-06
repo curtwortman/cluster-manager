@@ -139,6 +139,7 @@ numactl --cpunodebind=netdev:tw-eth0 --localalloc \
 ```
 
 **Key parameters:**
+
 - `-d rdma0`: RoCE device
 - `-D 60`: Duration in seconds
 - `-q 4`: Number of queue pairs
@@ -456,8 +457,8 @@ mpirun --allow-run-as-root -np ${NUM_GPUS} \
 ---
 
 **Parameter Quick Reference**
-
 ```txt
+
 - Variables: `${SERVER_NIC}`, `${CLIENT_NIC}`, `${ROCE_DEVICE}`, `${PORT}`, `${SERVER_IP}`, `${GID}`, `${NUM_GPUS}`, `${MGMT_IF}`, `${HCA_LIST}`, `${NIC_LIST}`, `${RCCL_TESTS_DIR}`, `${COLLECTIVE}`, `${START_SIZE}`, `${END_SIZE}`, `${NUM_ITER}`, `${NUM_WARMUP}`
 ```
 

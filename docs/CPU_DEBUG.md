@@ -30,30 +30,30 @@ ansible-playbook playbooks/debug/cpu_debug.yaml -l cpu_nodes
 
 ## Diagnostic Checks
 
-| Check                                                     | Category            | Description                                                        | Command                                                                       | Expect                                                                                                                                          |
-| --------------------------------------------------------- | ------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Dependencies](#dependencies-software-stack)              | Software Stack      | Verify required diagnostic and benchmarking tools are installed    | `gcc --version`; `sysbench --version`                                         | ✓ Required tools installed<br>✗ Tools missing - install build-essential and sysbench                                                            |
-| [CPU Governor](#cpu-governor-latency)                     | Power Management    | Check CPU frequency governor for performance optimization          | `cpupower frequency-info`                                                     | ✓ Governor set to performance/userspace<br>⚠ Using schedutil - acceptable for some workloads<br>✗ Power-saving mode (ondemand/powersave) active |
-| [Boost State](#boost-state-disabled)                      | Power Management    | Verify CPU boost/turbo is enabled for maximum clock speeds         | `cat /sys/devices/system/cpu/cpufreq/boost`                                   | ✓ CPU boost enabled (1)<br>✗ CPU boost disabled (0) - enable for performance                                                                    |
-| [NUMA Balancing](#os-jitter-numa-balancing)               | OS Scheduler        | Check if automatic NUMA memory balancing is disabled               | `cat /proc/sys/kernel/numa_balancing`                                         | ✓ NUMA balancing disabled (0)<br>⚠ NUMA balancing enabled (1) - verify workload compatibility<br>✗ N/A                                          |
-| [Transparent Huge Pages](#transparent-huge-pages-thp)     | Memory Management   | Verify Transparent Huge Pages configuration for workload           | `cat /sys/kernel/mm/transparent_hugepage/enabled`                             | ✓ THP set to [always] (AI) or [madvise]<br>⚠ THP set to [never] - may reduce performance<br>✗ N/A                                               |
-| [SMT Status](#smt-status-mismatch)                        | CPU Topology        | Validate Simultaneous Multithreading matches workload requirements | `lscpu \| grep Thread`                                                        | ✓ SMT configuration matches policy (2 for AI, 1 for latency)<br>✗ SMT setting conflicts with workload requirements                              |
-| [Memory Channels](#memory-bandwidth-issues)               | Hardware Config     | Verify all memory channels are populated for maximum bandwidth     | `dmidecode -t 17 \| grep "Configured Memory Speed" \| wc -l`                  | ✓ Populated channels match CPU capability (e.g. 12/24)<br>✗ Channel count mismatch (e.g. 10/24) - check DIMM population                         |
-| [DDR Speed](#memory-bandwidth-issues)                     | Hardware Config     | Check memory is running at configured maximum speed                | `dmidecode -t 17 \| grep -E "Speed\|Configured"`                              | ✓ Configured speed at maximum (e.g. 4800 MT/s)<br>✗ Running below capability (e.g. 3600 vs 4800)                                                |
-| [NUMA Topology](#numa-node-mismatch-nps)                  | Hardware Config     | Validate NUMA node configuration matches BIOS NPS setting          | `numactl --hardware`                                                          | ✓ Node count matches BIOS NPS setting (e.g. 1, 4)<br>✗ NUMA topology mismatch - verify BIOS configuration                                       |
-| [Sysbench CPU](#sysbench-cpu-performance)                 | Compute Performance | Benchmark CPU compute performance against baseline                 | `sysbench cpu --cpu-max-prime=20000 run`                                      | ✓ Performance ≥95% of baseline<br>✗ Performance <90% of baseline - check throttling                                                             |
-| [STREAM Bandwidth](#memory-bandwidth-issues)              | Memory Bandwidth    | **[OPTIONAL]** Measure memory bandwidth per NUMA node (~3-5 min)   | `./stream` (pinned per NUMA)                                                  | ✓ Bandwidth >80% of theoretical peak<br>⚠ Bandwidth 70-80% - acceptable but not optimal<br>✗ Bandwidth <70% - investigate configuration         |
-| [Stress Test](#thermal-throttling)                        | System Stability    | **[DISRUPTIVE]** Stress test CPU for thermal and stability issues (~5 min, generates heavy load) | `stress-ng --cpu 0 --timeout 300`                                             | ✓ Zero failures, temp <85°C<br>✗ Test failures or thermal throttling detected                                                                   |
-| [PCIe Locality](#pcienuma-misalignment)                   | I/O Topology        | Verify PCIe devices are assigned to correct NUMA nodes             | `cat /sys/bus/pci/devices/*/numa_node`                                        | ✓ All devices on local NUMA nodes<br>✗ Remote NUMA assignment (-1 or mismatch)                                                                  |
-| [Error Logs](#machine-check-exceptions-mce)               | Reliability         | Scan kernel logs for Machine Check Exceptions and hardware errors  | `dmesg \| grep -iE "Hardware Error\|Machine Check: [0-9]+ Bank\|MCA"` | ✓ Empty or just MCE decoder init<br>✗ [Hardware Error] with CPU/bank details |
-| [Core C-States](#frequency-jitter-power-management)       | Latency             | Check that deep CPU C-states are disabled for low latency          | `cpupower idle-info`                                                          | ✓ Deep C-states disabled<br>⚠ C2 enabled - may impact latency<br>✗ C6 enabled - disable for HPC workloads                                       |
-| [AI Instruct Sets](#ai-instruction-sets-avx-512vnni)      | Hardware Config     | Verify CPU supports required AI instruction sets (AVX-512, VNNI)   | `lscpu \| grep -E "avx512\|vnni\|bf16"`                                       | ✓ All AI instruction flags present<br>✗ Missing required flags - check BIOS/hypervisor settings                                                 |
-| [ZenDNN Library](#zendnn-library)                         | AI Software         | Check if AMD-optimized ZenDNN library is being used                | `python3 -c "..." 2>/dev/null \| grep zendnn`                                 | ✓ ZenDNN optimized library found<br>⚠ Using standard TensorFlow - acceptable but slower<br>✗ Library import error - check installation          |
-| [PCIe Relaxed Ordering](#pcie-relaxed-ordering)           | I/O Config          | Verify PCIe Relaxed Ordering is enabled for performance            | `lspci -vv \| grep DevCtl \| grep "RlxdOrd+"`                                 | ✓ Relaxed ordering enabled (RlxdOrd+)<br>✗ Relaxed ordering disabled (RlxdOrd-) - enable for performance                                        |
-| [IOMMU Status](#iommu-status)                             | I/O Config          | Check IOMMU mode is set to passthrough for performance             | `dmesg \| grep -i iommu`                                                      | ✓ IOMMU in passthrough or lazy mode<br>✗ Strict translation mode - impacts I/O performance                                                      |
-| [L3 Cache NUMA (ACPI)](#l3-cache-numa-acpi-srat)          | BIOS/ACPI           | Verify L3 cache is correctly exposed as NUMA nodes                 | `dmesg \| grep -i "ACPI: SRAT: Node"`                                         | ✓ L3 cache exposed as NUMA nodes (NPS>1 systems)<br>✗ Flat topology when NPS4 expected - check BIOS                                             |
-| [Hardware Prefetcher](#hardware-prefetcher-configuration) | CPU Config          | Check hardware prefetcher configuration matches workload           | `rdmsr -a 0xC0011022` (requires msr-tools)                                    | ✓ Settings match workload requirements (typically enabled)<br>✗ Configuration mismatch - verify against tuning guide                            |
-| [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap)     | Power Mgmt          | Verify CPU TDP limit is set to maximum for performance             | `cat /sys/class/hwmon/*/power1_cap` or RAPL path                              | ✓ TDP at maximum (e.g. 400000000 µW)<br>✗ TDP capped below maximum - increase for performance                                                   |
+| Check                                                     | Category            | Description                                                                                      | Command                                                               | Expect                                                                                                                                          |
+| --------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Dependencies](#dependencies-software-stack)              | Software Stack      | Verify required diagnostic and benchmarking tools are installed                                  | `gcc --version`; `sysbench --version`                                 | ✓ Required tools installed<br>✗ Tools missing - install build-essential and sysbench                                                            |
+| [CPU Governor](#cpu-governor-latency)                     | Power Management    | Check CPU frequency governor for performance optimization                                        | `cpupower frequency-info`                                             | ✓ Governor set to performance/userspace<br>⚠ Using schedutil - acceptable for some workloads<br>✗ Power-saving mode (ondemand/powersave) active |
+| [Boost State](#boost-state-disabled)                      | Power Management    | Verify CPU boost/turbo is enabled for maximum clock speeds                                       | `cat /sys/devices/system/cpu/cpufreq/boost`                           | ✓ CPU boost enabled (1)<br>✗ CPU boost disabled (0) - enable for performance                                                                    |
+| [NUMA Balancing](#os-jitter-numa-balancing)               | OS Scheduler        | Check if automatic NUMA memory balancing is disabled                                             | `cat /proc/sys/kernel/numa_balancing`                                 | ✓ NUMA balancing disabled (0)<br>⚠ NUMA balancing enabled (1) - verify workload compatibility<br>✗ N/A                                          |
+| [Transparent Huge Pages](#transparent-huge-pages-thp)     | Memory Management   | Verify Transparent Huge Pages configuration for workload                                         | `cat /sys/kernel/mm/transparent_hugepage/enabled`                     | ✓ THP set to [always] (AI) or [madvise]<br>⚠ THP set to [never] - may reduce performance<br>✗ N/A                                               |
+| [SMT Status](#smt-status-mismatch)                        | CPU Topology        | Validate Simultaneous Multithreading matches workload requirements                               | `lscpu \| grep Thread`                                                | ✓ SMT configuration matches policy (2 for AI, 1 for latency)<br>✗ SMT setting conflicts with workload requirements                              |
+| [Memory Channels](#memory-bandwidth-issues)               | Hardware Config     | Verify all memory channels are populated for maximum bandwidth                                   | `dmidecode -t 17 \| grep "Configured Memory Speed" \| wc -l`          | ✓ Populated channels match CPU capability (e.g. 12/24)<br>✗ Channel count mismatch (e.g. 10/24) - check DIMM population                         |
+| [DDR Speed](#memory-bandwidth-issues)                     | Hardware Config     | Check memory is running at configured maximum speed                                              | `dmidecode -t 17 \| grep -E "Speed\|Configured"`                      | ✓ Configured speed at maximum (e.g. 4800 MT/s)<br>✗ Running below capability (e.g. 3600 vs 4800)                                                |
+| [NUMA Topology](#numa-node-mismatch-nps)                  | Hardware Config     | Validate NUMA node configuration matches BIOS NPS setting                                        | `numactl --hardware`                                                  | ✓ Node count matches BIOS NPS setting (e.g. 1, 4)<br>✗ NUMA topology mismatch - verify BIOS configuration                                       |
+| [Sysbench CPU](#sysbench-cpu-performance)                 | Compute Performance | Benchmark CPU compute performance against baseline                                               | `sysbench cpu --cpu-max-prime=20000 run`                              | ✓ Performance ≥95% of baseline<br>✗ Performance <90% of baseline - check throttling                                                             |
+| [STREAM Bandwidth](#memory-bandwidth-issues)              | Memory Bandwidth    | **[OPTIONAL]** Measure memory bandwidth per NUMA node (~3-5 min)                                 | `./stream` (pinned per NUMA)                                          | ✓ Bandwidth >80% of theoretical peak<br>⚠ Bandwidth 70-80% - acceptable but not optimal<br>✗ Bandwidth <70% - investigate configuration         |
+| [Stress Test](#thermal-throttling)                        | System Stability    | **[DISRUPTIVE]** Stress test CPU for thermal and stability issues (~5 min, generates heavy load) | `stress-ng --cpu 0 --timeout 300`                                     | ✓ Zero failures, temp <85°C<br>✗ Test failures or thermal throttling detected                                                                   |
+| [PCIe Locality](#pcienuma-misalignment)                   | I/O Topology        | Verify PCIe devices are assigned to correct NUMA nodes                                           | `cat /sys/bus/pci/devices/*/numa_node`                                | ✓ All devices on local NUMA nodes<br>✗ Remote NUMA assignment (-1 or mismatch)                                                                  |
+| [Error Logs](#machine-check-exceptions-mce)               | Reliability         | Scan kernel logs for Machine Check Exceptions and hardware errors                                | `dmesg \| grep -iE "Hardware Error\|Machine Check: [0-9]+ Bank\|MCA"` | ✓ Empty or just MCE decoder init<br>✗ [Hardware Error] with CPU/bank details                                                                    |
+| [Core C-States](#frequency-jitter-power-management)       | Latency             | Check that deep CPU C-states are disabled for low latency                                        | `cpupower idle-info`                                                  | ✓ Deep C-states disabled<br>⚠ C2 enabled - may impact latency<br>✗ C6 enabled - disable for HPC workloads                                       |
+| [AI Instruct Sets](#ai-instruction-sets-avx-512vnni)      | Hardware Config     | Verify CPU supports required AI instruction sets (AVX-512, VNNI)                                 | `lscpu \| grep -E "avx512\|vnni\|bf16"`                               | ✓ All AI instruction flags present<br>✗ Missing required flags - check BIOS/hypervisor settings                                                 |
+| [ZenDNN Library](#zendnn-library)                         | AI Software         | Check if AMD-optimized ZenDNN library is being used                                              | `python3 -c "..." 2>/dev/null \| grep zendnn`                         | ✓ ZenDNN optimized library found<br>⚠ Using standard TensorFlow - acceptable but slower<br>✗ Library import error - check installation          |
+| [PCIe Relaxed Ordering](#pcie-relaxed-ordering)           | I/O Config          | Verify PCIe Relaxed Ordering is enabled for performance                                          | `lspci -vv \| grep DevCtl \| grep "RlxdOrd+"`                         | ✓ Relaxed ordering enabled (RlxdOrd+)<br>✗ Relaxed ordering disabled (RlxdOrd-) - enable for performance                                        |
+| [IOMMU Status](#iommu-status)                             | I/O Config          | Check IOMMU mode is set to passthrough for performance                                           | `dmesg \| grep -i iommu`                                              | ✓ IOMMU in passthrough or lazy mode<br>✗ Strict translation mode - impacts I/O performance                                                      |
+| [L3 Cache NUMA (ACPI)](#l3-cache-numa-acpi-srat)          | BIOS/ACPI           | Verify L3 cache is correctly exposed as NUMA nodes                                               | `dmesg \| grep -i "ACPI: SRAT: Node"`                                 | ✓ L3 cache exposed as NUMA nodes (NPS>1 systems)<br>✗ Flat topology when NPS4 expected - check BIOS                                             |
+| [Hardware Prefetcher](#hardware-prefetcher-configuration) | CPU Config          | Check hardware prefetcher configuration matches workload                                         | `rdmsr -a 0xC0011022` (requires msr-tools)                            | ✓ Settings match workload requirements (typically enabled)<br>✗ Configuration mismatch - verify against tuning guide                            |
+| [Configurable TDP (cTDP)](#configurable-tdp-ctdp-cap)     | Power Mgmt          | Verify CPU TDP limit is set to maximum for performance                                           | `cat /sys/class/hwmon/*/power1_cap` or RAPL path                      | ✓ TDP at maximum (e.g. 400000000 µW)<br>✗ TDP capped below maximum - increase for performance                                                   |
 
 ---
 
@@ -200,7 +200,6 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
 4. Regenerate initramfs: `update-initramfs -u`
 5. Reboot and verify with `numactl --hardware`
 
-
 ---
 
 ### Frequency Jitter (C-States)
@@ -216,32 +215,39 @@ Debug from the BIOS/Hardware level up to the Application level. For AI inference
 **Issue:** Deep C-states (C6/C7) save power by parking cores but introduce **100-300µs wake-up latency**. In AI workloads (like MI355X training), the CPU coordinates GPU synchronization (NCCL). If the CPU sleeps during valid wait times, it triggers a latency spike when waking up to handle the completion interrupt.
 
 **Specific Impact:**
-*   **NCCL Stalls:** GPU waits for CPU wake-up during all-reduce synchronization.
-*   **Training Variance:** Iteration time fluctuates (e.g., 2.3s → 2.6s, ~15% variance).
-*   **Inference Jitter:** P99 latency spikes of 50-200µs.
-*   **Severity: High** - "Demo killer" for benchmarks; limits consistent top-end performance.
+
+- **NCCL Stalls:** GPU waits for CPU wake-up during all-reduce synchronization.
+- **Training Variance:** Iteration time fluctuates (e.g., 2.3s → 2.6s, ~15% variance).
+- **Inference Jitter:** P99 latency spikes of 50-200µs.
+- **Severity: High** - "Demo killer" for benchmarks; limits consistent top-end performance.
 
 **Fix:**
 
 **1. Immediate Runtime Fix:**
+
 ```bash
 echo 1 | sudo tee /sys/module/processor/parameters/max_cstate
+
 # Verify:
 watch -n1 "cpupower monitor 1 1 | grep -E 'C1|C3|C6|C7'"
+
 # Expect C1: ~100%, C6/C7: 0%
 ```
 
 **2. Persistent Fix (GRUB):**
 Add `processor.max_cstate=1` and `intel_idle.max_cstate=1` (if applicable) to kernel command line.
+
 ```bash
 sudo sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/&processor.max_cstate=1 /' /etc/default/grub
 sudo update-grub && sudo reboot
 ```
 
 ### Validation: A/B Test Impact Protocol
+
 You can demonstrate the impact of C-state jitter without a reboot using `scripts/debug/cstate_control.sh`.
 
 **Phase 1: Baseline (Deep C-states Enabled)**
+
 ```bash
 # 1. Start workload (e.g., training or sysbench)
 sysbench cpu --threads=$(nproc) --time=60 run &
@@ -251,10 +257,12 @@ sysbench cpu --threads=$(nproc) --time=60 run &
 
 # 3. Monitor Jitter
 watch -n 1 'turbostat --show Busy,C1,C3,C6,C7 --interval 1 | tail -5'
+
 # EXPECT: C6/C7 residency > 5%, measurable iteration variance
 ```
 
 **Phase 2: Performance Mode (Restricted)**
+
 ```bash
 # 1. Runtime Disable C-states
 ./scripts/debug/cstate_control.sh restrict
@@ -625,6 +633,7 @@ watch -n 1 'turbostat --show Busy,C1,C3,C6,C7 --interval 1 | tail -5'
 **Description:** Verify CPU power limit allows maximum performance (handles both BIOS-controlled and HWMON cases).
 
 **Command:**
+
 ```bash
 # Primary check - turbostat MSR (works universally)
 sudo turbostat --Summary --show PKG_LIM -n 1
@@ -640,11 +649,12 @@ find /sys/class/hwmon -name "power1_cap*" -exec echo "Found: {} -> $(cat {}) µW
 **Impact:** 10-25% frequency loss → NCCL sync/CPU→HBM3 staging slows. **Severity: Medium** - only problematic if power < spec under load.
 
 **Accurate Status Check:**
+
 ```bash
 # 1. CPU max power capability (definitive)
 sudo turbostat --Summary --show PKG_LIM -n 1 | grep -i watt
-# ✓ 280W+ per socket = healthy
 
+# ✓ 280W+ per socket = healthy
 # 2. HWMON cap context (1400W = GPU/system typical)
 POWER_CAP=$(find /sys/class/hwmon -name "power1_cap*" | head -1 | xargs cat 2>/dev/null)
 [ -n "$POWER_CAP" ] && echo "Runtime cap: $(echo "scale=0; $POWER_CAP/1000000" | bc)W (likely GPU)" || echo "No runtime CPU cap = BIOS controlled"
@@ -658,37 +668,38 @@ sudo turbostat --show PkgWatt,Bzy_MHz --interval 3 | tee ctDP_test.log | grep -E
 No action if `turbostat: PKG_LIM ≥280W` AND `PkgWatt` hits limit under load.
 
 Fix only if power <250W under sysbench/training:
-*   **BIOS:** Advanced → AMD CBS → NBIO Common → cTDP → Maximum
-*   **Runtime cap too low (rare):** `echo 400000000 | sudo tee /sys/class/hwmon/hwmon*/power1_cap`
+
+- **BIOS:** Advanced → AMD CBS → NBIO Common → cTDP → Maximum
+- **Runtime cap too low (rare):** `echo 400000000 | sudo tee /sys/class/hwmon/hwmon*/power1_cap`
 
 **Decision Matrix:**
 
-| turbostat PKG_LIM | Load PkgWatt | HWMON power1_cap | Status | Action |
-| :--- | :--- | :--- | :--- | :--- |
-| 280-400W | Hits limit | 1400W (GPU) | ✅ Optimal | None |
-| <250W | Throttles | N/A | ⚠️ BIOS limited | BIOS cTDP=Max |
-| 280W | <200W load | <1000W | ❌ Capped | Runtime/BIOS fix |
+| turbostat PKG_LIM | Load PkgWatt | HWMON power1_cap | Status          | Action           |
+| :---------------- | :----------- | :--------------- | :-------------- | :--------------- |
+| 280-400W          | Hits limit   | 1400W (GPU)      | ✅ Optimal      | None             |
+| <250W             | Throttles    | N/A              | ⚠️ BIOS limited | BIOS cTDP=Max    |
+| 280W              | <200W load   | <1000W           | ❌ Capped       | Runtime/BIOS fix |
 
 ---
 
 ## References
 
-1.  **AMD Instinct System Optimization Guide (MI300X):**
-    [https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/system-optimization/mi300x.html](https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/system-optimization/mi300x.html)
-    _Primary reference for BIOS settings, system topology, and performance tuning._
+1. **AMD Instinct System Optimization Guide (MI300X):**
+   [https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/system-optimization/mi300x.html](https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/system-optimization/mi300x.html)
+   _Primary reference for BIOS settings, system topology, and performance tuning._
 
-2.  **AMD EPYC 9004 Series Tuning Guide for AI/ML:**
-    [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58205-epyc-9004-tg-aiml.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58205-epyc-9004-tg-aiml.pdf)
-    _Deep dive into Zen 4 architecture, NUMA tuning, and AI software stacks (ZenDNN)._
+2. **AMD EPYC 9004 Series Tuning Guide for AI/ML:**
+   [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58205-epyc-9004-tg-aiml.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58205-epyc-9004-tg-aiml.pdf)
+   _Deep dive into Zen 4 architecture, NUMA tuning, and AI software stacks (ZenDNN)._
 
-3.  **ROCm Documentation Portal:**
-    [https://rocm.docs.amd.com/en/latest/](https://rocm.docs.amd.com/en/latest/)
-    _Comprehensive guide for the ROCm software stack, drivers, and libraries._
+3. **ROCm Documentation Portal:**
+   [https://rocm.docs.amd.com/en/latest/](https://rocm.docs.amd.com/en/latest/)
+   _Comprehensive guide for the ROCm software stack, drivers, and libraries._
 
-4.  **HPC Tuning Guide for AMD EPYC:**
-    [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc9004-series-processors.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc9004-series-processors.pdf)
-    _Focuses on MPI, memory bandwidth, and process pinning strategies._
+4. **HPC Tuning Guide for AMD EPYC:**
+   [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc9004-series-processors.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc9004-series-processors.pdf)
+   _Focuses on MPI, memory bandwidth, and process pinning strategies._
 
-5.  **AMD EPYC 9005 Series HPC Tuning Guide:**
-    [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58479_amd-epyc-9005-tg-hpc.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58479_amd-epyc-9005-tg-hpc.pdf)
-    _Latest optimization guide for "Turin" processors, covering SMT settings and power profiles._
+5. **AMD EPYC 9005 Series HPC Tuning Guide:**
+   [https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58479_amd-epyc-9005-tg-hpc.pdf](https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/58479_amd-epyc-9005-tg-hpc.pdf)
+   _Latest optimization guide for "Turin" processors, covering SMT settings and power profiles._

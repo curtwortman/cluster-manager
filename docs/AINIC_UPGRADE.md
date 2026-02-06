@@ -142,7 +142,7 @@ sudo nicctl update firmware -i firmware/ainic_fw_salina.tar -l fw_update_to_${NE
 sudo nicctl reset card --all
 ```
 
-*Note: Errors from `nicctl reset card` or `nicctl show card/lif/port` are expected post-reset due to host profile changes. Ignore them until after cold boot.*
+_Note: Errors from `nicctl reset card` or `nicctl show card/lif/port` are expected post-reset due to host profile changes. Ignore them until after cold boot._
 
 ---
 
@@ -243,7 +243,6 @@ sudo nicctl show version firmware
 
 # Expected: All NICs show Firmware-A or Firmware-B with version ${NEW_VERSION}
 # FAIL if: Any NIC shows old version or "Unknown"
-
 # Step 2: Verify Host Software Version
 echo ""
 echo "Step 2: Checking Host Software Version..."
@@ -251,7 +250,6 @@ sudo nicctl show version host-software
 
 # Expected: nicctl and IPC driver both show ${NEW_VERSION}
 # FAIL if: Versions don't match NEW_VERSION
-
 # Step 3: Verify Card Profile (if UEC mode was set)
 echo ""
 echo "Step 3: Checking Card Profile..."
@@ -260,7 +258,6 @@ sudo nicctl show card profile
 # Expected: Shows "pf1_puec" if UEC mode was configured
 #           Shows "rdma" if RDMA mode (default)
 # FAIL if: Shows unexpected profile or "Unknown"
-
 # Step 4: Verify PCIe Devices Detected
 echo ""
 echo "Step 4: Checking PCIe Device Detection..."
@@ -268,7 +265,6 @@ lspci -d 1dd8:1002 | wc -l
 
 # Expected: Number matches your NIC count (typically 8 for 8-NIC system)
 # FAIL if: Fewer NICs detected than expected
-
 # Step 5: Verify RDMA Devices Active
 echo ""
 echo "Step 5: Checking RDMA Device Status..."
@@ -276,7 +272,6 @@ ibstat | grep -E "(CA type|State|Rate)"
 
 # Expected: All devices show "State: Active" and "Rate: 400"
 # FAIL if: Any device shows "State: Down" or wrong rate
-
 # Step 6: Verify Port Link Status
 echo ""
 echo "Step 6: Checking NIC Port Status..."
@@ -284,7 +279,6 @@ sudo nicctl show port | grep -E "(NIC|Link status)"
 
 # Expected: All ports show "Link status: UP"
 # FAIL if: Any port shows "DOWN"
-
 echo ""
 echo "========================================="
 echo "Verification Complete"
@@ -293,14 +287,14 @@ echo "========================================="
 
 **What to Check:**
 
-| Check | Expected Result | Action if Failed |
-|-------|-----------------|------------------|
-| **Firmware Version** | All NICs: `${NEW_VERSION}` | Re-run firmware update, power cycle again |
-| **Host Software** | nicctl & IPC driver: `${NEW_VERSION}` | Re-run host software install |
-| **Card Profile** | `pf1_puec` (UEC) or `rdma` (RDMA) | Re-apply profile, power cycle again |
-| **PCIe Enumeration** | All NICs detected | Check PCIe errors in `dmesg`, reseat cards |
-| **RDMA State** | All devices `Active`, Rate `400` | Check cables, run `nic_debug.yaml` |
-| **Port Link Status** | All ports `UP` | Check transceivers, cables, switch config |
+| Check                | Expected Result                       | Action if Failed                           |
+| -------------------- | ------------------------------------- | ------------------------------------------ |
+| **Firmware Version** | All NICs: `${NEW_VERSION}`            | Re-run firmware update, power cycle again  |
+| **Host Software**    | nicctl & IPC driver: `${NEW_VERSION}` | Re-run host software install               |
+| **Card Profile**     | `pf1_puec` (UEC) or `rdma` (RDMA)     | Re-apply profile, power cycle again        |
+| **PCIe Enumeration** | All NICs detected                     | Check PCIe errors in `dmesg`, reseat cards |
+| **RDMA State**       | All devices `Active`, Rate `400`      | Check cables, run `nic_debug.yaml`         |
+| **Port Link Status** | All ports `UP`                        | Check transceivers, cables, switch config  |
 
 **Common Issues After Power Cycle:**
 
@@ -315,7 +309,6 @@ echo "========================================="
 ---
 
 ### 10. Upgrade to PI Image (Optional)
-
 
 Apply PI image upgrade:
 

@@ -71,7 +71,8 @@ python3 scripts/networking/switch_compare.py \
 ## Output Formats
 
 ### 1. Text (Default)
-```
+
+```tex
 Configuration Comparison Summary
 ==================================================
 Cluster A: config_db.latest.json
@@ -84,23 +85,30 @@ Total Differences:  8
 ```
 
 ### 2. Markdown
+
 Perfect for GitHub/GitLab, includes tables and code blocks:
+
 ```markdown
 # Switch Configuration Comparison Report
 
 ## Summary
-| Metric | Count |
-|--------|-------|
-| Sections Compared | 15 |
-| Different Sections | 3 |
+
+| Metric             | Count |
+| ------------------ | ----- |
+| Sections Compared  | 15    |
+| Different Sections | 3     |
 ```
 
 ### 3. HTML
+
 Beautiful interactive report with color coding and badges.
 
 ### 4. JSON
+
 Machine-readable output for automation:
+
 ```json
+
 {
   "summary": {
     "sections_compared": 15,
@@ -115,6 +123,7 @@ Machine-readable output for automation:
 The tool automatically compares these critical CONFIG_DB sections:
 
 ### QoS & Performance
+
 - **WRED_PROFILE**: Drop thresholds, ECN settings (UEC vs RoCE)
 - **PFC_WD_TABLE**: Watchdog timers, action (RoCE specific)
 - **BUFFER_QUEUE**: Queue profiles and priorities
@@ -126,6 +135,7 @@ The tool automatically compares these critical CONFIG_DB sections:
 - **DSCP_TO_TC_MAP**: DSCP markings
 
 ### Networking
+
 - **BGP_NEIGHBOR**: BGP peer configurations and ASNs
 - **DEVICE_NEIGHBOR**: LLDP neighbor information
 - **PORT**: Interface speeds, MTU, FEC modes
@@ -133,6 +143,7 @@ The tool automatically compares these critical CONFIG_DB sections:
 - **VLAN**: VLAN definitions
 
 ### Security & ACLs
+
 - **ACL_TABLE**: Access control list tables
 - **ACL_RULE**: ACL rule definitions
 
@@ -167,6 +178,7 @@ python3 scripts/networking/switch_compare.py \
 ```
 
 Expected differences:
+
 - WRED: Lower min/max thresholds for UEC (64/256 vs 256/1024)
 - PFC_WD_TABLE: Should be empty/disabled for UEC
 - BUFFER_QUEUE: Different profiles for UEC vs RoCE
@@ -176,7 +188,6 @@ Expected differences:
 ```bash
 #!/bin/bash
 # validate_config_drift.sh
-
 set -e
 
 # Export current config
@@ -206,6 +217,7 @@ echo "✅ Configuration matches baseline"
 ```bash
 # Compare before and after a config change
 ansible-playbook switch_config.yaml --limit Rail1-L1  # Before
+
 # ... make config changes ...
 ansible-playbook switch_config.yaml --limit Rail1-L1  # After
 
@@ -220,14 +232,17 @@ python3 scripts/networking/switch_compare.py \
 ## Interpreting Results
 
 ### Identical Sections
-```
+
+```text
 Sections Compared:  15
 Identical Sections: 12
 ```
+
 ✅ **Good**: 12 sections match exactly - configurations are aligned
 
 ### Value Differences
-```
+
+```text
 ### WRED_PROFILE ###
 
   Value Differences (2 items):
@@ -236,14 +251,17 @@ Identical Sections: 12
       Cluster A: {'green_min_threshold': '256000', 'green_max_threshold': '1024000', ...}
       Cluster B: {'green_min_threshold': '64000', 'green_max_threshold': '256000', ...}
 ```
+
 ⚠️ **Critical**: WRED thresholds differ - UEC vs RoCE mode mismatch
 
 ### Only in One Cluster
-```
+
+```text
   Only in Cluster A (3 items):
     - PFC_WD_TABLE|Ethernet256
     - PFC_WD_TABLE|Ethernet260
 ```
+
 ⚠️ **Config Drift**: Cluster A has PFC watchdog configured, Cluster B doesn't
 
 ## Exit Codes
@@ -256,18 +274,23 @@ Perfect for CI/CD pipelines to detect configuration drift.
 ## Common Use Cases
 
 ### ✅ Pre-Production Validation
+
 Ensure staging matches production before promoting changes
 
 ### ✅ UEC vs RoCE Verification
+
 Confirm UEC clusters have correct lossy settings
 
 ### ✅ Multi-Cluster Consistency
+
 Verify all leaf/spine switches have consistent QoS policies
 
 ### ✅ Configuration Auditing
+
 Track what changed after maintenance windows
 
 ### ✅ Troubleshooting Performance
+
 Identify misconfigurations causing packet drops
 
 ## Advanced Examples
@@ -277,7 +300,6 @@ Identify misconfigurations causing packet drops
 ```bash
 #!/bin/bash
 # compare_all_switches.sh
-
 CLUSTER_A="results/switch_config/cluster_a"
 CLUSTER_B="results/switch_config/cluster_b"
 OUTPUT_DIR="cluster_comparison_$(date +%Y%m%d)"
@@ -325,19 +347,25 @@ echo "</ul></body></html>" >> cluster_comparison_$(date +%Y%m%d)/index.html
 ## Troubleshooting
 
 ### Error: Config file not found
-```
+
+```text
 ERROR: Config file not found: results/switch_config/Rail1-L1/config_db.latest.json
 ```
+
 **Solution**: Run `ansible-playbook switch_config.yaml` first to export configs
 
 ### Error: Invalid JSON
-```
+
+```text
 ERROR: Invalid JSON in config.json: Expecting ',' delimiter: line 123
 ```
+
 **Solution**: CONFIG_DB may be corrupted - re-export with `config save -y`
 
 ### Empty Differences
+
 If sections show as identical but you expect differences:
+
 1. Check you're comparing the right files (`--list-sections`)
 2. Verify timestamps match your expected config state
 3. Use `--sections` to focus on specific areas

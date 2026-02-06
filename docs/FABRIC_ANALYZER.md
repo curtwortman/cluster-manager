@@ -66,7 +66,7 @@
 
 ### Class Structure
 
-```python
+```text
 FabricModel
 ├─ devices: dict          # Device inventory
 ├─ links: list            # All links
@@ -221,6 +221,7 @@ See [FABRIC_DISCOVERY.md - Configuration](FABRIC_DISCOVERY.md#configuration) for
 **Key Sections Used by Analyzer**:
 
 ```yaml
+
 validation_rules:
   global:
     transport_mode: uec          # Affects PFC validation
@@ -249,16 +250,20 @@ validation_rules:
 To customize validation behavior, edit `fabric_rules.yaml`:
 
 ```yaml
+
 # Example: Relax host balance tolerance
+
 rails:
   balance:
     allowed_host_counts: [3, 4, 5, 6]  # Allow wider range
 
 # Example: Change transport mode
+
 global:
   transport_mode: roce_lossless  # Require PFC
 
 # Example: Add host exceptions
+
 host_exceptions:
   maintenance-node-01: ignore     # Skip all checks
   flaky-node-02: warning          # Downgrade errors to warnings
@@ -271,6 +276,7 @@ host_exceptions:
 ### `fabric_validation.json` Schema
 
 ```json
+
 {
   "timestamp": "2026-01-10T12:00:00",
   "summary": {
@@ -351,6 +357,7 @@ python3 scripts/networking/fabric_analyzer.py \
 The analyzer is typically called as part of the `fabric_discovery.yaml` playbook:
 
 ```yaml
+
 - name: Execute Deep Dive Validation
   command: >
     python3 scripts/networking/fabric_analyzer.py
@@ -380,19 +387,23 @@ cat results/fabric_discovery/fabric_validation.json | jq '.summary'
 ### Programmatic Access
 
 ```python
+
 import json
 
 # Load validation results
+
 with open('results/fabric_discovery/fabric_validation.json') as f:
     validation = json.load(f)
 
 # Check for critical issues
+
 if validation['summary']['issues'] > 0:
     print(f"Found {validation['summary']['issues']} issues:")
     for issue in validation['issues']:
         print(f"  - {issue}")
 
 # Check rail health
+
 for rail, stats in validation['rail_stats'].items():
     efficiency = (stats['act'] / stats['exp'] * 100)
     print(f"{rail}: {efficiency:.1f}% ({stats['act']}/{stats['exp']})")

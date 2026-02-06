@@ -27,7 +27,7 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 
 #### 5-Stage CLOS Architecture
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────┐
 │                    SUPERSPINE (Tier 5)                       │
 │  Role: Global aggregation, shared ASN per layer              │
@@ -54,15 +54,16 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 
 #### Per-Tier Design Parameters
 
-| Tier | BGP ASN Model | Port Speeds | Oversubscription | ECMP Paths |
-|------|---------------|-------------|-------------------|------------|
-| **Leaf** | Unique ASN per leaf (e.g., 65001-65032) | Down: 100/200G, Up: 400G | 2:1 or non-blocking | 32-64 |
-| **Spine** | Shared ASN per pod (e.g., 65100) | 400G uniform | Non-blocking | 32-64 |
-| **Superspine** | Single ASN per layer (e.g., 65200) | 400G uniform | Non-blocking | 16-32 |
+| Tier           | BGP ASN Model                           | Port Speeds              | Oversubscription    | ECMP Paths |
+| -------------- | --------------------------------------- | ------------------------ | ------------------- | ---------- |
+| **Leaf**       | Unique ASN per leaf (e.g., 65001-65032) | Down: 100/200G, Up: 400G | 2:1 or non-blocking | 32-64      |
+| **Spine**      | Shared ASN per pod (e.g., 65100)        | 400G uniform             | Non-blocking        | 32-64      |
+| **Superspine** | Single ASN per layer (e.g., 65200)      | 400G uniform             | Non-blocking        | 16-32      |
 
 #### BGP/EVPN Underlay/Overlay Model
 
 **eBGP Underlay**:
+
 - Each leaf has a unique ASN (e.g., `65001`, `65002`, ...)
 - Spines share an ASN per pod (e.g., `65100`)
 - Superspines use a single ASN (e.g., `65200`)
@@ -70,6 +71,7 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 - Point-to-point /31 or /30 addressing on inter-switch links
 
 **EVPN Overlay** (if applicable):
+
 - iBGP EVPN sessions to route reflectors or eBGP EVPN over underlay
 - Type-2 (MAC/IP) and Type-5 (IP Prefix) routes for Layer 2/3 VPN services
 - VTEPs on leaves for tenant overlay networks
@@ -87,8 +89,10 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 #### Steps
 
 1. **Disable ZTP** (Zero Touch Provisioning):
+
    ```bash
    sudo config ztp disable
+
    ```
 
 2. **Create Golden Template**:
@@ -99,8 +103,10 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
      - NTP/DNS/Syslog servers
 
 3. **Deploy via Config Reload**:
+
    ```bash
    sudo config reload -y /path/to/config_db.json
+
    ```
 
 4. **Standardize Interface Naming**:
@@ -109,10 +115,12 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
    - Document breakout modes in templates (e.g., `1x400G`, `4x100G`)
 
 5. **Version Control**:
+
    ```bash
    # Store templates in Git
    git add config_templates/{leaf,spine,superspine}_base.json
    git commit -m "Initial golden configs per tier"
+
    ```
 
 ---
@@ -124,75 +132,81 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 #### Leaf Configuration Template
 
 **Responsibilities**:
+
 - Access-facing: VLANs, VRFs, EVPN VTEPs
 - eBGP sessions to all local spines
 - RoCE QoS ingress classification and PFC enablement
 
 **Template Components**:
+
 ```json
 {
-  "DEVICE_METADATA": {
-    "localhost": {
-      "hostname": "leaf-01-01",
-      "type": "ToRRouter",
-      "bgp_asn": "65001"
+    "DEVICE_METADATA": {
+        "localhost": {
+            "hostname": "leaf-01-01",
+            "type": "ToRRouter",
+            "bgp_asn": "65001"
+        }
+    },
+    "LOOPBACK_INTERFACE": {
+        "Loopback0|10.255.0.1/32": {}
+    },
+    "BGP_NEIGHBOR": {
+        "10.1.1.0": {
+            "asn": "65100",
+            "name": "spine-01-01"
+        }
+    },
+    "PFC_PRIORITY": {
+        "Ethernet0": {
+            "3": "on",
+            "4": "on"
+        }
     }
-  },
-  "LOOPBACK_INTERFACE": {
-    "Loopback0|10.255.0.1/32": {}
-  },
-  "BGP_NEIGHBOR": {
-    "10.1.1.0": {
-      "asn": "65100",
-      "name": "spine-01-01"
-    }
-  },
-  "PFC_PRIORITY": {
-    "Ethernet0": {
-      "3": "on",
-      "4": "on"
-    }
-  }
 }
 ```
 
 #### Spine Configuration Template
 
 **Responsibilities**:
+
 - Pure transit: No VLANs, no host-facing services
 - ECMP routing with dedicated loopbacks
 - eBGP to leaves (downlinks) and superspines (uplinks)
 
 **Template Components**:
+
 ```json
 {
-  "DEVICE_METADATA": {
-    "localhost": {
-      "hostname": "spine-01-01",
-      "type": "SpinRouter",
-      "bgp_asn": "65100"
+    "DEVICE_METADATA": {
+        "localhost": {
+            "hostname": "spine-01-01",
+            "type": "SpinRouter",
+            "bgp_asn": "65100"
+        }
+    },
+    "LOOPBACK_INTERFACE": {
+        "Loopback0|10.255.1.1/32": {}
+    },
+    "BGP_NEIGHBOR": {
+        "10.2.1.0": {
+            "asn": "65001",
+            "name": "leaf-01-01"
+        }
     }
-  },
-  "LOOPBACK_INTERFACE": {
-    "Loopback0|10.255.1.1/32": {}
-  },
-  "BGP_NEIGHBOR": {
-    "10.2.1.0": {
-      "asn": "65001",
-      "name": "leaf-01-01"
-    }
-  }
 }
 ```
 
 #### Superspine Configuration Template
 
 **Responsibilities**:
+
 - Aggregate spine pods
 - Single ASN per layer
 - No host traffic, pure inter-pod routing
 
 **Generate Role-Specific Templates**:
+
 - BGP neighbors with BFD
 - Interface descriptions: `"description": "to-spine-02-01-Ethernet4"`
 - Route-maps for traffic engineering (if needed)
@@ -226,43 +240,44 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 
 ```json
 {
-  "PFC_PRIORITY": {
-    "Ethernet0-508": {
-      "3": "on",
-      "4": "on"
+    "PFC_PRIORITY": {
+        "Ethernet0-508": {
+            "3": "on",
+            "4": "on"
+        }
+    },
+    "PFC_WD": {
+        "Ethernet0-508": {
+            "action": "drop",
+            "detection_time": "200",
+            "restoration_time": "400"
+        }
+    },
+    "BUFFER_PG": {
+        "Ethernet0|3-4": {
+            "profile": "pg_lossless_400g"
+        }
+    },
+    "BUFFER_PROFILE": {
+        "pg_lossless_400g": {
+            "pool": "ingress_lossless_pool",
+            "size": "1048576",
+            "dynamic_th": "0",
+            "xon": "18432",
+            "xoff": "184320"
+        }
+    },
+    "QUEUE": {
+        "Ethernet0|3": {
+            "scheduler": "scheduler.0",
+            "wred_profile": "ROCE"
+        }
     }
-  },
-  "PFC_WD": {
-    "Ethernet0-508": {
-      "action": "drop",
-      "detection_time": "200",
-      "restoration_time": "400"
-    }
-  },
-  "BUFFER_PG": {
-    "Ethernet0|3-4": {
-      "profile": "pg_lossless_400g"
-    }
-  },
-  "BUFFER_PROFILE": {
-    "pg_lossless_400g": {
-      "pool": "ingress_lossless_pool",
-      "size": "1048576",
-      "dynamic_th": "0",
-      "xon": "18432",
-      "xoff": "184320"
-    }
-  },
-  "QUEUE": {
-    "Ethernet0|3": {
-      "scheduler": "scheduler.0",
-      "wred_profile": "ROCE"
-    }
-  }
 }
 ```
 
 **Apply Fabric-Wide**:
+
 - Use Ansible templates to deploy identical QoS profiles to all leaves
 - Spines/Superspines: Match lossless behavior to avoid asymmetry
 
@@ -281,33 +296,36 @@ This guide provides a comprehensive handbook for diagnosing, validating, debuggi
 **Target**: Keep queue depth ≤ 1 RTT to minimize latency inflation.
 
 **Formula**:
+
 - `min_threshold` = **BDP × 0.25** (start marking early)
 - `max_threshold` = **BDP × 1.0** (aggressive marking)
 - `drop_probability` = **10-20%** (for excess traffic)
 
 **Example** (400G link, 10µs RTT):
+
 - BDP = `(10 × 10^-6 s) × (400 × 10^9 bps) / 8 / 1500 bytes ≈ 333 packets`
 - `min_threshold` = `256 packets` (round down)
 - `max_threshold` = `1024 packets` (4× min)
 - `drop_probability` = `20%`
 
-#### Config DB Implementation
+**Config DB Implementation:**
 
 ```json
 {
-  "WRED_PROFILE": {
-    "ROCE": {
-      "ecn": "ecn_green",
-      "green_drop_probability": "20",
-      "green_max_threshold": "1024",
-      "green_min_threshold": "256",
-      "wred_green_enable": "true"
+    "WRED_PROFILE": {
+        "ROCE": {
+            "ecn": "ecn_green",
+            "green_drop_probability": "20",
+            "green_max_threshold": "1024",
+            "green_min_threshold": "256",
+            "wred_green_enable": "true"
+        }
     }
-  }
 }
 ```
 
 **SONiC CLI Equivalent**:
+
 ```bash
 config qos wred-policy ROCE \
   --ecn green \
@@ -317,13 +335,16 @@ config qos wred-policy ROCE \
 ```
 
 **Apply to Queue 3 (RoCE)**:
+
 ```bash
 config queue wred Ethernet0-508 3 ROCE
 ```
 
 **Validation**:
+
 ```bash
 show qos wred-policy ROCE
+
 # Verify: min=256, max=1024, drop=20%, ecn=green
 ```
 
@@ -339,47 +360,51 @@ show qos wred-policy ROCE
 
 #### ARS Mode Selection
 
-| Mode | Use Case | Pros | Cons |
-|------|----------|------|------|
-| **fixed** | Static ECMP | Simple, predictable | No adaptation to congestion |
-| **packet-random** | Per-packet spray | Max entropy | Reordering issues |
-| **packet-quality** | Per-packet + quality | Better than random | Still reorders |
+| Mode                | Use Case             | Pros                     | Cons                            |
+| ------------------- | -------------------- | ------------------------ | ------------------------------- |
+| **fixed**           | Static ECMP          | Simple, predictable      | No adaptation to congestion     |
+| **packet-random**   | Per-packet spray     | Max entropy              | Reordering issues               |
+| **packet-quality**  | Per-packet + quality | Better than random       | Still reorders                  |
 | **flowlet-quality** | Flow-aware + quality | **Recommended for RoCE** | Requires flowlet timeout tuning |
 
 **Recommendation**: **`flowlet-quality`** for RoCE fabrics.
 
-#### Config DB Implementation
+**Config DB Implementation:**
 
 ```json
 {
-  "ARS": {
-    "global": {
-      "mode": "flowlet-quality",
-      "flowlet_timeout": "512"
+    "ARS": {
+        "global": {
+            "mode": "flowlet-quality",
+            "flowlet_timeout": "512"
+        }
+    },
+    "ARS_TABLE": {
+        "Ethernet0-508": {
+            "priority": "3,4",
+            "mode": "flowlet-quality"
+        }
     }
-  },
-  "ARS_TABLE": {
-    "Ethernet0-508": {
-      "priority": "3,4",
-      "mode": "flowlet-quality"
-    }
-  }
 }
 ```
 
 **SONiC CLI**:
+
 ```bash
 config ars mode flowlet-quality
 config ars flowlet-timeout 512
 ```
 
 **Bind to RoCE Queues Only**:
+
 - Apply ARS only on inter-switch fabrics (leaf↔spine, spine↔superspine)
 - **Do NOT** apply to host-facing ports (causes reordering on single flows)
 
 **Validation**:
+
 ```bash
 show ars
+
 # Expected: mode=flowlet-quality, flowlet_timeout=512
 ```
 
@@ -417,17 +442,17 @@ ansible-playbook switch_debug.yaml
 
 #### Pass/Fail SLOs
 
-| Check | SLO | Severity |
-|-------|-----|----------|
-| **Link Status** | All ports UP/UP | FAIL |
-| **BGP Sessions** | All neighbors Established | FAIL |
-| **ECMP Paths** | ≥32 paths per destination | WARN |
-| **PFC RX/TX** | 0 frames (no congestion) | FAIL |
-| **Queue Drops** | 0 drops on UC3/UC4 | FAIL |
-| **ECN Marks** | <1% of total packets | WARN |
-| **WRED Policy** | Matches target thresholds | FAIL |
-| **ARS Mode** | Configured as `flowlet-quality` | FAIL |
-| **Telemetry** | Service active | WARN |
+| Check            | SLO                             | Severity |
+| ---------------- | ------------------------------- | -------- |
+| **Link Status**  | All ports UP/UP                 | FAIL     |
+| **BGP Sessions** | All neighbors Established       | FAIL     |
+| **ECMP Paths**   | ≥32 paths per destination       | WARN     |
+| **PFC RX/TX**    | 0 frames (no congestion)        | FAIL     |
+| **Queue Drops**  | 0 drops on UC3/UC4              | FAIL     |
+| **ECN Marks**    | <1% of total packets            | WARN     |
+| **WRED Policy**  | Matches target thresholds       | FAIL     |
+| **ARS Mode**     | Configured as `flowlet-quality` | FAIL     |
+| **Telemetry**    | Service active                  | WARN     |
 
 #### Synthetic Load Testing
 
@@ -473,28 +498,31 @@ sudo systemctl start telemetry
 
 Configure gNMI/streaming telemetry to export:
 
-| Metric | Path | Purpose |
-|--------|------|---------|
-| **Interface Counters** | `/interfaces/interface[name=*]/state/counters` | RX/TX bytes, errors, drops |
-| **Queue Counters** | `/qos/queues/queue[name=*]/state` | Per-queue depth, drops |
-| **PFC Counters** | `/qos/interfaces/interface[id=*]/output/priority-groups` | PFC RX/TX frames |
-| **ECN Marks** | `/qos/interfaces/interface[id=*]/output/queues/queue[name=*]/state/ecn-marked-packets` | ECN marking rate |
-| **BGP Sessions** | `/network-instances/network-instance[name=*]/protocols/protocol[identifier=BGP]` | Session state, prefixes |
-| **CPU/Memory** | `/system/processes`, `/system/memory` | Health monitoring |
+| Metric                 | Path                                                                                   | Purpose                    |
+| ---------------------- | -------------------------------------------------------------------------------------- | -------------------------- |
+| **Interface Counters** | `/interfaces/interface[name=*]/state/counters`                                         | RX/TX bytes, errors, drops |
+| **Queue Counters**     | `/qos/queues/queue[name=*]/state`                                                      | Per-queue depth, drops     |
+| **PFC Counters**       | `/qos/interfaces/interface[id=*]/output/priority-groups`                               | PFC RX/TX frames           |
+| **ECN Marks**          | `/qos/interfaces/interface[id=*]/output/queues/queue[name=*]/state/ecn-marked-packets` | ECN marking rate           |
+| **BGP Sessions**       | `/network-instances/network-instance[name=*]/protocols/protocol[identifier=BGP]`       | Session state, prefixes    |
+| **CPU/Memory**         | `/system/processes`, `/system/memory`                                                  | Health monitoring          |
 
 #### Dashboard by Tier
 
 **Leaf Dashboard**:
+
 - Host-facing port utilization
 - PFC RX (backpressure from hosts)
 - ECN marking rate on UC3/UC4
 
 **Spine Dashboard**:
+
 - Transit utilization (leaf↔superspine)
 - Queue depth across all ports
 - BGP session count (should be constant)
 
 **Superspine Dashboard**:
+
 - Inter-pod traffic patterns
 - ECMP hash distribution
 - Any anomalies (drops, errors)
@@ -503,6 +531,7 @@ Configure gNMI/streaming telemetry to export:
 
 ```yaml
 # Example Prometheus alerting rules
+
 groups:
   - name: sonic_fabric
     rules:
@@ -533,7 +562,7 @@ groups:
 
 #### Ansible Role Structure
 
-```
+```text
 roles/
 ├── sonic_base/
 │   ├── tasks/
@@ -584,6 +613,7 @@ roles/
 #### Change Control Pipeline
 
 ```mermaid
+
 graph LR
     A[Edit Template in Git] --> B[Syntax Validation]
     B --> C[Virtual SONiC Test]
@@ -622,22 +652,23 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 
 ### Tool Matrix
 
-| Debug Phase | Primary Playbook | Key Checks | Tags |
-|-------------|------------------|------------|------|
-| **Physical Link** | `switch_debug.yaml` | Interface status, speed, zombie links | `phase1`, `physical` |
-| **Routing** | `switch_debug.yaml` | BGP sessions, ECMP paths | `phase2`, `routing` |
-| **Congestion** | `switch_debug.yaml` | PFC counters, queue drops | `phase3`, `congestion` |
-| **Signal Integrity** | `switch_debug.yaml` | FEC, transceiver DOM, errors | `phase4`, `si` |
-| **Optimization** | `switch_debug.yaml` | WRED, PFC, ARS validation | `phase5`, `optimization` |
-| **Host Diagnostics** | `nic_debug.yaml` | PCIe, RDMA state, ECN | All |
-| **Config Backup** | `switch_config.yaml` | Save running config to JSON | Default |
-| **Config Restore** | `switch_config.yaml` | Load configs (merge/replace) | `--tags load` |
+| Debug Phase          | Primary Playbook     | Key Checks                            | Tags                     |
+| -------------------- | -------------------- | ------------------------------------- | ------------------------ |
+| **Physical Link**    | `switch_debug.yaml`  | Interface status, speed, zombie links | `phase1`, `physical`     |
+| **Routing**          | `switch_debug.yaml`  | BGP sessions, ECMP paths              | `phase2`, `routing`      |
+| **Congestion**       | `switch_debug.yaml`  | PFC counters, queue drops             | `phase3`, `congestion`   |
+| **Signal Integrity** | `switch_debug.yaml`  | FEC, transceiver DOM, errors          | `phase4`, `si`           |
+| **Optimization**     | `switch_debug.yaml`  | WRED, PFC, ARS validation             | `phase5`, `optimization` |
+| **Host Diagnostics** | `nic_debug.yaml`     | PCIe, RDMA state, ECN                 | All                      |
+| **Config Backup**    | `switch_config.yaml` | Save running config to JSON           | Default                  |
+| **Config Restore**   | `switch_config.yaml` | Load configs (merge/replace)          | `--tags load`            |
 
 ### Phase 1: Physical & Data Link
 
 **Goal**: All links UP/UP at correct speed (400G).
 
 **Checks**:
+
 - Interface status (`show interfaces status`)
 - Transceiver presence (`show interfaces transceiver presence`)
 - Link flapping (`show interface counters -a | grep Down`)
@@ -649,6 +680,7 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 **Goal**: BGP sessions established, ECMP paths available.
 
 **Checks**:
+
 - BGP summary (`show ip bgp summary`)
 - Route table ECMP paths (`ip route show | grep nexthop`)
 - EVPN routes (if applicable)
@@ -660,6 +692,7 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 **Goal**: Zero PFC activity and queue drops under normal load.
 
 **Checks**:
+
 - PFC counters (`show pfc counters`)
 - Queue drops (`show queue counters`)
 - Interface error counters
@@ -671,6 +704,7 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 **Goal**: Zero RX/TX errors, FEC enabled.
 
 **Checks**:
+
 - Interface error counters (`show interface counters errors`)
 - FEC mode (`show interfaces status | grep FEC`)
 - Transceiver DOM (`show interfaces transceiver dom`)
@@ -682,6 +716,7 @@ ansible-playbook switch_debug.yaml --limit leaf-01-05
 **Goal**: Verify optimized QoS, WRED, PFC, and ARS settings.
 
 **Checks**:
+
 - WRED ROCE policy (`show qos wred-policy ROCE`)
 - PFC priorities and watchdog (`show pfc priority`)
 - ARS mode (`show ars`)

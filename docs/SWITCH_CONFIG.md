@@ -53,6 +53,7 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 **Command:** `config load -y <file>`
 
 **Behavior:**
+
 - ✅ Adds new configuration entries
 - ✅ Modifies existing entries if they differ
 - ✅ **Does NOT remove** existing configuration
@@ -60,6 +61,7 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 - ✅ Won't disrupt running services unless modified
 
 **Use Cases:**
+
 - Adding new interfaces, VLANs, or routes
 - Modifying specific configuration sections
 - Applying incremental changes
@@ -72,6 +74,7 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 **Command:** `config reload -y <file>`
 
 **Behavior:**
+
 - ⚠️ **Clears entire ConfigDB**
 - ⚠️ Loads only what is in the JSON file
 - ⚠️ **Can flap interfaces and protocols**
@@ -79,6 +82,7 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 - ⚠️ Complete configuration replacement
 
 **Use Cases:**
+
 - Disaster recovery
 - Factory reset to known-good config
 - Major configuration changes
@@ -98,6 +102,7 @@ SONiC stores its **running configuration** in Redis ConfigDB and the **startup c
 This section breaks down the configuration into logical steps, explaining **why** each command is used. This is useful for understanding the underlying CLI commands that the automation abstracts away.
 
 ### 1. System Configuration
+
 **Goal:** Define the identity of the switch and its management connectivity.
 
 ```bash
@@ -111,12 +116,12 @@ config system hostname Rail1-S1
 ```
 
 ### 2. Port Configuration
+
 **Goal:** Configure the high-speed data plane interfaces.
 **Context:** This configuration assumes 400G interfaces which require specific FEC settings.
 
 ```bash
 # Configure standard data port (Ethernet0)
-
 # 1. Set Speed
 # Why: Defines the link bandwidth. 400000 = 400 Gbps.
 config interface speed Ethernet0 400000
@@ -136,6 +141,7 @@ config interface startup Ethernet0
 ```
 
 ### 3. Interface & L3 Configuration
+
 **Goal:** Configure IP routing capabilities on the interfaces.
 **Context:** We use **BGP Unnumbered**, which relies on IPv6 Link-Local addresses instead of assigning static IPv4 addresses to every link.
 
@@ -147,6 +153,7 @@ config interface ipv6 enable link-local Ethernet0
 ```
 
 ### 4. BGP Configuration
+
 **Goal:** Establish dynamic routing to exchange reachability information.
 **Context:** Switch acts as a BGP speaker (ASN 65001) properly peering with neighbors.
 
@@ -174,6 +181,7 @@ vtysh -c "configure terminal
 ```
 
 ### 5. Buffer Configuration (RoCE/Lossless)
+
 **Goal:** Configure traffic classes to prevent packet loss for RDMA.
 **Context:** RoCEv2 requires a "lossless" network class which pauses traffic (PFC) instead of dropping it during congestion.
 
@@ -183,16 +191,18 @@ vtysh -c "configure terminal
 # 'lossless' pools are critical for absorbing bursts without drops.
 # config buffer pool add ingress_lossless_pool --type ingress --mode dynamic
 ```
-*Note: Buffer commands are highly hardware-specific and complex. Using the `config_db.json` import method is recommended for this section.*
+
+_Note: Buffer commands are highly hardware-specific and complex. Using the `config_db.json` import method is recommended for this section._
 
 ### 6. Step-by-Step Troubleshooting (Manual Config)
+
 If a step fails, verify the following:
 
-| Step | Common Failure | Debug Command |
-|------|----------------|---------------|
-| **Port** | Link stays down | `show interfaces transceiver presence` (Check optics) <br> `show interface status` (Check speed/fec match) |
-| **BGP** | Neighbor Idle | `show ip bgp summary` (Check state) <br> `ping6 <neighbor-link-local-ip>%Ethernet0` (Verify L3 connectivity) |
-| **RoCE** | PFC Drops | `show interface counters errors` (Check for overflows/drops) |
+| Step     | Common Failure  | Debug Command                                                                                                |
+| -------- | --------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Port** | Link stays down | `show interfaces transceiver presence` (Check optics) <br> `show interface status` (Check speed/fec match)   |
+| **BGP**  | Neighbor Idle   | `show ip bgp summary` (Check state) <br> `ping6 <neighbor-link-local-ip>%Ethernet0` (Verify L3 connectivity) |
+| **RoCE** | PFC Drops       | `show interface counters errors` (Check for overflows/drops)                                                 |
 
 ---
 
@@ -261,6 +271,7 @@ ansible-playbook switch_config.yaml --limit 'Rail1-*'
 ```
 
 **Output:**
+
 - JSON Backup: `./results/switch_config/<hostname>/config_db.<timestamp>.json`
 - **Reproduction Script:** `./results/switch_config/<hostname>/switch_config.sh` (Shell script to apply config via CLI)
 
@@ -288,37 +299,39 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 
 The `switch_config.yaml` playbook combines both export and load functionality in a single file:
 
-| Operation | Tags Required | Behavior | Safety |
-|-----------|---------------|----------|--------|
-| **Export** | None (default) | Backup ConfigDB to JSON | ✅ Always safe |
-| **Load** | `--tags load` | Restore from JSON backup | ⚠️ Requires explicit tag |
+| Operation  | Tags Required  | Behavior                 | Safety                   |
+| ---------- | -------------- | ------------------------ | ------------------------ |
+| **Export** | None (default) | Backup ConfigDB to JSON  | ✅ Always safe           |
+| **Load**   | `--tags load`  | Restore from JSON backup | ⚠️ Requires explicit tag |
 
 ### Design Rationale
 
 **Why export as default?**
+
 - Backups are safe to run anytime
 - Encourages frequent backups
 - No risk of accidentally changing switch config
 - Simpler command for most common operation
 
 **Why load requires explicit tag?**
+
 - Prevents accidental configuration changes
 - Makes intention explicit
 - Safer by design
 
 ### Tags
 
-| Tag | Behavior | Description |
-|-----|----------|-------------|
+| Tag    | Behavior             | Description                                          |
+| ------ | -------------------- | ---------------------------------------------------- |
 | (none) | **Export (default)** | Exports running ConfigDB to timestamped JSON backups |
-| `load` | **Load/Restore** | Loads configuration from backup files |
+| `load` | **Load/Restore**     | Loads configuration from backup files                |
 
 ### Variables (for load operations)
 
-| Variable | Default | Options | Description |
-|----------|---------|---------|-------------|
-| `config_action` | `merge` | `merge`, `replace` | Load mode: merge (safe) or replace (full reload) |
-| `config_file` | `config_db.latest.json` | Any exported config | Specific config to load |
+| Variable        | Default                 | Options             | Description                                      |
+| --------------- | ----------------------- | ------------------- | ------------------------------------------------ |
+| `config_action` | `merge`                 | `merge`, `replace`  | Load mode: merge (safe) or replace (full reload) |
+| `config_file`   | `config_db.latest.json` | Any exported config | Specific config to load                          |
 
 ---
 
@@ -327,16 +340,19 @@ The `switch_config.yaml` playbook combines both export and load functionality in
 ### Export Operations
 
 #### Export All Switches
+
 ```bash
 ansible-playbook switch_config.yaml
 ```
 
 #### Export Specific Switch
+
 ```bash
 ansible-playbook switch_config.yaml --limit Rail1-L1
 ```
 
 #### What Export Does
+
 1. Saves current running ConfigDB to `/etc/sonic/config_db.json` on switch
 2. Creates timestamped backup copy in `/home/admin/config_backups/`
 3. Fetches backup to control node: `./results/switch_config/<hostname>/config_db.<timestamp>.json`
@@ -346,6 +362,7 @@ ansible-playbook switch_config.yaml --limit Rail1-L1
 ### Load Operations
 
 #### Load Latest Config (Merge - Safe)
+
 ```bash
 ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
 ```
@@ -355,12 +372,14 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
 **🔒 AUTOMATIC PRE-LOAD BACKUP (Both Modes)**
 
 Before any load operation (merge or replace), the playbook automatically:
+
 1. Saves current running config to `/etc/sonic/config_db.json`
 2. Creates timestamped safety backup: `config_db.pre_load_backup.<timestamp>.json`
 3. Fetches it to control node for rollback if needed
 4. **This happens automatically - no extra steps required!**
 
 ##### Merge Mode (`config_action=merge`)
+
 1. **Creates automatic pre-load backup** (safety net)
 2. Uploads config file to switch
 3. Runs `config load -y <file>` - adds/modifies entries
@@ -368,6 +387,7 @@ Before any load operation (merge or replace), the playbook automatically:
 5. Generates verification report
 
 ##### Replace Mode (`config_action=replace`)
+
 1. **Creates automatic pre-load backup** (safety net)
 2. Uploads config file to switch
 3. Shows warning and 5-second pause
@@ -377,6 +397,7 @@ Before any load operation (merge or replace), the playbook automatically:
 7. Generates verification report with rollback instructions
 
 #### Load Verification Report
+
 Generated at: `./results/switch_config_loads/<hostname>/load_verification.<timestamp>.txt`
 
 ---
@@ -384,21 +405,24 @@ Generated at: `./results/switch_config_loads/<hostname>/load_verification.<times
 ## Common Workflows
 
 ### Daily Backup
+
 Schedule daily configuration exports:
+
 ```bash
 # Cron entry example: Daily at 2 AM
 0 2 * * * cd /path/to/scaleout-utils && ansible-playbook switch_config.yaml
 ```
 
 ### Pre-Change Backup
+
 Before making configuration changes:
+
 ```bash
 # 1. Export current config as backup
 ansible-playbook switch_config.yaml --limit Rail1-L1
 
 # 2. Make your changes manually or via other playbooks
 # ...
-
 # 3. If needed, rollback to previous config
 ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
   -e config_file=config_db.20251226_101500.json \
@@ -406,7 +430,9 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 ```
 
 ### Disaster Recovery
+
 Restore switch to last known-good configuration:
+
 ```bash
 # 1. Check available backups
 ls -lt ./results/switch_config/Rail1-L1/
@@ -418,7 +444,9 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1 \
 ```
 
 ### Golden Configuration Deployment
+
 Deploy standardized configuration to new switches:
+
 ```bash
 # 1. Export golden config from reference switch
 ansible-playbook switch_config.yaml --limit Rail1-L1
@@ -434,7 +462,9 @@ ansible-playbook switch_config.yaml --tags load --limit Rail2-L1 \
 ```
 
 ### Configuration Version Control
+
 Integrate with Git for version control:
+
 ```bash
 # 1. Export all switch configs
 ansible-playbook switch_config.yaml
@@ -468,24 +498,30 @@ This will create `config_db.json` and `switch_config.sh` files in each switch's 
 
 ### Usage
 
-1.  **Transfer** the script to the switch:
-    ```bash
-    scp results/switch_config/Rail1-L1/switch_config.sh admin@<switch-ip>:~
-    ```
-2.  **Execute** on the switch:
-    ```bash
-    ssh admin@<switch-ip>
-    chmod +x switch_config.sh
-    ./switch_config.sh
-    ```
+1. **Transfer** the script to the switch:
+
+   ```bash
+   scp results/switch_config/Rail1-L1/switch_config.sh admin@<switch-ip>:~
+
+   ```
+
+2. **Execute** on the switch:
+
+   ```bash
+   ssh admin@<switch-ip>
+   chmod +x switch_config.sh
+   ./switch_config.sh
+
+   ```
 
 ### Script Contents
 
 The generated script uses **optimized Bash loops** to maximize compactness and readability. It covers:
-*   **Port Configuration**: Groups ports by speed/MTU/FEC profiles.
-*   **IP Addresses**: Uses arrays for efficient interface IP assignment.
-*   **BGP**: Generates `vtysh` commands via a temporary file for fast execution.
-*   **Load Balancing**: Automatically sets `hashing-mode packet` (Quality/Spraying) if Adaptive Routing is detected.
+
+- **Port Configuration**: Groups ports by speed/MTU/FEC profiles.
+- **IP Addresses**: Uses arrays for efficient interface IP assignment.
+- **BGP**: Generates `vtysh` commands via a temporary file for fast execution.
+- **Load Balancing**: Automatically sets `hashing-mode packet` (Quality/Spraying) if Adaptive Routing is detected.
 
 #### Example Output (`switch_config.sh`)
 
@@ -518,6 +554,7 @@ cat <<EOF > $BGP_CFG
 configure terminal
 router bgp 65001
 EOF
+
 # Loop neighbors by peer-group
 for nbr in "${BGP_NEIGHBORS_SPINE[@]}"; do
    echo " neighbor interface $nbr" >> $BGP_CFG
@@ -530,7 +567,7 @@ sudo vtysh -f $BGP_CFG
 sudo config loadbalance hashing-mode packet
 ```
 
-This ensures complete visibility into exactly *what* commands are defining the switch state, bridging the gap between obscured JSON databases and human-readable CLI operations.
+This ensures complete visibility into exactly _what_ commands are defining the switch state, bridging the gap between obscured JSON databases and human-readable CLI operations.
 
 ---
 
@@ -539,14 +576,19 @@ This ensures complete visibility into exactly *what* commands are defining the s
 This workflow allows you to quickly clone a "Golden Configuration" from one switch to another using JSON files.
 
 ### 1. Export Golden Config
+
 First, grab the configuration from your source switch (e.g., `Rail1-S1`).
+
 ```bash
 ansible-playbook switch_config.yaml --limit Rail1-S1
+
 # Result: ./results/switch_config/Rail1-S1/config_db.latest.json
 ```
 
 ### 2. Prepare for Target Switch
+
 Copy the file to the target switch's directory (e.g., `Rail2-S1`).
+
 ```bash
 # Create directory if missing
 mkdir -p ./results/switch_config/Rail2-S1/
@@ -557,19 +599,24 @@ cp ./results/switch_config/Rail1-S1/config_db.latest.json \
 ```
 
 ### 3. Modify Unique Identifiers (Important!)
+
 You **must** edit the JSON file to change unique values before loading. Open `config_db.cloned.json` and change:
-*   `DEVICE_METADATA`: `hostname`, `mac` (if present, safe to remove `mac` to let HW detect it)
-*   `INTERFACE`: IP addresses
-*   `BGP_NEIGHBOR`: Neighbor IPs
+
+- `DEVICE_METADATA`: `hostname`, `mac` (if present, safe to remove `mac` to let HW detect it)
+- `INTERFACE`: IP addresses
+- `BGP_NEIGHBOR`: Neighbor IPs
 
 ### 4. Load to Target Switch
+
 Use the playbook to push the new config.
+
 ```bash
 ansible-playbook switch_config.yaml --tags load --limit Rail2-S1 \
   -e config_file=config_db.cloned.json \
   -e config_action=replace
 ```
-*Tip: Use `replace` mode for a clean clone. The playbook will automatically backup the previous state for safety.*
+
+_Tip: Use `replace` mode for a clean clone. The playbook will automatically backup the previous state for safety._
 
 ---
 
@@ -584,31 +631,40 @@ There are two distinct profiles for high-performance networks: **RoCEv2** (Lossl
 This profile guarantees zero packet loss for traditional RoCEv2 workloads using precise buffer sizing.
 
 #### Buffer Profiles with Exact Sizing
+
 ```bash
 config buffer profile add roce_lossless \
   --pool egress_lossless_pool \
   --size 1383500 \
   --xoff 66272
 ```
+
 **Why these values**:
-*   **1.38MB static headroom**: Calculated to absorb 400G microbursts without dropping packets.
-*   **XOFF 66KB**: Triggers PFC early enough to account for round-trip time and processing latency [Ref: file:18].
+
+- **1.38MB static headroom**: Calculated to absorb 400G microbursts without dropping packets.
+- **XOFF 66KB**: Triggers PFC early enough to account for round-trip time and processing latency [Ref: file:18].
 
 #### ECN Aggressive Marking
+
 ```bash
 config qosmap pfc priority 3 ecn 3
 config buffer ecn --green-threshold-kb 20 --yellow-threshold-kb 200
 ```
+
 **Tuning Strategy**:
-*   **Green=20KB**: Start marking immediately to signal minor congestion.
-*   **Yellow=200KB**: Stronger signaling before PFC is triggered.
+
+- **Green=20KB**: Start marking immediately to signal minor congestion.
+- **Yellow=200KB**: Stronger signaling before PFC is triggered.
 
 #### PFC Watchdog (Critical)
+
 ```bash
 config pfc watchdog Ethernet0 3 30 # 30s timeout, pri 3
 ```
+
 **Purpose**: Prevents "deadlock storms" where a stuck NIC pauses the entire fabric.
 **Verification**:
+
 ```bash
 show pfcdynamiccounters # PFC frames <100/sec healthy
 show queuing qoccupancy # No spills on lossless pool
@@ -623,25 +679,30 @@ show queuing qoccupancy # No spills on lossless pool
 This profile optimizes for Ultra Ethernet Transport (UEC), prioritizing link utilization over zero-loss.
 
 #### Disable PFC Completely
+
 ```bash
 config interface pfc Ethernet0 off  # No pauses
 config pfc watchdog Ethernet0 off
 ```
 
 #### Enable Packet Spraying (DLB)
+
 ```bash
 config loadbalance hashing-mode packet  # Per-packet ECMP
 config dynamicloadbalance enable        # DLB groups
 ```
+
 **Impact**: Utilization typically jumps **3x** compared to flow-hashing. Receiving NICs must handle out-of-order packets.
 
 #### Dynamic Buffers (No Headroom)
+
 ```bash
 config buffer pool add ingress_lossy --type ingress --mode dynamic_shared
 config buffer profile add uec_lossy --pool ingress_lossy --size 0
 ```
 
 **Verification**:
+
 ```bash
 show loadbalance hash  # Packet mode active
 show queuing drops     # <0.01% drops healthy for UEC
@@ -652,19 +713,20 @@ show queuing drops     # <0.01% drops healthy for UEC
 ### Optimization Validation Suite
 
 #### One-liner Health Check
+
 ```bash
 sonic-cli "show pfcdynamiccounters; show queuing qoccupancy; show loadbalance hash; show interface errors"
 ```
 
 #### Expected Metrics Matrix
 
-| Metric | RoCEv2 (Lossless) | UEC (LossySpray) |
-| :--- | :--- | :--- |
-| **PFC TX** | < 100/sec | 0 (Disabled) |
-| **Buffer Usage** | < 5% XOFF | N/A |
-| **ECN Marking** | Low (<1%) | > 10% (Path selection) |
-| **Drops** | **0** (Critical) | < 9216 pkts/sec |
-| **Load Bal** | Static Hash | Dynamic Spray |
+| Metric           | RoCEv2 (Lossless) | UEC (LossySpray)       |
+| :--------------- | :---------------- | :--------------------- |
+| **PFC TX**       | < 100/sec         | 0 (Disabled)           |
+| **Buffer Usage** | < 5% XOFF         | N/A                    |
+| **ECN Marking**  | Low (<1%)         | > 10% (Path selection) |
+| **Drops**        | **0** (Critical)  | < 9216 pkts/sec        |
+| **Load Bal**     | Static Hash       | Dynamic Spray          |
 
 ---
 
@@ -672,14 +734,14 @@ sonic-cli "show pfcdynamiccounters; show queuing qoccupancy; show loadbalance ha
 
 Use this table to align settings across your topology.
 
-| Feature → Role ↓ | Leaf (RoCE/UEC) | Spine (RoCE) | Spine (UEC) | Superspine |
-| :--- | :--- | :--- | :--- | :--- |
-| **PFC** | Pri3 ON (RoCE) / OFF (UEC) | Pri3 ON | OFF | OFF |
-| **ECN Threshold** | 20KB / 200KB | 50KB / 500KB | N/A | N/A |
-| **Buffer Headroom** | 1.38MB static | 512KB static | Dynamic | Dynamic |
-| **Load Balance** | Flow ECMP (RoCE) / Packet DLB (UEC) | Flow ECMP | Packet DLB | Packet DLB |
-| **MTU** | 9100 | 9216 | 9216 | 9216 |
-| **PFC Watchdog** | 30s (RoCE only) | 60s | OFF | OFF |
+| Feature → Role ↓    | Leaf (RoCE/UEC)                     | Spine (RoCE) | Spine (UEC) | Superspine |
+| :------------------ | :---------------------------------- | :----------- | :---------- | :--------- |
+| **PFC**             | Pri3 ON (RoCE) / OFF (UEC)          | Pri3 ON      | OFF         | OFF        |
+| **ECN Threshold**   | 20KB / 200KB                        | 50KB / 500KB | N/A         | N/A        |
+| **Buffer Headroom** | 1.38MB static                       | 512KB static | Dynamic     | Dynamic    |
+| **Load Balance**    | Flow ECMP (RoCE) / Packet DLB (UEC) | Flow ECMP    | Packet DLB  | Packet DLB |
+| **MTU**             | 9100                                | 9216         | 9216        | 9216       |
+| **PFC Watchdog**    | 30s (RoCE only)                     | 60s          | OFF         | OFF        |
 
 ---
 
@@ -688,7 +750,9 @@ Use this table to align settings across your topology.
 ### Automated Verification
 
 The playbook automatically generates a verification report with pre/post snapshots at:
+
 ```
+
 ./results/switch_config_loads/<hostname>/load_verification.<timestamp>.txt
 ```
 
@@ -697,6 +761,7 @@ The playbook automatically generates a verification report with pre/post snapsho
 After loading a configuration (especially in replace mode), verify:
 
 #### 1. Interface Status
+
 ```bash
 ssh admin@<switch-ip>
 show interface status
@@ -704,24 +769,28 @@ show interface counters errors
 ```
 
 #### 2. BGP Status
+
 ```bash
 vtysh -c 'show ip bgp summary'
 vtysh -c 'show ip bgp neighbors'
 ```
 
 #### 3. Routes
+
 ```bash
 show ip route
 ip route show
 ```
 
 #### 4. LLDP Topology
+
 ```bash
 show lldp neighbors
 show lldp table
 ```
 
 #### 5. Check for Errors
+
 ```bash
 dmesg | tail -50
 show logging | tail -50
@@ -733,20 +802,20 @@ show logging | tail -50
 
 ### On Control Node (Ansible Controller)
 
-| Location | Description |
-|----------|-------------|
-| `./results/switch_config/<hostname>/` | Exported configuration backups |
-| `./results/switch_config/<hostname>/config_db.latest.json` | Symlink to most recent backup |
+| Location                                                                        | Description                          |
+| ------------------------------------------------------------------------------- | ------------------------------------ |
+| `./results/switch_config/<hostname>/`                                           | Exported configuration backups       |
+| `./results/switch_config/<hostname>/config_db.latest.json`                      | Symlink to most recent backup        |
 | `./results/switch_config/<hostname>/config_db.pre_load_backup.<timestamp>.json` | **Automatic pre-load safety backup** |
-| `./results/switch_config_loads/<hostname>/` | Load verification reports |
+| `./results/switch_config_loads/<hostname>/`                                     | Load verification reports            |
 
 ### On Switch
 
-| Location | Description |
-|----------|-------------|
-| `/etc/sonic/config_db.json` | Running configuration (in Redis ConfigDB) |
+| Location                      | Description                                            |
+| ----------------------------- | ------------------------------------------------------ |
+| `/etc/sonic/config_db.json`   | Running configuration (in Redis ConfigDB)              |
 | `/home/admin/config_backups/` | Export backup staging area (includes pre-load backups) |
-| `/home/admin/config_restore/` | Restore file staging area |
+| `/home/admin/config_restore/` | Restore file staging area                              |
 
 ---
 
@@ -800,34 +869,40 @@ show logging | tail -50
 
 Use `switch_debug.yaml` to generate the summary log. Match the warnings below to solutions.
 
-| Error / Warning (Log) | Probable Cause | Solution |
-| :--- | :--- | :--- |
-| **PFC Watchdog Drops** | Congestion Spreading (RoCE) | 1. Verify PFC is **ENABLED** on Priority 3/4.<br>2. Check for "parking lot" victims (slow receivers).<br>3. Tune ECN thresholds lower (e.g., 20KB/200KB). |
-| **UEC Queue Health (High Drops)** | Transport Retransmits (UEC) | 1. **Normal behavior** for Lossy networks (if app performance is OK).<br>2. If performance is low, check **Packet Spraying** (DLB) configuration.<br>3. Verify NICs are handling out-of-order packets correctly. |
-| **Buffer ... "sizing mismatch"** | Wrong Buffer Profile | 1. **Critical**: Ensure `ingress_lossless_pool` (RoCE) or `ingress_lossy_pool` (UEC) matches your workload.<br>2. RoCE needs **Headroom** defined; UEC does not. |
-| **DLB Spray Health: "No DLB groups"** | Load Balancing Failure | 1. Enable DLB (Dynamic Load Balancing) for UEC.<br>2. Verify ECMP is set to packet-based, not flow-based hashing. |
-| **Link Flapping / CRC Errors** | Physical Layer Issue | 1. Clean/Replace fiber cables.<br>2. Check for "Firecode" FEC (switch to **RS-FEC**).<br>3. Check Transceiver power levels (`show interfaces transceiver eeprom`). |
+| Error / Warning (Log)                 | Probable Cause              | Solution                                                                                                                                                                                                         |
+| :------------------------------------ | :-------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PFC Watchdog Drops**                | Congestion Spreading (RoCE) | 1. Verify PFC is **ENABLED** on Priority 3/4.<br>2. Check for "parking lot" victims (slow receivers).<br>3. Tune ECN thresholds lower (e.g., 20KB/200KB).                                                        |
+| **UEC Queue Health (High Drops)**     | Transport Retransmits (UEC) | 1. **Normal behavior** for Lossy networks (if app performance is OK).<br>2. If performance is low, check **Packet Spraying** (DLB) configuration.<br>3. Verify NICs are handling out-of-order packets correctly. |
+| **Buffer ... "sizing mismatch"**      | Wrong Buffer Profile        | 1. **Critical**: Ensure `ingress_lossless_pool` (RoCE) or `ingress_lossy_pool` (UEC) matches your workload.<br>2. RoCE needs **Headroom** defined; UEC does not.                                                 |
+| **DLB Spray Health: "No DLB groups"** | Load Balancing Failure      | 1. Enable DLB (Dynamic Load Balancing) for UEC.<br>2. Verify ECMP is set to packet-based, not flow-based hashing.                                                                                                |
+| **Link Flapping / CRC Errors**        | Physical Layer Issue        | 1. Clean/Replace fiber cables.<br>2. Check for "Firecode" FEC (switch to **RS-FEC**).<br>3. Check Transceiver power levels (`show interfaces transceiver eeprom`).                                               |
 
 ### General Troubleshooting Steps
 
 ### Config file not found
+
 **Error:** `Configuration file not found ...`
 **Solution:** Run export first: `ansible-playbook switch_config.yaml --limit <hostname>`
 
 ### Replace mode stuck/slow
+
 **Issue:** `config reload` takes > 5 mins.
 **Solution:** Common with large ACL/Route tables. Increase ansible `async` timeout or run manually via `screen`/`tmux`.
 
 ### Interfaces still down after reload
+
 **Issue:** PHY link down.
 **Solution:**
+
 1. Check `show interface status` for "Admin Down".
 2. Verify `config interface startup <intf>`.
 3. Check compatible FEC settings (RS vs Firecode).
 
 ### BGP neighbors not establishing
+
 **Issue:** State = Active/Connect (not Established).
 **Solution:**
+
 1. Check connectivity: `ping6 <neighbor-link-local-ip>%<interface>`.
 2. Verify ASN match: `show ip bgp summary`.
 3. Check mismatched capabilities (Extended Next Hop).
