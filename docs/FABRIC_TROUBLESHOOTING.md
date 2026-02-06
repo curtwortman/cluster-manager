@@ -3092,8 +3092,8 @@ pool rack42-pool {
 ```
 
 **Automated Validation Script (Deploy once fixed)**:
-```python
 
+```python
 # validate_ip_alignment.py - run daily from fabric_analyzer
 #!/usr/bin/env python3
 import subprocess, re
@@ -3116,7 +3116,6 @@ def check_host_alignment(host):
 **Prevent Recurrence** (Ansible Inventory Best Practice):
 
 ```text
-
 # inventory/rack42.yml
 
 all:

@@ -293,7 +293,7 @@
               - show ip bgp summary
               - show interface status
               - show interface counters
-              - show interface transceiver details
+              - show interfaces transceiver detail
           register: ios_extended_out
           ignore_errors: yes
 

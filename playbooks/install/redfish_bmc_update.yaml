@@ -29,6 +29,13 @@
 #   bmc_update       - Tasks that upload and verify BMC firmware update
 #   bmc_reset        - BMC reset tasks
 #   power_check      - Validate power supply health status
+#   bmc_time         - Get current BMC time
+#   bmc_time_set     - Set BMC time to controller time
+#   manager_nic      - Get BMC Manager NIC info
+#   set_manager_nic  - Set BMC Manager NIC IP (requires vars)
+#   bmc_graceful_reset - Perform a graceful BMC reset
+#   inventory        - Collect and save full firmware inventory
+#   bkc              - Get current firmware bundle info (BKC)
 #
 # Requirements:
 #   - Python 3 and requests library on control node
@@ -64,6 +71,7 @@
     bmc_target_version: "01.06.00.02"
     bmc_firmware_file: "../../firmware/BMC_H14AST2600-ROT20-D601MS_20251219_01.06.00.02_STDsp.bin"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/bmc_update"
+    inventory_savefile: "{{ local_results_dir }}/inventory-{{ inventory_hostname }}.json"
     system_id: "1"
 
   tasks:
@@ -96,6 +104,79 @@
       until: auth_response.status == 200
       failed_when: auth_response.status != 200
       tags: always
+
+    ### ----------------------------------------------------------
+    ### FIRMWARE INVENTORY & BKC
+    ### ----------------------------------------------------------
+    - name: Query Firmware Inventory Collection
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_inventory
+      tags: inventory
+
+    - name: Display firmware inventory on stdout
+      debug:
+        msg: "{{ firmware_inventory }}"
+      tags: inventory
+
+    - name: Get detailed firmware info for each member
+      uri:
+        url: "{{ redfish_base_url }}{{ item['@odata.id'] }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_member_details
+      loop: "{{ firmware_inventory.json.Members }}"
+      loop_control:
+        label: "{{ item['@odata.id'] }}"
+      tags: inventory
+
+    - name: Ensure results directory exists
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      delegate_to: localhost
+      tags: inventory
+
+    - name: Save Redfish firmware inventory to local file
+      copy:
+        dest: "{{ inventory_savefile }}"
+        content: "{{ firmware_member_details.results | map(attribute='json') | list | to_nice_json }}"
+      delegate_to: localhost
+      tags: inventory
+
+    - name: Get current firmware bundle info (BKC)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: firmware_status
+      tags: bkc
+
+    - name: Dump firmware bundle info (BKC)
+      debug:
+        var: firmware_status.json
+      tags: bkc
 
     ### ----------------------------------------------------------
     ### SYSTEM VALIDATION
@@ -141,6 +222,129 @@
         (power_response.json.PowerSupplies | selectattr('Status.Health', '!=', 'OK') | list | length) >
         (power_response.json.PowerSupplies | length / 2)
       tags: power_check
+
+    ### ----------------------------------------------------------
+    ### BMC CONFIGURATION & MAINTENANCE
+    ### ----------------------------------------------------------
+
+    # --- BMC Time ---
+    - name: Get BMC time (Redfish Manager)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: bmc_time_response
+      tags: bmc_time
+
+    - name: Show current BMC time value
+      debug:
+        msg: |
+          BMC Manager reported time: {{ bmc_time_response.json.DateTime | default('N/A') }}
+          Time zone offset: {{ bmc_time_response.json.DateTimeLocalOffset | default('N/A') }}
+      tags: bmc_time
+
+    - name: Set current date/time on BMC Manager (Redfish)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers:
+          Content-Type: "application/json"
+        body:
+          DateTime: "{{ lookup('pipe', 'date -u +\"%Y-%m-%dT%H:%M:%SZ\"') }}"
+          DateTimeLocalOffset: "+00:00"
+        body_format: json
+        status_code: 200
+        timeout: 30
+      when: ansible_run_tags is defined and 'bmc_time_set' in ansible_run_tags
+      tags: bmc_time_set
+
+    # --- Manager NIC ---
+    - name: Get Manager NIC info (Redfish)
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1/EthernetInterfaces"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: eth_interfaces
+      tags: manager_nic
+
+    - name: Gather and show NIC IP addresses
+      uri:
+        url: "{{ redfish_base_url }}{{ item['@odata.id'] }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      loop: "{{ eth_interfaces.json.Members }}"
+      register: eth_detail
+      tags: manager_nic
+
+    - name: Display all Manager NIC IP addresses
+      debug:
+        msg: |
+          {% for detail in eth_detail.results %}
+          Interface: {{ detail.json.Id }} IP: {{ detail.json.IPv4Addresses | map(attribute='Address') | list | join(', ') }}
+          {% endfor %}
+      tags: manager_nic
+
+    - name: Set/Change Manager NIC IP address
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Managers/1/EthernetInterfaces/{{ manager_nic_id }}"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Content-Type: "application/json" }
+        body: |
+          {
+            "IPv4Addresses": [
+              {
+                "Address": "{{ new_ip_address }}",
+                "SubnetMask": "{{ new_subnic_mask }}",
+                "Gateway": "{{ new_gateway }}"
+              }
+            ]
+          }
+        status_code: 200
+      when: ansible_run_tags is defined and 'set_manager_nic' in ansible_run_tags
+      tags: set_manager_nic
+
+    # --- Graceful BMC Reset ---
+    - name: Reset BMC (Manager) gracefully and wait for it to come back
+      community.general.redfish_command:
+        baseuri: "{{ redfish_base_url }}"
+        username: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        validate_certs: no
+        category: Manager
+        command: GracefulRestart
+        resource_id: BMC
+        wait: true
+        wait_timeout: 300   # Wait up to 5 minutes for BMC to recover
+        wait_delay: 10      # Poll every 10 seconds
+      register: bmc_reset_result
+      when: ansible_run_tags is defined and 'bmc_graceful_reset' in ansible_run_tags
+      tags: bmc_graceful_reset
 
     ### ----------------------------------------------------------
     ### BMC FIRMWARE UPDATE

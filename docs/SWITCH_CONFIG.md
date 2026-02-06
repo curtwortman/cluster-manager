@@ -369,7 +369,7 @@ ansible-playbook switch_config.yaml --tags load --limit Rail1-L1
 
 #### What Load Does
 
-**🔒 AUTOMATIC PRE-LOAD BACKUP (Both Modes)**
+##### AUTOMATIC PRE-LOAD BACKUP (Both Modes)
 
 Before any load operation (merge or replace), the playbook automatically:
 
@@ -626,11 +626,11 @@ There are two distinct profiles for high-performance networks: **RoCEv2** (Lossl
 
 ### Advanced RoCEv2 Optimization (Lossless Fabric)
 
-**Tomahawk 5 Specific Tuning**
+#### Tomahawk 5 Specific Tuning
 
 This profile guarantees zero packet loss for traditional RoCEv2 workloads using precise buffer sizing.
 
-#### Buffer Profiles with Exact Sizing
+##### Buffer Profiles with Exact Sizing
 
 ```bash
 config buffer profile add roce_lossless \
@@ -639,7 +639,7 @@ config buffer profile add roce_lossless \
   --xoff 66272
 ```
 
-**Why these values**:
+##### Why these values
 
 - **1.38MB static headroom**: Calculated to absorb 400G microbursts without dropping packets.
 - **XOFF 66KB**: Triggers PFC early enough to account for round-trip time and processing latency [Ref: file:18].
@@ -674,18 +674,18 @@ show queuing qoccupancy # No spills on lossless pool
 
 ### UEC LossySpray Optimization (Packet-Based)
 
-**Tomahawk 5 DLB Tuning**
+#### Tomahawk 5 DLB Tuning
 
 This profile optimizes for Ultra Ethernet Transport (UEC), prioritizing link utilization over zero-loss.
 
-#### Disable PFC Completely
+##### Disable PFC Completely
 
 ```bash
 config interface pfc Ethernet0 off  # No pauses
 config pfc watchdog Ethernet0 off
 ```
 
-#### Enable Packet Spraying (DLB)
+##### Enable Packet Spraying (DLB)
 
 ```bash
 config loadbalance hashing-mode packet  # Per-packet ECMP
@@ -694,7 +694,7 @@ config dynamicloadbalance enable        # DLB groups
 
 **Impact**: Utilization typically jumps **3x** compared to flow-hashing. Receiving NICs must handle out-of-order packets.
 
-#### Dynamic Buffers (No Headroom)
+##### Dynamic Buffers (No Headroom)
 
 ```bash
 config buffer pool add ingress_lossy --type ingress --mode dynamic_shared
@@ -751,8 +751,7 @@ Use this table to align settings across your topology.
 
 The playbook automatically generates a verification report with pre/post snapshots at:
 
-```
-
+```text
 ./results/switch_config_loads/<hostname>/load_verification.<timestamp>.txt
 ```
 

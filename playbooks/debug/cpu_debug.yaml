@@ -13,11 +13,13 @@
 #   ansible-playbook cpu_debug.yaml --tags stress      # Include thermal stress test
 #
 # Available Tags:
-#   phase1    : Software Stack (Tools, Libraries, Instruct Sets)
-#   phase2    : CPU Tuning (Governor, SMT, C-States, Prefetcher, cTDP)
-#   phase3    : Memory & NUMA (Channels, Balancing, THP, Topology, Bandwidth)
-#   phase4    : I/O & Connectivity (PCIe Locality, IOMMU, Relaxed Ordering)
-#   phase5    : Performance & Stability (Sysbench, MCE logs)
+#   phase1    : Redfish Consistency Checks (BIOS, BMC, BKC)
+#   phase2    : Boot Configuration (GRUB Consistency)
+#   phase3    : Software Stack (Tools, Libraries, Instruct Sets)
+#   phase4    : CPU Tuning (Governor, SMT, C-States, Prefetcher, cTDP)
+#   phase5    : Memory & NUMA (Channels, Balancing, THP, Topology, Bandwidth)
+#   phase6    : I/O & Connectivity (PCIe Locality, IOMMU, Relaxed Ordering)
+#   phase7    : Performance & Stability (Sysbench, MCE logs)
 #   benchmark : OPTIONAL - STREAM memory bandwidth test (requires compilation)
 #   stress    : OPTIONAL - 5-minute thermal stress test (disruptive, requires stress-ng)
 #   always    : Mandatory setup steps
@@ -83,11 +85,145 @@
 
   tasks:
     # ==========================================
-    # Phase 1: Software Stack & Dependencies
+    # Phase 1: Redfish Consistency Checks
     # ==========================================
-    - name: "[Phase 1] Check Required Tools"
+    - name: "[Phase 1] Redfish Consistency Check"
       shell: |
-        echo -e "\n--- [Phase 1] Tool Availability ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 1] Redfish Consistency ---" >> {{ detail_log }}
+        RESULTS_DIR="{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/redfish_info"
+        echo "Using results dir: $RESULTS_DIR" >> {{ detail_log }}
+
+        # Run the compare script from redfish_info logic
+        # We assume data collection (redfish_info.yaml) has run previously
+        # Ideally, we should trigger collection if data is stale, but for now we analyze existing.
+
+        SCRIPT="{{ playbook_dir }}/../../scripts/monitor/redfish_compare.py"
+
+        if [ ! -f "$SCRIPT" ]; then
+             echo "SKIP - Compare script missing" | tee -a {{ detail_log }}
+             echo "RF_SKIP"
+             exit 0
+        fi
+
+        # Run script and capture
+        OUTPUT=$($SCRIPT "$RESULTS_DIR" 2>&1)
+        echo "$OUTPUT" >> {{ detail_log }}
+
+        # Parse Output for distinct checks
+        if echo "$OUTPUT" | grep -q "Comparison: BIOS Version"; then
+             if echo "$OUTPUT" | grep -A 5 "Comparison: BIOS Version" | grep -q "INCONSISTENT"; then
+                 echo "BIOS_VER_FAIL"
+             else
+                 echo "BIOS_VER_PASS"
+             fi
+        fi
+
+        if echo "$OUTPUT" | grep -q "Comparison: BMC Version"; then
+             if echo "$OUTPUT" | grep -A 5 "Comparison: BMC Version" | grep -q "INCONSISTENT"; then
+                 echo "BMC_VER_FAIL"
+             else
+                 echo "BMC_VER_PASS"
+             fi
+        fi
+
+        if echo "$OUTPUT" | grep -q "Comparison: BKC Bundle"; then
+             if echo "$OUTPUT" | grep -A 5 "Comparison: BKC Bundle" | grep -q "INCONSISTENT"; then
+                 echo "BKC_VER_FAIL"
+             elif echo "$OUTPUT" | grep -A 5 "Comparison: BKC Bundle" | grep -q "FAILED"; then
+                 echo "BKC_VER_FAIL"
+             else
+                 echo "BKC_VER_PASS"
+             fi
+        fi
+
+        if echo "$OUTPUT" | grep -q "Comparison: BIOS Configuration"; then
+             if echo "$OUTPUT" | grep -A 5 "Comparison: BIOS Configuration" | grep -q "INCONSISTENT"; then
+                 echo "BIOS_CFG_FAIL"
+             elif echo "$OUTPUT" | grep -A 5 "Comparison: BIOS Configuration" | grep -q "FAILED"; then
+                 echo "BIOS_CFG_FAIL"
+             else
+                 echo "BIOS_CFG_PASS"
+             fi
+        fi
+      register: rf_check
+      delegate_to: localhost
+      run_once: true
+      tags: [phase1]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 1] Update Summary (Redfish)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary +
+          ['Phase 1: BIOS Version: ' + ('FAIL - Inconsistent BIOS versions found' if 'BIOS_VER_FAIL' in rf_check.stdout else ('PASS - Consistent across cluster' if 'BIOS_VER_PASS' in rf_check.stdout else 'SKIP - Check skipped'))] +
+          ['Phase 1: BMC Version: ' + ('FAIL - Inconsistent BMC versions found' if 'BMC_VER_FAIL' in rf_check.stdout else ('PASS - Consistent across cluster' if 'BMC_VER_PASS' in rf_check.stdout else 'SKIP - Check skipped'))] +
+          ['Phase 1: BKC Bundle: ' + ('FAIL - Inconsistent/Unknown BKC status' if 'BKC_VER_FAIL' in rf_check.stdout else ('PASS - Consistent across cluster' if 'BKC_VER_PASS' in rf_check.stdout else 'SKIP - Check skipped'))] +
+          ['Phase 1: BIOS Settings: ' + ('FAIL - Inconsistent BIOS settings detected' if 'BIOS_CFG_FAIL' in rf_check.stdout else ('PASS - Consistent across cluster' if 'BIOS_CFG_PASS' in rf_check.stdout else 'SKIP - Check skipped'))]
+          }}"
+      run_once: true
+      tags: [phase1]
+
+    # ==========================================
+    # Phase 2: Boot Configuration Tests
+    # ==========================================
+    - name: "[Phase 2] Compute GRUB Configuration Checksum"
+      shell: |
+        echo -e "\n--- [Phase 2] GRUB Consistency Check ---" >> {{ detail_log }}
+        CMD="md5sum /boot/grub/grub.cfg"
+        echo "CMD: $CMD" >> {{ detail_log }}
+        echo "EXPECT: Checksum should be identical across all nodes" >> {{ detail_log }}
+
+        if [ -f /boot/grub/grub.cfg ]; then
+            sum=$($CMD | awk '{print $1}')
+            echo "Local Checksum: $sum" >> {{ detail_log }}
+            echo "$sum"
+        else
+            echo "FAIL - Grub config missing" >> {{ detail_log }}
+            echo "GRUB_MISSING"
+        fi
+      register: grub_checksum
+      tags: [phase2]
+      changed_when: false
+      failed_when: false
+
+    - name: "[Phase 2] Compare GRUB Checksums"
+      vars:
+        ref_host: "{{ groups['node_servers'][0] }}"
+        ref_sum: "{{ hostvars[ref_host]['grub_checksum'].stdout | default('UNKNOWN') }}"
+      shell: |
+        my_sum="{{ grub_checksum.stdout }}"
+        ref_sum="{{ ref_sum }}"
+
+        if [ "$my_sum" == "GRUB_MISSING" ]; then
+             echo "GRUB_FAIL"
+        elif [ "$ref_sum" == "UNKNOWN" ] || [ "$ref_sum" == "GRUB_MISSING" ]; then
+             echo "WARN - Reference checksum unavailable" >> {{ detail_log }}
+             echo "GRUB_SKIP"
+        elif [ "$my_sum" == "$ref_sum" ]; then
+             echo "PASS - GRUB config matches cluster leader" >> {{ detail_log }}
+             echo "GRUB_PASS"
+        else
+             echo "FAIL - GRUB inconsistency detected - Local: ${my_sum:0:8}, Leader: ${ref_sum:0:8}" >> {{ detail_log }}
+             echo "GRUB_FAIL"
+        fi
+      register: grub_compare
+      tags: [phase2]
+      changed_when: false
+
+    - name: "[Phase 2] Update Summary (GRUB)"
+      set_fact:
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: GRUB Consistency: ' +
+          (('PASS - Consistent with cluster') if 'GRUB_PASS' in grub_compare.stdout
+           else (('FAIL - Inconsistent GRUB config') if 'GRUB_FAIL' in grub_compare.stdout
+                 else 'SKIP - Check skipped or reference missing'))] }}"
+      tags: [phase2]
+
+    # ==========================================
+    # Phase 3: Software Stack & Dependencies
+    # ==========================================
+    - name: "[Phase 3] Check Required Tools"
+      shell: |
+        echo -e "\n--- [Phase 3] Tool Availability ---" >> {{ detail_log }}
         CMD="command -v {gcc,sysbench,stress-ng,dmidecode,numactl,lscpu}"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: All tools (gcc, sysbench, stress-ng, dmidecode, numactl, lscpu) should be installed" >> {{ detail_log }}
@@ -108,18 +244,18 @@
             echo "TOOLS_FAIL"
         fi
       register: tools_check
-      tags: [phase1]
+      tags: [phase3]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 1] Update Summary (Tools)"
+    - name: "[Phase 3] Update Summary (Tools)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: Required Tools: ' + ('FAIL - Missing tools - Exp: 6 tools, Cur: ' + (tools_check.stdout | regex_search('Cur: missing (.*)', '\\1') | first | default('unknown') ) if 'TOOLS_FAIL' in tools_check.stdout else 'PASS - All tools installed - Exp: 6 tools, Cur: 6 installed')] }}"
-      tags: [phase1]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: Required Tools: ' + ('FAIL - Missing tools - Exp: 6 tools, Cur: ' + (tools_check.stdout | regex_search('Cur: missing (.*)', '\\1') | first | default('unknown') ) if 'TOOLS_FAIL' in tools_check.stdout else 'PASS - All tools installed - Exp: 6 tools, Cur: 6 installed')] }}"
+      tags: [phase3]
 
-    - name: "[Phase 1] Check AI Instruction Sets"
+    - name: "[Phase 3] Check AI Instruction Sets"
       shell: |
-        echo -e "\n--- [Phase 1] AI Instruction Sets ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 3] AI Instruction Sets ---" >> {{ detail_log }}
         CMD="lscpu | grep Flags"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Flags avx512_bf16 and avx512_vnni should be present" >> {{ detail_log }}
@@ -138,18 +274,18 @@
             echo "ISA_PASS"
         fi
       register: isa_check
-      tags: [phase1]
+      tags: [phase3]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 1] Update Summary (ISA)"
+    - name: "[Phase 3] Update Summary (ISA)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: AI Instruct Sets: ' + ('FAIL - Missing flags - Exp: avx512_bf16 avx512_vnni, Cur: missing' + (isa_check.stdout | regex_search('Cur: missing(.*)', '\\1') | first | default(' unknown')) if 'ISA_FAIL' in isa_check.stdout else 'PASS - All flags present - Exp: avx512 bf16/vnni, Cur: all present')] }}"
-      tags: [phase1]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: AI Instruct Sets: ' + ('FAIL - Missing flags - Exp: avx512_bf16 avx512_vnni, Cur: missing' + (isa_check.stdout | regex_search('Cur: missing(.*)', '\\1') | first | default(' unknown')) if 'ISA_FAIL' in isa_check.stdout else 'PASS - All flags present - Exp: avx512 bf16/vnni, Cur: all present')] }}"
+      tags: [phase3]
 
-    - name: "[Phase 1] Check ZenDNN Library"
+    - name: "[Phase 3] Check ZenDNN Library"
       shell: |
-        echo -e "\n--- [Phase 1] ZenDNN Library ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 3] ZenDNN Library ---" >> {{ detail_log }}
         CMD="python3 -c 'import tensorflow' / find /opt -name *zendnn*"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: ZenDNN library should be importable or found in /opt" >> {{ detail_log }}
@@ -169,21 +305,21 @@
             fi
         fi
       register: zendnn_check
-      tags: [phase1]
+      tags: [phase3]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 1] Update Summary (ZenDNN)"
+    - name: "[Phase 3] Update Summary (ZenDNN)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 1: ZenDNN Library: ' + ('WARN - Library not found - Exp: zendnn, Cur: not found' if 'ZENDNN_WARN' in zendnn_check.stdout else 'PASS - Library found - Exp: zendnn, Cur: found')] }}"
-      tags: [phase1]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: ZenDNN Library: ' + ('WARN - Library not found - Exp: zendnn, Cur: not found' if 'ZENDNN_WARN' in zendnn_check.stdout else 'PASS - Library found - Exp: zendnn, Cur: found')] }}"
+      tags: [phase3]
 
     # ==========================================
-    # Phase 2: CPU Power & Tuning
+    # Phase 4: CPU Power & Tuning
     # ==========================================
-    - name: "[Phase 2] Analyze CPU Governor"
+    - name: "[Phase 4] Analyze CPU Governor"
       shell: |
-        echo -e "\n--- [Phase 2] CPU Governor ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] CPU Governor ---" >> {{ detail_log }}
         CMD="cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: All CPUs should be set to 'performance' governor" >> {{ detail_log }}
@@ -210,22 +346,22 @@
             echo "GOV_FAIL:$FIRST_GOV"
         fi
       register: gov_check
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 2] Update Summary (Governor)"
+    - name: "[Phase 4] Update Summary (Governor)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: CPU Governor (Performance): ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: CPU Governor (Performance): ' +
           (('FAIL - Power-saving mode - Exp: performance, Cur: ' + (gov_check.stdout | regex_search('GOV_FAIL:(\\w+)', '\\1') | first)) if 'GOV_FAIL' in gov_check.stdout
            else (('WARN - Schedutil governor - Exp: performance, Cur: schedutil') if 'schedutil' in gov_check.stdout
                  else (('WARN - Mixed governors - Exp: performance, Cur: mixed') if 'GOV_WARN:mixed' in gov_check.stdout
                        else 'PASS - Performance mode active - Exp: performance, Cur: performance')))] }}"
-      tags: [phase2]
+      tags: [phase4]
 
-    - name: "[Phase 2] Check Boost State"
+    - name: "[Phase 4] Check Boost State"
       shell: |
-        echo -e "\n--- [Phase 2] CPU Boost State ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] CPU Boost State ---" >> {{ detail_log }}
         CMD="cat /sys/devices/system/cpu/cpufreq/boost"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Boost status should be 1 (Enabled)" >> {{ detail_log }}
@@ -240,18 +376,18 @@
             echo "BOOST_FAIL"
         fi
       register: boost_check
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 2] Update Summary (Boost)"
+    - name: "[Phase 4] Update Summary (Boost)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: Boost State (Enabled): ' + ('FAIL - Boost disabled - Exp: 1, Cur: 0' if 'BOOST_FAIL' in boost_check.stdout else 'PASS - Boost enabled - Exp: 1, Cur: 1')] }}"
-      tags: [phase2]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: Boost State (Enabled): ' + ('FAIL - Boost disabled - Exp: 1, Cur: 0' if 'BOOST_FAIL' in boost_check.stdout else 'PASS - Boost enabled - Exp: 1, Cur: 1')] }}"
+      tags: [phase4]
 
-    - name: "[Phase 2] Check SMT Status"
+    - name: "[Phase 4] Check SMT Status"
       shell: |
-        echo -e "\n--- [Phase 2] SMT Status ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] SMT Status ---" >> {{ detail_log }}
         CMD="cat /sys/devices/system/cpu/smt/control"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Check SMT status (typically enabled for throughput)" >> {{ detail_log }}
@@ -270,17 +406,17 @@
             echo "SMT_OFF"
         fi
       register: smt_status
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
 
-    - name: "[Phase 2] Update Summary (SMT)"
+    - name: "[Phase 4] Update Summary (SMT)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: SMT Status: ' + ('PASS - SMT enabled for AI - Exp: 2, Cur: 2' if 'SMT_ON' in smt_status.stdout else 'WARN - SMT disabled - Exp: 2, Cur: 1')] }}"
-      tags: [phase2]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: SMT Status: ' + ('PASS - SMT enabled for AI - Exp: 2, Cur: 2' if 'SMT_ON' in smt_status.stdout else 'WARN - SMT disabled - Exp: 2, Cur: 1')] }}"
+      tags: [phase4]
 
-    - name: "[Phase 2] Check C-States"
+    - name: "[Phase 4] Check C-States"
       shell: |
-        echo -e "\n--- [Phase 2] C-States ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] C-States ---" >> {{ detail_log }}
         CMD="cat /proc/cmdline"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: C-states reserved (max_cstate=1) in cmdline OR runtime" >> {{ detail_log }}
@@ -316,17 +452,17 @@
              echo "CSTATE_WARN"
         fi
       register: cstate_check
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
 
-    - name: "[Phase 2] Update Summary (C-States)"
+    - name: "[Phase 4] Update Summary (C-States)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: C-States: ' + ('WARN - Deep C-States enabled - Exp: max_cstate=1, Cur: unrestricted' if 'CSTATE_WARN' in cstate_check.stdout else 'PASS - C-States restricted - Exp: max_cstate=1, Cur: max_cstate=1')] }}"
-      tags: [phase2]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: C-States: ' + ('WARN - Deep C-States enabled - Exp: max_cstate=1, Cur: unrestricted' if 'CSTATE_WARN' in cstate_check.stdout else 'PASS - C-States restricted - Exp: max_cstate=1, Cur: max_cstate=1')] }}"
+      tags: [phase4]
 
-    - name: "[Phase 2] Check Hardware Prefetcher (MSR)"
+    - name: "[Phase 4] Check Hardware Prefetcher (MSR)"
       shell: |
-        echo -e "\n--- [Phase 2] Hardware Prefetcher ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] Hardware Prefetcher ---" >> {{ detail_log }}
         CMD="rdmsr -a 0xC0011022"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Read MSR 0xC0011022 for prefetcher status" >> {{ detail_log }}
@@ -339,19 +475,19 @@
             echo "PREFETCH_SKIP"
         fi
       register: prefetch_check
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
 
-    - name: "[Phase 2] Update Summary (Prefetcher)"
+    - name: "[Phase 4] Update Summary (Prefetcher)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: HW Prefetcher: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: HW Prefetcher: ' +
           (('SKIP - msr-tools missing - Exp: installed, Cur: not installed') if 'PREFETCH_SKIP' in prefetch_check.stdout
            else ('PASS - MSR read success - Exp: valid MSR, Cur: ' + (prefetch_check.stdout | regex_search('Cur: (0x\\w+)', '\\1') | first | default('checked'))))] }}"
-      tags: [phase2]
+      tags: [phase4]
 
-    - name: "[Phase 2] Check Configurable TDP (cTDP)"
+    - name: "[Phase 4] Check Configurable TDP (cTDP)"
       shell: |
-        echo -e "\n--- [Phase 2] cTDP Limit ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 4] cTDP Limit ---" >> {{ detail_log }}
         echo "EXPECT: Power limit > 300W (300000000 uW)" >> {{ detail_log }}
 
         # 1. Try RAPL (Intel/Some AMD)
@@ -394,23 +530,23 @@
              echo "CTDP_PASS:$val"
         fi
       register: ctdp_check
-      tags: [phase2]
+      tags: [phase4]
       changed_when: false
 
-    - name: "[Phase 2] Update Summary (cTDP)"
+    - name: "[Phase 4] Update Summary (cTDP)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 2: cTDP Limit: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: cTDP Limit: ' +
           (('WARN - Power limit low - Exp: ≥280W, Cur: ' + ((ctdp_check.stdout | regex_search('CTDP_WARN:(\\d+)', '\\1') | first | int / 1000000) | int | string) + 'W') if 'CTDP_WARN' in ctdp_check.stdout
            else (('PASS - Power limit high - Exp: ≥280W, Cur: ' + ((ctdp_check.stdout | regex_search('CTDP_PASS:(\\d+)', '\\1') | first | int / 1000000) | int | string) + 'W') if 'CTDP_PASS:' in ctdp_check.stdout
                  else ('PASS - Power limit managed - Exp: ≥280W, Cur: BIOS/OS controlled')))] }}"
-      tags: [phase2]
+      tags: [phase4]
 
     # ==========================================
-    # Phase 3: Memory & NUMA
+    # Phase 5: Memory & NUMA
     # ==========================================
-    - name: "[Phase 3] Check NUMA Balancing"
+    - name: "[Phase 5] Check NUMA Balancing"
       shell: |
-        echo -e "\n--- [Phase 3] NUMA Balancing ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] NUMA Balancing ---" >> {{ detail_log }}
         CMD="cat /proc/sys/kernel/numa_balancing"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Value should be 0 (Disabled)" >> {{ detail_log }}
@@ -425,17 +561,17 @@
              echo "NUMA_FAIL"
         fi
       register: numa_balance
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (NUMA Balancing)"
+    - name: "[Phase 5] Update Summary (NUMA Balancing)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled - Exp: 0, Cur: 1' if 'NUMA_FAIL' in numa_balance.stdout else 'PASS - NUMA balancing disabled - Exp: 0, Cur: 0')] }}"
-      tags: [phase3]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: NUMA Balancing (Disabled): ' + ('FAIL - NUMA balancing enabled - Exp: 0, Cur: 1' if 'NUMA_FAIL' in numa_balance.stdout else 'PASS - NUMA balancing disabled - Exp: 0, Cur: 0')] }}"
+      tags: [phase5]
 
-    - name: "[Phase 3] Check Transparent Huge Pages"
+    - name: "[Phase 5] Check Transparent Huge Pages"
       shell: |
-        echo -e "\n--- [Phase 3] Transparent Huge Pages ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] Transparent Huge Pages ---" >> {{ detail_log }}
         CMD="cat /sys/kernel/mm/transparent_hugepage/enabled"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: THP should be [never] or [madvise] for AI workloads" >> {{ detail_log }}
@@ -456,19 +592,19 @@
              echo "THP_WARN:$MODE"
         fi
       register: thp_check
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (THP)"
+    - name: "[Phase 5] Update Summary (THP)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: THP Status: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: THP Status: ' +
           (('PASS - THP disabled - Exp: never/madvise, Cur: ' + (thp_check.stdout | regex_search('THP_PASS:(\\w+)', '\\1') | first)) if 'THP_PASS' in thp_check.stdout
            else ('WARN - THP always enabled - Exp: never/madvise, Cur: ' + (thp_check.stdout | regex_search('THP_WARN:(\\w+)', '\\1') | first | default('always'))))] }}"
-      tags: [phase3]
+      tags: [phase5]
 
-    - name: "[Phase 3] Check DDR Speed & Channels"
+    - name: "[Phase 5] Check DDR Speed & Channels"
       shell: |
-        echo -e "\n--- [Phase 3] DDR Speed & Config ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] DDR Speed & Config ---" >> {{ detail_log }}
         CMD="dmidecode -t 17"
         echo "CMD: $CMD | grep -E 'Speed|Configured Memory Speed'" >> {{ detail_log }}
 
@@ -506,25 +642,25 @@
             echo "DDR_FAIL:$MAX_SPEED"
         fi
       register: mem_check
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (Memory)"
+    - name: "[Phase 5] Update Summary (Memory)"
       vars:
         ts: "{{ mem_check.stdout | regex_search('TARGET_SPEED:(\\d+)', '\\1') | first | default('4800') }}"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: DDR Speed: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: DDR Speed: ' +
           (('PASS - Memory at max speed - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_PASS:(\\d+)', '\\1') | first) + ' MT/s') if 'DDR_PASS' in mem_check.stdout
            else (('WARN - Memory below rated speed - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_WARN:(\\w+)', '\\1') | first)) if 'DDR_WARN' in mem_check.stdout
                  else ('FAIL - Memory significantly underclocked - Exp: ≥' + ts + ' MT/s, Cur: ' + (mem_check.stdout | regex_search('DDR_FAIL:(\\d+)', '\\1') | first | default('unknown')))))] }}"
-      tags: [phase3]
+      tags: [phase5]
 
     # ==========================================
     # Memory Channel Population Check
     # ==========================================
-    - name: "[Phase 3] Memory Channel Population"
+    - name: "[Phase 5] Memory Channel Population"
       shell: |
-        echo -e "\n--- [Phase 3] Memory Channel Count ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] Memory Channel Count ---" >> {{ detail_log }}
         CMD="dmidecode -t 17 | grep -c 'Configured Memory Speed: [1-9]'"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: 12+ channels for dual-socket EPYC 9004 (1 DIMM per channel minimum)" >> {{ detail_log }}
@@ -545,20 +681,20 @@
             echo "CHANNEL_FAIL:$POPULATED"
         fi
       register: memory_channels
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (Memory Channels)"
+    - name: "[Phase 5] Update Summary (Memory Channels)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: Memory Channels: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: Memory Channels: ' +
           (('PASS - All channels populated - Exp: ≥12, Cur: ' + (memory_channels.stdout | regex_search('CHANNEL_PASS:(\\d+)', '\\1') | first)) if 'CHANNEL_PASS' in memory_channels.stdout
            else (('WARN - Partial population - Exp: ≥12, Cur: ' + (memory_channels.stdout | regex_search('CHANNEL_WARN:(\\d+)', '\\1') | first)) if 'CHANNEL_WARN' in memory_channels.stdout
                  else ('FAIL - Insufficient channels - Exp: ≥12, Cur: ' + (memory_channels.stdout | regex_search('CHANNEL_FAIL:(\\d+)', '\\1') | first | default('0')))))] }}"
-      tags: [phase3]
+      tags: [phase5]
 
-    - name: "[Phase 3] Check NUMA Topology (NPS)"
+    - name: "[Phase 5] Check NUMA Topology (NPS)"
       shell: |
-        echo -e "\n--- [Phase 3] NUMA Nodes (NPS) ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] NUMA Nodes (NPS) ---" >> {{ detail_log }}
         CMD="numactl --hardware"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Node count should be 2 (NPS1) or 8 (NPS4) for dual-socket EPYC" >> {{ detail_log }}
@@ -582,19 +718,19 @@
             echo "NPS_WARN:$nodes"
         fi
       register: nps_check
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (NPS)"
+    - name: "[Phase 5] Update Summary (NPS)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NUMA Topology: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: NUMA Topology: ' +
           (('PASS - ' + (nps_check.stdout | regex_search('NPS_PASS:(NPS\\d):(\\d+)', '\\1') | first | default('NPS')) + ' configured - Exp: 2 or 8, Cur: ' + (nps_check.stdout | regex_search('NPS_PASS:NPS\\d:(\\d+)', '\\1') | first)) if 'NPS_PASS' in nps_check.stdout
            else ('WARN - Unusual node count - Exp: 2 or 8, Cur: ' + (nps_check.stdout | regex_search('NPS_WARN:(\\d+)', '\\1') | first | default('unknown'))))] }}"
-      tags: [phase3]
+      tags: [phase5]
 
-    - name: "[Phase 3] Check NUMA Locality (NPS Health)"
+    - name: "[Phase 5] Check NUMA Locality (NPS Health)"
       shell: |
-        echo -e "\n--- [Phase 3] NUMA Locality Health ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 5] NUMA Locality Health ---" >> {{ detail_log }}
         echo "Check: numastat -p <PID> for active AI workloads" >> {{ detail_log }}
         echo "EXPECT: >95% Local memory access" >> {{ detail_log }}
 
@@ -635,24 +771,24 @@
              echo "LOCALITY_FAIL:$local_pct"
         fi
       register: locality_check
-      tags: [phase3]
+      tags: [phase5]
       changed_when: false
 
-    - name: "[Phase 3] Update Summary (Locality)"
+    - name: "[Phase 5] Update Summary (Locality)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 3: NPS Health (Locality): ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: NPS Health (Locality): ' +
           (('PASS - Excellent locality - Exp: >95% local, Cur: ' + (locality_check.stdout | regex_search('LOCALITY_PASS:([\\d.]+)', '\\1') | first) + '% local') if 'LOCALITY_PASS' in locality_check.stdout
            else (('WARN - Moderate locality - Exp: >95% local, Cur: ' + (locality_check.stdout | regex_search('LOCALITY_WARN:([\\d.]+)', '\\1') | first) + '% local') if 'LOCALITY_WARN' in locality_check.stdout
                  else (('FAIL - Poor locality - Exp: >95% local, Cur: ' + (locality_check.stdout | regex_search('LOCALITY_FAIL:([\\d.]+)', '\\1') | first) + '% local') if 'LOCALITY_FAIL' in locality_check.stdout
                        else 'SKIP - No workload - Exp: active workload, Cur: none active')))] }}"
-      tags: [phase3]
+      tags: [phase5]
 
     # ==========================================
-    # Phase 4: I/O & Connectivity
+    # Phase 6: I/O & Connectivity
     # ==========================================
-    - name: "[Phase 4] Check IOMMU Status"
+    - name: "[Phase 6] Check IOMMU Status"
       shell: |
-        echo -e "\n--- [Phase 4] IOMMU Status ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 6] IOMMU Status ---" >> {{ detail_log }}
         CMD="dmesg | grep -i 'iommu'"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: IOMMU should be in Passthrough or Lazy mode" >> {{ detail_log }}
@@ -667,21 +803,21 @@
              echo "IOMMU_WARN:strict"
         fi
       register: iommu_check
-      tags: [phase4]
+      tags: [phase6]
       changed_when: false
       failed_when: false
 
-    - name: "[Phase 4] Update Summary (IOMMU)"
+    - name: "[Phase 6] Update Summary (IOMMU)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: IOMMU Status: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 6: IOMMU Status: ' +
           (('PASS - IOMMU passthrough active - Exp: pt, Cur: pt') if 'IOMMU_PASS:pt' in iommu_check.stdout
            else (('PASS - IOMMU lazy mode active - Exp: pt/lazy, Cur: lazy') if 'IOMMU_PASS:lazy' in iommu_check.stdout
                  else ('WARN - IOMMU strict mode - Exp: pt, Cur: strict')))] }}"
-      tags: [phase4]
+      tags: [phase6]
 
-    - name: "[Phase 4] Check PCIe Relaxed Ordering"
+    - name: "[Phase 6] Check PCIe Relaxed Ordering"
       shell: |
-        echo -e "\n--- [Phase 4] PCIe Relaxed Ordering ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 6] PCIe Relaxed Ordering ---" >> {{ detail_log }}
         CMD="lspci -vvv"
         echo "CMD: $CMD | grep 'RlxdOrd+'" >> {{ detail_log }}
         echo "EXPECT: Devices should have Relaxed Ordering (RlxdOrd+) enabled" >> {{ detail_log }}
@@ -695,20 +831,20 @@
              echo "RO_FAIL"
         fi
       register: ro_check
-      tags: [phase4]
+      tags: [phase6]
       changed_when: false
 
-    - name: "[Phase 4] Update Summary (Relaxed Ordering)"
+    - name: "[Phase 6] Update Summary (Relaxed Ordering)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: PCIe Relaxed Ordering: ' + ('FAIL - RelaxedOrd disabled - Exp: RlxdOrd+, Cur: RlxdOrd-' if 'RO_FAIL' in ro_check.stdout else 'PASS - RelaxedOrd enabled - Exp: RlxdOrd+, Cur: RlxdOrd+')] }}"
-      tags: [phase4]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 6: PCIe Relaxed Ordering: ' + ('FAIL - RelaxedOrd disabled - Exp: RlxdOrd+, Cur: RlxdOrd-' if 'RO_FAIL' in ro_check.stdout else 'PASS - RelaxedOrd enabled - Exp: RlxdOrd+, Cur: RlxdOrd+')] }}"
+      tags: [phase6]
 
     # ==========================================
     # PCIe Device NUMA Locality Check
     # ==========================================
-    - name: "[Phase 4] PCIe Device NUMA Locality"
+    - name: "[Phase 6] PCIe Device NUMA Locality"
       shell: |
-        echo -e "\n--- [Phase 4] PCIe NUMA Locality ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 6] PCIe NUMA Locality ---" >> {{ detail_log }}
         echo "CMD: lspci + sysfs numa_node check" >> {{ detail_log }}
         echo "EXPECT: All critical PCIe devices have valid NUMA node assignment (not -1)" >> {{ detail_log }}
 
@@ -746,23 +882,23 @@
             echo "LOCALITY_FAIL:$MISALIGNED/$TOTAL"
         fi
       register: pcie_locality
-      tags: [phase4]
+      tags: [phase6]
       changed_when: false
 
-    - name: "[Phase 4] Update Summary (PCIe Locality)"
+    - name: "[Phase 6] Update Summary (PCIe Locality)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 4: PCIe Locality: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 6: PCIe Locality: ' +
           (('PASS - All devices local - Exp: 0 remote, Cur: 0 remote') if 'LOCALITY_PASS' in pcie_locality.stdout
            else (('WARN - Some devices remote - Exp: 0 remote, Cur: ' + (pcie_locality.stdout | regex_search('LOCALITY_WARN:(\\d+)/', '\\1') | first) + ' remote') if 'LOCALITY_WARN' in pcie_locality.stdout
                  else ('FAIL - Many devices remote - Exp: 0 remote, Cur: ' + (pcie_locality.stdout | regex_search('LOCALITY_FAIL:(\\d+)/', '\\1') | first) + ' remote')))] }}"
-      tags: [phase4]
+      tags: [phase6]
 
     # ==========================================
-    # Phase 5: Performance & Stability
+    # Phase 7: Performance & Stability
     # ==========================================
-    - name: "[Phase 5] Sysbench CPU Test"
+    - name: "[Phase 7] Sysbench CPU Test"
       shell: |
-        echo -e "\n--- [Phase 5] Sysbench CPU Stress ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 7] Sysbench CPU Stress ---" >> {{ detail_log }}
         CMD="sysbench cpu --cpu-max-prime=10000 --time=5 run"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Sysbench should execute without errors" >> {{ detail_log }}
@@ -776,17 +912,17 @@
             echo "BENCH_SKIP"
         fi
       register: bench_check
-      tags: [phase5]
+      tags: [phase7]
       changed_when: false
 
-    - name: "[Phase 5] Update Summary (Sysbench)"
+    - name: "[Phase 7] Update Summary (Sysbench)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: Sysbench Quick Check: ' + ('SKIP - sysbench missing - Exp: installed, Cur: not installed' if 'BENCH_SKIP' in bench_check.stdout else 'PASS - Performance optimal - Exp: no errors, Cur: passed')] }}"
-      tags: [phase5]
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 7: Sysbench Quick Check: ' + ('SKIP - sysbench missing - Exp: installed, Cur: not installed' if 'BENCH_SKIP' in bench_check.stdout else 'PASS - Performance optimal - Exp: no errors, Cur: passed')] }}"
+      tags: [phase7]
 
-    - name: "[Phase 5] Check MCE/Error Logs"
+    - name: "[Phase 7] Check MCE/Error Logs"
       shell: |
-        echo -e "\n--- [Phase 5] Hardware Error Logs (dmesg) ---" >> {{ detail_log }}
+        echo -e "\n--- [Phase 7] Hardware Error Logs (dmesg) ---" >> {{ detail_log }}
         CMD="dmesg | grep -iE 'Hardware Error|Machine Check: [0-9]+ Bank|MCA'"
         echo "CMD: $CMD" >> {{ detail_log }}
         echo "EXPECT: Empty or just MCE decoder init. No critical hardware errors." >> {{ detail_log }}
@@ -801,15 +937,15 @@
              echo "LOG_PASS"
         fi
       register: log_check
-      tags: [phase5]
+      tags: [phase7]
       changed_when: false
 
-    - name: "[Phase 5] Update Summary (Error Logs)"
+    - name: "[Phase 7] Update Summary (Error Logs)"
       set_fact:
-        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 5: Hardware Error Logs: ' +
+        cpu_debug_summary: "{{ cpu_debug_summary + ['Phase 7: Hardware Error Logs: ' +
           (('FAIL - Hardware errors found - Exp: 0 errors, Cur: ' + (log_check.stdout | regex_search('LOG_FAIL:(\\d+)', '\\1') | first) + ' errors') if 'LOG_FAIL' in log_check.stdout
            else 'PASS - No errors found - Exp: 0 errors, Cur: 0 errors')] }}"
-      tags: [phase5]
+      tags: [phase7]
 
     # ==========================================
     # Optional Check Summary Placeholders (Always Show)

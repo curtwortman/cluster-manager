@@ -26,18 +26,19 @@
 #   ansible-playbook switch_debug.yaml -e "gpu_subnet=192.168.0.0/16"  # Custom GPU subnet
 #
 # Tags:
+#   phase1              : Checks physical link status, speed, and zombie links
+#   phase2              : Checks BGP sessions, ECMP routing, and GPU subnet paths
+#   phase3              : Checks interface counters and PFC for congestion
+#   phase4              : Detailed signal analysis (FEC, RS-FEC mode, DCN counters)
+#   phase5              : Validates QoS, WRED, PFC, ARS settings (mode-specific)
+#   phase6              : Consistency Checks (SONiC Version)
 #   always              : Runs mandatory setup and teardown tasks (logging, facts)
 #   clear               : Clears interface counters (Optional, use --tags clear)
-#   phase1              : Checks physical link status, speed, and zombie links
 #   physical            : Alias for phase1
-#   phase2              : Checks BGP sessions, ECMP routing, and GPU subnet paths
 #   routing             : Alias for phase2
-#   phase3              : Checks interface counters and PFC for congestion
 #   congestion          : Alias for phase3
-#   phase4              : Detailed signal analysis (FEC, RS-FEC mode, DCN counters)
 #   si                  : Alias for phase4 (Signal Integrity)
-#   phase5              : Validates QoS, WRED, PFC, ARS settings (mode-specific)
-#   optimization        : Alias for phase5
+#   consistency         : Alias for phase5
 #   all                 : Runs ALL phases
 #
 - name: Switch Network Root Cause & Debug
@@ -149,6 +150,63 @@
       changed_when: false
       ignore_errors: yes
 
+    - name: "[Phase 1] Check Uptime and Reload Reason"
+      shell: |
+        echo -e "\n--- [Phase 1] Uptime and Reload Reason ---" >> {{ detail_log }}
+        # Get uptime
+        UPTIME=$(uptime -p)
+        echo "Uptime: $UPTIME" >> {{ detail_log }}
+
+        # Get reload reason from show version or reboot-cause
+        # SONiC uses 'show reboot-cause'
+        CAUSE=$(show reboot-cause | grep -v "Reboot Cause" | xargs)
+        if [ -z "$CAUSE" ]; then CAUSE="Unknown"; fi
+        echo "Last Reload Reason: $CAUSE" >> {{ detail_log }}
+
+        # Check for recent crash (uptime < 24h) and bad cause
+        if [[ "$UPTIME" == *"minutes"* ]] || [[ "$UPTIME" == *"hours"* ]]; then
+             if [[ "$CAUSE" != *"User"* ]] && [[ "$CAUSE" != *"Upgrade"* ]]; then
+                 echo "WARN - Recently rebooted (Reason: $CAUSE)" | tee -a {{ detail_log }}
+             else
+                 echo "PASS - Uptime: $UPTIME (Reason: $CAUSE)" | tee -a {{ detail_log }}
+             fi
+        else
+             echo "PASS - Uptime: $UPTIME (Reason: $CAUSE)"
+        fi
+      register: uptime_check
+      changed_when: false
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Check Optical Transceiver Health"
+      shell: |
+        echo -e "\n--- [Phase 1] Optical Transceiver Health ---" >> {{ detail_log }}
+        # Check for bad optical levels using 'show interfaces transceiver eeprom'
+        # Filter for alarms/warnings if present in output format
+        # SONiC output typically shows presence not levels in brief, detailed shows levels
+        # We look for 'Not present' or 'Bad' issues on Admin UP ports
+
+        # Simple check: Count transceiver presence vs Up interfaces
+        # Advanced check: 'show interfaces transceiver eeprom | grep -i alarm'
+
+        ALARMS=$(show interfaces transceiver eeprom 2>/dev/null | grep -iE "High Alarm|Low Alarm")
+
+        if [ -n "$ALARMS" ]; then
+             echo "WARN - Optical Alarms Detected" >> {{ detail_log }}
+             echo "$ALARMS" >> {{ detail_log }}
+             echo "OPTICS_WARN"
+        else
+             echo "PASS - No Optical Alarms" >> {{ detail_log }}
+             echo "OPTICS_OK"
+        fi
+      register: optics_check
+      changed_when: false
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (Health/Optics)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Reload Reason: ' + (uptime_check.stdout_lines | last | default('Unknown')), 'Phase 1: Optical Health: ' + ('WARN - Alarms' if 'OPTICS_WARN' in optics_check.stdout else 'PASS')] }}"
+      tags: [phase1, physical]
+
     - name: "[Phase 1] Log Zombie Link Diagnostics"
       shell: |
         if [ -n "{{ zombie_links.stdout }}" ]; then
@@ -174,6 +232,35 @@
     - name: "[Phase 1] Update Summary (Zombie Links)"
       set_fact:
         switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links (Admin UP/Oper DOWN): ' + (zombie_links.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Check LLDP Service Status"
+      shell: |
+        echo -e "\n--- [Phase 1] LLDP Service Status ---" >> {{ detail_log }}
+        # Check systemd service status (usually lldpd)
+        STATUS=$(systemctl is-active lldpd 2>/dev/null || echo "semiactive")
+        echo "Service Status: $STATUS" >> {{ detail_log }}
+
+        # Check if lldpcli or show lldp commands work
+        if command -v lldpcli >/dev/null 2>&1; then
+             echo "LLDP CLI: Installed" >> {{ detail_log }}
+        else
+             echo "LLDP CLI: Not Found" >> {{ detail_log }}
+        fi
+
+        if [ "$STATUS" == "active" ]; then
+             echo "PASS - LLDP Service - Exp: active, Cur: active" | tee -a {{ detail_log }}
+        else
+             echo "WARN - LLDP Service - Exp: active, Cur: $STATUS" | tee -a {{ detail_log }}
+        fi
+      register: lldp_status
+      tags: [phase1, physical]
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Phase 1] Update Summary (LLDP Service)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: LLDP Service: ' + (lldp_status.stdout | regex_search('(PASS|WARN) - .*') | default('WARN - Not Active', true))] }}"
       tags: [phase1, physical]
 
     - name: "[Phase 1] Capture LLDP Neighbors"
@@ -1583,6 +1670,60 @@
         switch_debug_summary: "{{ switch_debug_summary + ['BGP Auto-Restart: ' + (bgp_restart_result.stdout | default('NOT RUN', true))] }}"
       tags: [never, bgp]
       when: bgp_restart_result is defined and bgp_restart_result.stdout is defined
+
+    # ==========================================
+    # Phase 6: Consistency Checks
+    # ==========================================
+    - name: "[Phase 6] Collect SONiC Version"
+      shell: |
+        echo -e "\n--- [Phase 6] SONiC Version Consistency ---" >> {{ detail_log }}
+        CMD="show version"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        # Get basic version string
+        VER=$(show version | grep "SONiC Software Version" | cut -d: -f2 | xargs)
+        if [ -z "$VER" ]; then
+             # Fallback parsing
+             VER=$(cat /etc/sonic/sonic_version.yml | grep "build_version" | cut -d: -f2 | xargs)
+        fi
+
+        echo "Current Version: $VER" >> {{ detail_log }}
+
+        if [ -n "$VER" ]; then
+             echo "$VER"
+        else
+             echo "UNKNOWN"
+        fi
+      register: sonic_version_check
+      tags: [phase6, consistency]
+      changed_when: false
+
+    - name: "[Phase 6] Compare SONiC Version Across Fabric"
+      vars:
+        ref_host: "{{ groups['switch_servers'][0] }}"
+        ref_ver: "{{ hostvars[ref_host]['sonic_version_check'].stdout | default('UNKNOWN') }}"
+      shell: |
+        my_ver="{{ sonic_version_check.stdout }}"
+        ref_ver="{{ ref_ver }}"
+
+        if [ "$my_ver" == "UNKNOWN" ] || [ "$ref_ver" == "UNKNOWN" ]; then
+             echo "WARN - Version extraction failed" | tee -a {{ detail_log }}
+             echo "CONSISTENCY_SKIP"
+        elif [ "$my_ver" == "$ref_ver" ]; then
+             echo "PASS - Version Consistent - Exp: $ref_ver, Cur: $my_ver" | tee -a {{ detail_log }}
+             echo "CONSISTENCY_PASS"
+        else
+             echo "FAIL - Version Inconsistent - Leader: $ref_ver, Local: $my_ver" | tee -a {{ detail_log }}
+             echo "CONSISTENCY_FAIL"
+        fi
+      register: version_compare
+      tags: [phase6, consistency]
+      changed_when: false
+
+    - name: "[Phase 6] Update Summary (SONiC Version)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 6: SONiC Version: ' + (('PASS - Consistent across fabric') if 'CONSISTENCY_PASS' in version_compare.stdout else (('FAIL - Inconsistent (' + (sonic_version_check.stdout) + ')') if 'CONSISTENCY_FAIL' in version_compare.stdout else 'SKIP - Check failed'))] }}"
+      tags: [phase6, consistency]
 
   post_tasks:
     - name: Fetch detailed log to control node

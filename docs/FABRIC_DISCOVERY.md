@@ -205,7 +205,7 @@ python3 scripts/fabric_analyzer.py \
 
 **Report Types**:
 
-#### Markdown Reports:
+#### Markdown Reports
 
 - **fabric_summary.md** (Discovery Report):
   - Executive summary with health metrics
@@ -243,7 +243,7 @@ python3 scripts/fabric_analyzer.py \
 - `port_errors.csv` - Port-level error counters
 - `health_score.csv` - Health metrics breakdown
 
-#### Graphviz Diagrams:
+#### Graphviz Diagrams
 
 - `fabric_topology.dot` - Visual topology diagram
 

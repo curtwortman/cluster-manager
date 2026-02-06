@@ -27,6 +27,10 @@
 # Tags:
 #   bios_version     - Check and display BIOS firmware version
 #   bios_update      - Tasks that upload and verify BIOS firmware update
+#   bios_dump        - Save current BIOS settings to file
+#   bios_load        - Load BIOS settings from file
+#   bios_reset       - Reset BIOS to factory defaults
+#   boot_order       - Get or Set (if desired_boot_order var set) system boot order
 #   system_reboot    - System reboot tasks
 #   power_check      - Validate power supply health status
 #
@@ -65,6 +69,9 @@
     bios_target_version: "1.8"
     bios_firmware_file: "../../firmware/BIOS_H14DSG-OD-1D72_20251217_1.8_STDsp.bin"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/bios_update"
+    bios_savefile: "{{ local_results_dir }}/bios-{{ inventory_hostname }}.json"
+    bios_goldenfile: "config/bios-golden-file.json"
+    bios_loadfile: "config/bios-delta-attributes.json"
     system_id: "1"
 
   tasks:
@@ -158,6 +165,158 @@
         (power_response.json.PowerSupplies | selectattr('Status.Health', '!=', 'OK') | list | length) >
         (power_response.json.PowerSupplies | length / 2)
       tags: power_check
+
+    ### ----------------------------------------------------------
+    ### BIOS CONFIGURATION MANAGEMENT
+    ### ----------------------------------------------------------
+
+    # --- BIOS Save/Dump ---
+    - name: Query current BIOS configuration
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: bios_settings
+      tags: bios_dump
+
+    - name: Ensure results directory exists
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      delegate_to: localhost
+      tags: bios_dump
+
+    - name: Save BIOS settings to JSON file
+      copy:
+        dest: "{{ bios_savefile }}"
+        content: "{{ bios_settings.json | to_nice_json }}"
+      delegate_to: localhost
+      tags: bios_dump
+
+    - name: Check if golden BIOS file exists
+      stat:
+        path: "{{ bios_goldenfile }}"
+      register: bios_goldenfile_stat
+      delegate_to: localhost
+      tags: bios_dump
+
+    - name: Diff BIOS settings using shell diff command
+      shell: diff "{{ bios_goldenfile }}" "{{ bios_savefile }}"
+      register: bios_diff
+      ignore_errors: true
+      delegate_to: localhost
+      when: bios_goldenfile_stat.stat.exists
+      tags: bios_dump
+
+    - name: Show BIOS diff if any
+      debug:
+        msg: "{{ bios_diff.stdout_lines }}"
+      when: bios_diff.rc != 0 and bios_goldenfile_stat.stat.exists
+      tags: bios_dump
+
+    # --- BIOS Load/Apply ---
+    - name: Check if BIOS settings file exists for load
+      stat:
+        path: "{{ bios_loadfile }}"
+      register: stat_bios_load
+      delegate_to: localhost
+      tags: bios_load
+
+    - name: Load BIOS settings file content
+      slurp:
+        src: "{{ bios_loadfile }}"
+      register: bios_load_json
+      when: stat_bios_load.stat.exists
+      delegate_to: localhost
+      tags: bios_load
+
+    - name: Parse BIOS settings attributes
+      set_fact:
+        bios_attributes: "{{ (bios_load_json.content | b64decode | from_json)['Attributes'] | default({}) }}"
+      when: stat_bios_load.stat.exists
+      tags: bios_load
+
+    - name: Update BIOS settings via Redfish
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios/SD"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers:
+          Content-Type: "application/json"
+        body: |
+          {
+            "Attributes": {{ bios_attributes | to_json }}
+          }
+        body_format: json
+        status_code: [200, 202]
+      register: bios_update_result
+      when: stat_bios_load.stat.exists and bios_attributes is defined
+      tags: bios_load
+
+    # --- BIOS Reset ---
+    - name: Reset BIOS settings to defaults
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/Bios/Settings/Actions/Bios.ResetBios"
+        method: POST
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Content-Type: "application/json" }
+        body: "{}"
+        status_code: 200
+      tags: bios_reset
+
+    # --- Boot Order ---
+    - name: Get current Boot Order
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Accept: "application/json" }
+        return_content: yes
+        status_code: 200
+      register: boot_order_info
+      tags: boot_order
+
+    - name: Show current boot order
+      debug:
+        msg: |
+          Boot Order:
+          {{ boot_order_info.json.Boot.BootOrder | default('No BootOrder property found') }}
+      tags: boot_order
+
+    - name: Set Boot Order
+      uri:
+        url: "{{ redfish_base_url }}/redfish/v1/Systems/{{ system_id }}/"
+        method: PATCH
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        headers: { Content-Type: "application/json" }
+        body: |
+          {
+            "Boot": {
+              "BootOrder": {{ desired_boot_order | to_json }}
+            }
+          }
+        status_code: 200
+      when: desired_boot_order is defined
+      tags: boot_order
 
     ### ----------------------------------------------------------
     ### BIOS FIRMWARE UPDATE

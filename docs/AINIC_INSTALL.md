@@ -3,7 +3,7 @@
 This quick start guide describes how to set up a GPU system with AMD MI GPUs and AI-NICs to run **IB** and **RCCL** benchmark tests.
 It focuses only on test enablement. For in-depth configuration and performance tuning, refer to the _AMD Pensando POLLARA Series User Guide (UG1717)_.
 
-### Installation Steps Overview
+## Overview
 
 1. [Setup Environment](#1-setup-environment)
 2. [AI-NIC Setup (Software & Firmware)](#2-ai-nic-setup-software--firmware)

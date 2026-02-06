@@ -18,6 +18,7 @@
 #   phase3            : NIC & RDMA Configuration (Link state, Speed, MTU, FW)
 #   phase4            : Signal Integrity & Error Counters (Link errors, Flapping)
 #   phase5            : Resource Health (Queue Pairs, Orphaned processes)
+#   phase6            : Consistency Checks (NIC Driver & Firmware)
 #   always            : Mandatory setup steps (facts, logging)
 #   all               : Runs ALL phases
 #
@@ -1911,6 +1912,151 @@
         nic_debug_summary: "{{ nic_debug_summary + ['Phase 5: Resource Health (QP/Orphans): ' + (resource_check.stdout | regex_search('(PASS|FAIL) - .*') | default('FAIL - Parse Error', true))] }}"
       tags: [phase5, health]
       when: resource_check.rc is defined
+
+    # ==========================================
+    # Phase 6: Consistency Checks
+    # ==========================================
+    - name: "[Phase 6] Collect Host Software Version"
+      shell: |
+        echo -e "\n--- [Phase 6] Host Software Consistency ---" >> {{ detail_log }}
+        CMD="nicctl show version host-software"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        # Run command, ignore error 255 if output exists
+        OUT=$($CMD 2>&1 || true)
+        echo "$OUT" >> {{ detail_log }}
+
+        echo "$OUT" | python3 -c '
+        import sys, json
+        data = {}
+        try:
+            for line in sys.stdin:
+                if ":" in line:
+                    key, val = line.split(":", 1)
+                    data[key.strip()] = val.strip()
+            # Canonicalize
+            if not data:
+                print("ERROR")
+            else:
+                # Create a sorted string signature
+                sig = ",".join(sorted([f"{k}={v}" for k,v in data.items()]))
+                print(sig)
+        except:
+            print("ERROR")
+        '
+      register: host_sw_check
+      tags: [phase6, consistency]
+      changed_when: false
+
+    - name: "[Phase 6] Collect Firmware Version Checksum"
+      shell: |
+        echo -e "\n--- [Phase 6] Firmware Consistency ---" >> {{ detail_log }}
+        CMD="nicctl show version firmware"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        OUT=$($CMD)
+        echo "$OUT" >> {{ detail_log }}
+
+        echo "$OUT" | python3 -c '
+        import sys, hashlib
+        nics = []
+        current = {}
+        try:
+            for line in sys.stdin:
+                line = line.strip()
+                if line.startswith("NIC :"):
+                    if current: nics.append(current)
+                    current = {"id": line.split(":")[1].strip()}
+                elif ":" in line:
+                    key, val = line.split(":", 1)
+                    current[key.strip()] = val.strip()
+                elif line.startswith("---") and current:
+                    nics.append(current)
+                    current = {}
+            if current: nics.append(current)
+
+            if not nics:
+                print("ERROR:NO_NICS")
+            else:
+                # Intra-node check
+                first_fw = {k:v for k,v in nics[0].items() if k != "id"}
+                mismatch = False
+                for n in nics[1:]:
+                    th_fw = {k:v for k,v in n.items() if k != "id"}
+                    if th_fw != first_fw:
+                        mismatch = True
+                        break
+
+                if mismatch:
+                    print("ERROR:INTRA_NODE_MISMATCH")
+                else:
+                    # Return signature
+                    sig = ",".join(sorted([f"{k}={v}" for k,v in first_fw.items()]))
+                    import hashlib
+                    # Print MD5 for easy comparison
+                    print(hashlib.md5(sig.encode("utf-8")).hexdigest())
+        except Exception as e:
+            print("ERROR:EXCEPTION")
+        '
+      register: fw_consistency_check
+      tags: [phase6, consistency]
+      changed_when: false
+
+    - name: "[Phase 6] Compare Consistency Across Cluster"
+      vars:
+        ref_host: "{{ groups['node_servers'][0] }}"
+        ref_sw: "{{ hostvars[ref_host]['host_sw_check'].stdout | default('UNKNOWN') }}"
+        ref_fw: "{{ hostvars[ref_host]['fw_consistency_check'].stdout | default('UNKNOWN') }}"
+      shell: |
+        my_sw="{{ host_sw_check.stdout }}"
+        my_fw="{{ fw_consistency_check.stdout }}"
+        ref_sw="{{ ref_sw }}"
+        ref_fw="{{ ref_fw }}"
+
+        # Host Software Check
+        if [[ "$my_sw" == "ERROR"* ]] || [[ "$ref_sw" == "ERROR"* ]]; then
+            echo "WARN - Host software check failed extraction" | tee -a {{ detail_log }}
+            echo "SW_CONSISTENCY_SKIP"
+        elif [ "$my_sw" == "$ref_sw" ]; then
+            echo "PASS - Host Software Consistent" | tee -a {{ detail_log }}
+            echo "SW_CONSISTENCY_PASS"
+        else
+            echo "FAIL - Host Software Mismatch - Leader: $ref_sw, Local: $my_sw" | tee -a {{ detail_log }}
+            echo "SW_CONSISTENCY_FAIL"
+        fi
+
+        # Firmware Check
+        if [[ "$my_fw" == "ERROR:INTRA_NODE_MISMATCH" ]]; then
+            echo "FAIL - Firmware mismatch between NICs on this node" | tee -a {{ detail_log }}
+            echo "FW_INTRA_FAIL"
+        elif [[ "$my_fw" == "ERROR"* ]]; then
+             echo "WARN - Firmware check failed extraction" | tee -a {{ detail_log }}
+             echo "FW_CONSISTENCY_SKIP"
+        elif [ "$my_fw" == "$ref_fw" ]; then
+             echo "PASS - Firmware Consistent" | tee -a {{ detail_log }}
+             echo "FW_CONSISTENCY_PASS"
+        else
+             echo "FAIL - Firmware Mismatch with Leader - Checksum: $my_fw vs $ref_fw" | tee -a {{ detail_log }}
+             echo "FW_CONSISTENCY_FAIL"
+        fi
+      register: consistency_compare
+      tags: [phase6, consistency]
+      changed_when: false
+
+    - name: "[Phase 6] Update Summary (Consistency)"
+      set_fact:
+        nic_debug_summary: "{{ nic_debug_summary +
+          ['Phase 6: Host Software Consistency: ' +
+            (('PASS - Consistent across cluster') if 'SW_CONSISTENCY_PASS' in consistency_compare.stdout
+            else (('FAIL - Inconsistent') if 'SW_CONSISTENCY_FAIL' in consistency_compare.stdout
+            else 'SKIP - Check failed'))] +
+          ['Phase 6: Firmware Consistency: ' +
+            (('PASS - Consistent across cluster') if 'FW_CONSISTENCY_PASS' in consistency_compare.stdout
+            else (('FAIL - Intra-node Mismatch') if 'FW_INTRA_FAIL' in consistency_compare.stdout
+            else (('FAIL - Cluster Mismatch') if 'FW_CONSISTENCY_FAIL' in consistency_compare.stdout
+            else 'SKIP - Check failed')))]
+          }}"
+      tags: [phase6, consistency]
 
     # ==========================================
     # Matrix Generation

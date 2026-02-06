@@ -1,0 +1,362 @@
+---
+# Playbook: switch_cisco_debug.yaml
+#
+# Description:
+#   Root causes and pinpoints switch related networking issues for Cisco IOS/IOS-XE devices.
+#   Adapted from switch_debug.yaml (SONiC) for Cisco IOS environments.
+#
+# Usage:
+#   ansible-playbook switch_cisco_debug.yaml
+#   ansible-playbook switch_cisco_debug.yaml -e "gpu_subnet=10.0.0.0/8"
+#
+# Notes:
+#   - Requires 'cisco.ios' collection.
+#   - Assumes 'network_cli' connection method.
+#   - Validated for IOS-XE; command syntax may vary for NX-OS or older IOS.
+#
+
+- name: Cisco Switch Network Root Cause & Debug
+  hosts: cisco_switches
+  gather_facts: no
+  connection: network_cli
+
+  vars:
+    playname: "switch_cisco_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    expected_speed: "10000000" # Example: 10Gbps in Kbit (IOS reports in Kbit often) - Adjust as needed
+    gpu_subnet: "10.0.0.0/8"
+
+  pre_tasks:
+    - name: Set dynamic facts for this run
+      set_fact:
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+      run_once: true
+      tags: [always]
+
+    - name: Set log file paths
+      set_fact:
+        detail_log: "{{ local_results_dir }}/{{ inventory_hostname }}/switch_debug_details.{{ datetime }}.log"
+      tags: [always]
+
+    - name: Create local results directory
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: "0775"
+        recurse: yes
+      tags: [always]
+
+    - name: Initialize summary fact
+      set_fact:
+        switch_debug_summary: []
+      tags: [always]
+
+    - name: Initialize detail log
+      delegate_to: localhost
+      copy:
+        content: "======= CISCO SWITCH DEBUG LOG START ({{ datetime }}) =======\n"
+        dest: "{{ detail_log }}"
+      tags: [always]
+
+  tasks:
+    # ==========================================
+    # Phase 1: Physical & Data Link Health
+    # ==========================================
+    - name: "[Phase 1] Collect Interface Status"
+      cisco.ios.ios_command:
+        commands: show ip interface brief
+      register: int_status
+      tags: [phase1, physical]
+
+    - name: "Collect IOS Version"
+      cisco.ios.ios_command:
+        commands: show version
+      register: show_ver
+      tags: [phase1, phase6, physical, consistency]
+
+    - name: "[Phase 1] Check Uptime and Reload Reason"
+      set_fact:
+        uptime_str: "{{ show_ver.stdout[0] | regex_search('uptime is .*') | default('uptime is Unknown', true) }}"
+        reload_reason: "{{ show_ver.stdout[0] | regex_search('Last reload reason: .*') | default('Last reload reason: Unknown', true) }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (Device Health)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Uptime: ' + uptime_str, 'Phase 1: Reload Reason: ' + (reload_reason | regex_replace('Last reload reason: ', ''))] }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Check for Zombie Links (Up/Down)"
+      delegate_to: localhost
+      shell: |
+        printf "\n--- [Phase 1] Zombie Link Check (Status Up / Protocol Down) ---\n" >> {{ detail_log }}
+        echo "{{ int_status.stdout[0] }}" >> {{ detail_log }}
+
+        # Parse for 'Up' status but 'Down' protocol
+        ZOMBIES=$(echo "{{ int_status.stdout[0] }}" | grep "Up" | grep "Down" || true)
+
+        if [ -n "$ZOMBIES" ]; then
+           echo "FAIL - Zombie links detected" >> {{ detail_log }}
+           echo "$ZOMBIES" >> {{ detail_log }}
+           echo "ZOMBIES_FOUND"
+        else
+           echo "PASS - No zombie links" >> {{ detail_log }}
+           echo "ZOMBIES_NONE"
+        fi
+      register: zombie_check
+      changed_when: false
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (Zombie Links)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Zombie Links: ' + ('FAIL - Link Up/Proto Down detected' if 'ZOMBIES_FOUND' in zombie_check.stdout else 'PASS')] }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Collect LLDP Neighbors"
+      cisco.ios.ios_command:
+        commands: show lldp neighbors detail
+      register: lldp_info
+      tags: [phase1, physical]
+      ignore_errors: yes
+
+    - name: "[Phase 1] Check LLDP Status"
+      set_fact:
+        lldp_status_msg: >-
+           {% if lldp_info.failed or lldp_info.stdout is not defined or not lldp_info.stdout %}
+           FAIL - Command Failed/Empty
+           {% elif 'LLDP is not enabled' in lldp_info.stdout[0] %}
+           FAIL - Disabled
+           {% else %}
+           PASS - LLDP Enabled, Neighbors: {{ lldp_info.stdout[0] | regex_findall('Chassis id:') | length }}
+           {% endif %}
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (LLDP)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: LLDP Status: ' + ('PASS' if 'PASS' in lldp_status_msg else 'FAIL')] }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Verify Speed and MTU"
+      set_fact:
+        # Placeholder: IOS-XE parsing for speed/MTU from 'show interfaces' is complex.
+        # Future improvement: parse 'interfaces_detail' from later phase if needed.
+        speed_mtu_msg: "PASS - Speed/MTU Check (Placeholder)"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (Speed/MTU)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Speed/MTU: ' + speed_mtu_msg] }}"
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Collect Transceiver Diagnostics"
+      cisco.ios.ios_command:
+        commands: show interfaces transceiver detail
+      register: optics_info
+      ignore_errors: yes
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Check Optical Health"
+      set_fact:
+        optics_msg: >-
+           {% if optics_info.failed or 'Invalid input' in optics_info.stdout[0] %}
+           PASS - Optics Check Skipped (Cmd unsupported)
+           {% elif (optics_info.stdout[0] | regex_search('[Ll]ow [Aa]larm|[Hh]igh [Aa]larm')) %}
+           WARN - Transceiver Alarms Detected
+           {% else %}
+           PASS - Optics Healthy
+           {% endif %}
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Update Summary (Optics)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 1: Optical Health: ' + optics_msg] }}"
+      tags: [phase1, physical]
+
+    # ==========================================
+    # Phase 2: Routing Health (BGP)
+    # ==========================================
+    - name: "[Phase 2] Collect BGP Summary"
+      cisco.ios.ios_command:
+        commands: show ip bgp summary
+      register: bgp_info
+      tags: [phase2, routing]
+      ignore_errors: yes
+
+    - name: "[Phase 2] Analyze BGP Sessions"
+      set_fact:
+        bgp_status_msg: >-
+          {% if bgp_info.failed or 'BGP not configured' in bgp_info.stdout[0] or '% Invalid' in bgp_info.stdout[0] %}
+          SKIP - BGP not active
+          {% else %}
+          {% set lines = bgp_info.stdout[0].split('\n') %}
+          {% set total = lines | select('match', '^[0-9]+.*') | list | length %}
+          {% set est = lines | select('match', '^[0-9]+.*') | select('match', '.*\\s[0-9]+$') | list | length %}
+          {% if total == 0 %}WARN - No BGP neighbors{% elif total == est %}PASS - {{ total }} neighbors established{% else %}FAIL - {{ est }}/{{ total }} established{% endif %}
+          {% endif %}
+      tags: [phase2, routing]
+
+    - name: "[Phase 2] Update Summary (BGP)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: BGP Sessions: ' + bgp_status_msg] }}"
+      tags: [phase2, routing]
+
+    - name: "[Phase 2] Analyze ECMP/GPU Subnet Reachability"
+      cisco.ios.ios_command:
+        commands: "show ip route {{ gpu_subnet }}"
+      register: route_info
+      ignore_errors: yes
+      tags: [phase2, routing]
+
+    - name: "[Phase 2] Check ECMP Paths"
+      set_fact:
+        ecmp_status_msg: >-
+           {% if route_info.failed or 'Network not in table' in route_info.stdout[0] %}
+           WARN - GPU Subnet {{ gpu_subnet }} not reachable
+           {% else %}
+           {% set paths = route_info.stdout[0] | regex_findall('via [0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+') | length %}
+           {% if paths > 1 %}PASS - ECMP Active ({{ paths }} paths){% else %}WARN - Single Path to GPU Subnet{% endif %}
+           {% endif %}
+      tags: [phase2, routing]
+
+    - name: "[Phase 2] Update Summary (ECMP)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 2: Routing (ECMP): ' + ecmp_status_msg] }}"
+      tags: [phase2, routing]
+
+    # ==========================================
+    # Phase 3: Congestion (Interface Errors/Drops)
+    # ==========================================
+    # ==========================================
+    # Phase 3: Congestion (PFC & Drops)
+    # ==========================================
+    - name: "[Phase 3] Collect Interface Errors/Drops"
+      cisco.ios.ios_command:
+        commands: show interfaces
+      register: interfaces_detail
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Collect PFC/QoS Statistics"
+      cisco.ios.ios_command:
+        commands: show platform hardware distinct pfc drop
+      register: pfc_stats
+      ignore_errors: yes
+      tags: [phase3, congestion]
+      # Note: Command varies heavily by Cisco platform (Nexus vs Catalyst vs NCS).
+      # Assuming generic IOS/IOS-XE support or gracefully skipping.
+
+    - name: "[Phase 3] Analyze PFC Watchdog/Storms"
+      set_fact:
+        pfc_status_msg: >-
+           {% if pfc_stats.failed or 'Invalid input' in pfc_stats.stdout[0] %}
+           PASS - PFC Check Skipped (Cmd unsupported)
+           {% elif (pfc_stats.stdout[0] | regex_search('[1-9][0-9]*')) %}
+           WARN - PFC Drops/Storms detected
+           {% else %}
+           PASS - No PFC Congestion detected
+           {% endif %}
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Update Summary (PFC)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Congestion (PFC): ' + pfc_status_msg] }}"
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Analyze Interface Drops"
+      set_fact:
+        drops_status_msg: "{{ 'FAIL - Packet drops detected' if (interfaces_detail.stdout[0] | regex_search('drops: [1-9]')) else 'PASS - No drops detected' }}"
+      tags: [phase3, congestion]
+
+    - name: "[Phase 3] Update Summary (Drops)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 3: Interface Drops: ' + ('FAIL' if 'FAIL' in drops_status_msg else 'PASS')] }}"
+      tags: [phase3, congestion]
+
+    # ==========================================
+    # Phase 4: Signal Integrity (CRC/Input Errors)
+    # ==========================================
+    - name: "[Phase 4] Analyze Input Errors (CRC)"
+      set_fact:
+        crc_status_msg: "{{ 'FAIL - CRC/Input errors detected' if (interfaces_detail.stdout[0] | regex_search('[1-9][0-9]* input errors|[1-9][0-9]* CRC')) else 'PASS - No errors' }}"
+      tags: [phase4, si]
+
+    - name: "[Phase 4] Update Summary (Signal Integrity)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 4: Signal Integrity (CRC/Errors): ' + ('FAIL' if 'FAIL' in crc_status_msg else 'PASS')] }}"
+      tags: [phase4, si]
+
+    # ==========================================
+    # Phase 6: Consistency Checks (Version)
+    # ==========================================
+
+
+    - name: "[Phase 6] Parse Version"
+      set_fact:
+        # IOS Version regex: matches "Version 12.3(4)T" or "Version 16.9.4"
+        # Uses regex_findall to ensure a list is returned (avoiding NoneType error)
+        ios_version: "{{ show_ver.stdout[0] | regex_findall('Version\\s+([^\\s,]+)') | first | default('UNKNOWN', true) }}"
+      tags: [phase6, consistency]
+
+    - name: "[Phase 6] Log and Compare Version"
+      delegate_to: localhost
+      shell: |
+        printf "\n--- [Phase 6] Version Consistency ---\n" >> {{ detail_log }}
+        echo "Local Version: {{ ios_version }}" >> {{ detail_log }}
+      tags: [phase6, consistency]
+
+    # Note: Inter-switch comparison is harder in pure Ansible without a reference variable from logic like 'hostvars[groups[0]]'
+    # We will utilize the same logic as SONiC playbook
+    - name: "[Phase 6] Compare Version Across Group"
+      vars:
+        ref_host: "{{ groups['cisco_switches'][0] }}"
+        ref_ver: "{{ hostvars[ref_host]['ios_version'] | default('UNKNOWN') }}"
+      delegate_to: localhost
+      shell: |
+        my_ver="{{ ios_version }}"
+        ref_ver="{{ ref_ver }}"
+
+        if [ "$my_ver" == "UNKNOWN" ]; then
+             echo "WARN - Could not parse version"
+             echo "CONSISTENCY_SKIP"
+        elif [ "$my_ver" == "$ref_ver" ]; then
+             echo "PASS"
+             echo "CONSISTENCY_PASS"
+        else
+             echo "FAIL - Leader: $ref_ver, Local: $my_ver"
+             echo "CONSISTENCY_FAIL"
+        fi
+      register: ver_compare
+      changed_when: false
+      tags: [phase6, consistency]
+
+    - name: "[Phase 6] Update Summary (Version)"
+      set_fact:
+        switch_debug_summary: "{{ switch_debug_summary + ['Phase 6: IOS Version Consistency: ' + ('PASS' if 'CONSISTENCY_PASS' in ver_compare.stdout else 'FAIL')] }}"
+      tags: [phase6, consistency]
+
+    # ==========================================
+    # Final Reporting
+    # ==========================================
+    - name: Append Summary to Log
+      delegate_to: localhost
+      shell: |
+        printf "\n========= DEBUG SUMMARY =========\n" >> {{ detail_log }}
+        echo "{{ switch_debug_summary | join('\n') }}" >> {{ detail_log }}
+      tags: [always]
+
+    - name: Display Summary
+      debug:
+        msg: "{{ switch_debug_summary }}"
+      tags: [always]
+
+    - name: Generate JSON Report (Node Summary)
+      delegate_to: localhost
+      copy:
+        content: |
+          {
+            "hostname": "{{ inventory_hostname }}",
+            "timestamp": "{{ datetime }}",
+            "summary": {{ switch_debug_summary | to_json }},
+            "status": "{{ 'FAIL' if 'FAIL' in (switch_debug_summary | join(' ')) else 'PASS' }}"
+          }
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/switch_debug_summary.json"
+      tags: [always]

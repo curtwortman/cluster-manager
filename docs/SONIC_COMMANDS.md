@@ -1047,7 +1047,7 @@ show interfaces counters errors
 4. **Derive WRED thresholds** from BDP calculations
 5. **Apply settings consistently** across leaf/spine/superspine
 
-### ARS Adaptive Routing
+### Adaptive Routing and Switching (ARS)
 
 1. **Use `flowlet-quality`** for RoCE fabrics
 2. **Bind ARS only to inter-switch links**, not host ports

@@ -13,6 +13,7 @@
 #   Phase 3: Hardware Telemetry (13 checks)
 #   Phase 4: Performance & Fabric (7 checks + 4 optional benchmarks)
 #   Phase 5: Stress, Stability & Destructive (7 optional tests)
+#   Phase 6: Consistency Checks (2 checks)
 #
 # Usage:
 #   ansible-playbook gpu_debug.yaml                        # Standard checks (39)
@@ -1558,7 +1559,103 @@
       tags: [always]
 
     # ==========================================
-    # Phase 6: Final Reporting
+    # Phase 6: Consistency Checks
+    # ==========================================
+    - name: "[Phase 6] Collect GPU Driver Information"
+      shell: |
+        echo -e "\n--- [Phase 6] GPU Driver Consistency ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} version --json"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        $CMD | python3 -c '
+        import sys, json
+        try:
+            data = json.load(sys.stdin)
+            item = data[0] if isinstance(data, list) else data
+            print(item.get("amdgpu_version", "UNKNOWN"))
+        except Exception as e:
+            print("ERROR")
+        '
+      register: drv_version_check
+      tags: [phase6, always]
+      changed_when: false
+
+    - name: "[Phase 6] Collect GPU Firmware Checksum"
+      shell: |
+        echo -e "\n--- [Phase 6] GPU Firmware Consistency ---" >> {{ detail_log }}
+        CMD="{{ amd_smi_cmd }} firmware --json"
+        echo "CMD: $CMD" >> {{ detail_log }}
+
+        $CMD | python3 -c '
+        import sys, json, hashlib
+        try:
+            data = json.load(sys.stdin)
+            sigs = []
+            for gpu in sorted(data, key=lambda x: x.get("gpu", 0)):
+                fw_list = sorted(gpu.get("fw_list", []), key=lambda x: x.get("fw_id", ""))
+                fw_parts = ["{}={}".format(f.get("fw_id",""), f.get("fw_version","")) for f in fw_list]
+                sigs.append("GPU{}:{}".format(gpu.get("gpu",0), ",".join(fw_parts)))
+            full_sig = ";".join(sigs)
+            print(hashlib.md5(full_sig.encode("utf-8")).hexdigest())
+        except Exception as e:
+            print("ERROR")
+        '
+      register: fw_checksum_check
+      tags: [phase6, always]
+      changed_when: false
+
+    - name: "[Phase 6] Compare Driver & Firmware Across Cluster"
+      vars:
+        ref_host: "{{ groups['node_servers'][0] }}"
+        ref_drv: "{{ hostvars[ref_host]['drv_version_check'].stdout | default('UNKNOWN') }}"
+        ref_fw: "{{ hostvars[ref_host]['fw_checksum_check'].stdout | default('UNKNOWN') }}"
+      shell: |
+        my_drv="{{ drv_version_check.stdout }}"
+        my_fw="{{ fw_checksum_check.stdout }}"
+        ref_drv="{{ ref_drv }}"
+        ref_fw="{{ ref_fw }}"
+
+        if [ "$my_drv" == "ERROR" ] || [ "$ref_drv" == "ERROR" ]; then
+            echo "WARN - Driver version extraction failed" | tee -a {{ detail_log }}
+            echo "DRV_CONSISTENCY_SKIP"
+        elif [ "$my_drv" == "$ref_drv" ]; then
+            echo "PASS - Driver Consistent - Exp: $ref_drv, Cur: $my_drv" | tee -a {{ detail_log }}
+            echo "DRV_CONSISTENCY_PASS"
+        else
+            echo "FAIL - Driver Inconsistent - Leader: $ref_drv, Local: $my_drv" | tee -a {{ detail_log }}
+            echo "DRV_CONSISTENCY_FAIL"
+        fi
+
+        if [ "$my_fw" == "ERROR" ] || [ "$ref_fw" == "ERROR" ]; then
+            echo "WARN - Firmware checksum calculation failed" | tee -a {{ detail_log }}
+            echo "FW_CONSISTENCY_SKIP"
+        elif [ "$my_fw" == "$ref_fw" ]; then
+            echo "PASS - Firmware Consistent - Checksum matches leader" | tee -a {{ detail_log }}
+            echo "FW_CONSISTENCY_PASS"
+        else
+            echo "FAIL - Firmware Inconsistent - Checksum mismatch with leader" | tee -a {{ detail_log }}
+            echo "FW_CONSISTENCY_FAIL"
+        fi
+      register: consistency_compare
+      tags: [phase6, always]
+      changed_when: false
+
+    - name: "[Phase 6] Update Summary (Consistency)"
+      set_fact:
+        gpu_debug_summary: "{{ gpu_debug_summary +
+          ['Phase 6: Driver Consistency: ' +
+            (('PASS - Consistent across cluster') if 'DRV_CONSISTENCY_PASS' in consistency_compare.stdout
+            else (('FAIL - Inconsistent driver versions') if 'DRV_CONSISTENCY_FAIL' in consistency_compare.stdout
+            else 'SKIP - Check failed'))] +
+          ['Phase 6: Firmware Consistency: ' +
+            (('PASS - Consistent across cluster') if 'FW_CONSISTENCY_PASS' in consistency_compare.stdout
+            else (('FAIL - Inconsistent firmware versions') if 'FW_CONSISTENCY_FAIL' in consistency_compare.stdout
+            else 'SKIP - Check failed'))]
+          }}"
+      tags: [phase6, always]
+
+    # ==========================================
+    # Phase 7: Final Reporting
     # ==========================================
     - name: Calculate Summary Counts
       set_fact:
@@ -1577,7 +1674,7 @@
       tags: [always]
 
     # ==========================================
-    # Phase 6: Final Reporting
+    # Phase 7: Final Reporting
     # ==========================================
     - name: Build Comprehensive Report Data
       set_fact:

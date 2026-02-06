@@ -300,6 +300,14 @@ class FabricValidator:
 
 
 
+    def normalize_port(self, name):
+        """Normalize port names to standard format."""
+        if not name: return name
+        match = re.match(r'^(?:Eth|Ethernet|et)(\d+.*)', name, re.IGNORECASE)
+        if match:
+             return f"Ethernet{match.group(1)}"
+        return name
+
     def _build_indices(self):
         """Build internal indices for fast lookup."""
         self.link_counts = defaultdict(int)
@@ -335,7 +343,8 @@ class FabricValidator:
                 # Handle nicctl output (interface) vs switch output (iface)
                 name = p.get('interface') or p.get('iface')
                 if name:
-                    pmap[name] = p
+                    norm_name = self.normalize_port(name)
+                    pmap[norm_name] = p
 
             # Supplement with link-specific details if missing from metadata
             # Link details often contain enriched data from nicctl or switch show commands
@@ -410,9 +419,12 @@ class FabricValidator:
                 # Pre-calculate Map: Netdev -> pmap_key (e.g. 'gpu1_eth' -> 'gpu1_rdma')
                 netdev_to_pmap_key = {}
                 for pname, pdata in pmap.items():
-                    nd = pdata.get('Netdev')
+                    # Ensure we use normalized names for lookups
+                    nd = pdata.get('Netdev', pdata.get('Interface', pdata.get('iface')))
                     if nd:
                         netdev_to_pmap_key[nd] = pname
+                    # Also map the normalized pname itself
+                    netdev_to_pmap_key[pname] = pname
 
                 # Helper to convert BDF string to integer for comparison
                 def bdf_to_int(bdf_str):
@@ -466,8 +478,8 @@ class FabricValidator:
 
         if p:
             return {
-                'admin': p.get('admin_status', p.get('Admin', 'Unknown')),
-                'oper': p.get('link_status', p.get('Oper', 'Unknown')),
+                'admin': p.get('admin_status', p.get('Admin', p.get('admin_state', 'Unknown'))),
+                'oper': p.get('link_status', p.get('Oper', p.get('Link', p.get('operational_status', 'Unknown')))),
                 'type': p.get('type', p.get('Type', 'Unknown')),
                 'speed': p.get('speed', 'Unknown'),
                 'lanes': p.get('lanes', 'Unknown'),
@@ -1176,8 +1188,10 @@ class FabricValidator:
 
         for link in self.model.links:
             s, d = link['source'], link['target']
-            # Exclude link if either end is an exception
+            # Exclude link if either end is an exception OR Disconnected (Stub link)
             if s in self.spec.host_exceptions or d in self.spec.host_exceptions:
+                continue
+            if 'Disconnected' in s or 'Disconnected' in d:
                 continue
 
             s_port, d_port = link['source_port'], link['target_port']
@@ -1321,8 +1335,13 @@ class FabricValidator:
                 if dev in self.spec.host_exceptions:
                     continue
                 port_name = link.get('source_port') if dev == s else link.get('target_port')
+
+                # Skip management/internet interfaces for per-lane diagnostics
+                if 'mgmt' in port_name.lower() or 'inet' in port_name.lower() or 'eth0' in port_name.lower():
+                    continue
+
                 link_status = info.get('oper', 'unknown').lower()
-                is_up = link_status == 'up'
+                is_up = any(s_val in link_status for s_val in ['up', 'active', 'connected', 'link_up'])
 
                 # For RDMA links, get the netdev from link details
                 link_details = link.get('details', {})
@@ -1355,9 +1374,7 @@ class FabricValidator:
                     if los_lanes:
                         lanes_str = ', '.join(str(ln) for ln in los_lanes)
                         issues.append(f"Rx Lane Health (Signal Path) Failure on {dev}: Lane(s) {lanes_str} showing Loss of Signal")
-                elif not is_up:
-                    # Fallback if no lane diagnostics available
-                    issues.append(f"Rx Lane Health (Signal Path) Failure: Link status is {link_status.upper()} (4 lanes showing Loss of Signal)")
+                # Removed fallback for non-up links without lane diagnostics to avoid mgmt port noise
 
                 # Legacy check for RxPower Imbalance if lane data exists in info (from other source)
                 lanes = info.get('lane_data', {})
@@ -1416,10 +1433,20 @@ class FabricValidator:
 
             # Store result if issues found
             if issues:
+                msg = "; ".join(issues)
                 self.phy_checks.append({
                     'link': f"{s}:{s_port} ↔ {d}:{d_port}",
                     'status': '❌ FAIL',
-                    'issues': "; ".join(issues)
+                    'issues': msg
+                })
+                # Also report as a primary issue for visibility in summary
+                self.issues.append({
+                    'category': 'Physical Layer',
+                    'device': s,
+                    'port': s_port,
+                    'description': f"Signal Integrity/Link Health failures on {s} ({s_port} ↔ {d}:{d_port})",
+                    'details': msg,
+                    'severity': 'critical' if any(x in msg for x in ['EMERGENCY', 'CRITICAL', 'SHUTDOWN']) else 'warning'
                 })
 
     def validate_topology_consistency(self):

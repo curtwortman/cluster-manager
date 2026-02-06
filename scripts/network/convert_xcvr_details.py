@@ -41,6 +41,11 @@ def parse_xcvr_details_text(xcvr_text):
 
         # Extract port ID
         elif line_stripped.startswith('Port :') and '(' in line_stripped:
+            # Save previous lane if exists
+            if current_lane_data:
+                current_lanes.append(current_lane_data)
+                current_lane_data = {}
+
             # Save previous port if exists
             if current_port_id and current_lanes:
                 result[current_port_id] = {
@@ -72,6 +77,11 @@ def parse_xcvr_details_text(xcvr_text):
             # Check if this is a threshold line
             lower_line = line_stripped.lower()
             if any(keyword in lower_line for keyword in ['alarm', 'warning']):
+                # If we were parsing a lane, we are done with lanes for this port
+                if current_lane_data:
+                    current_lanes.append(current_lane_data)
+                    current_lane_data = {}
+
                 parts = line_stripped.split(':', 1)
                 if len(parts) == 2:
                     key = parts[0].strip()

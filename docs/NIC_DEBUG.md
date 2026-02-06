@@ -153,8 +153,8 @@ done
 ### Expected Output Examples
 
 **RoCEv2 Mode (rdma profile):**
-```
 
+```text
 Profile: rdma
 RDMA Enabled: Yes
 PFC Enabled: Yes (Priority 3, 4)
@@ -163,8 +163,8 @@ ECN: Enabled
 ```
 
 **UEC Mode (uec profile):**
-```
 
+```text
 Profile: uec
 RDMA Enabled: Yes
 PFC Enabled: No
@@ -246,15 +246,15 @@ The playbook sets the `uec_mode` fact and applies mode-specific validation throu
 | **Phase 4** | Port Errors       | **FAIL** (both modes)                  | **FAIL** (both modes)                               |
 
 **Example Summary Output:**
-```
 
+```text
 Phase 1: NIC Profile Mode: UEC
 Phase 4: Port Errors/Drops/PFC (UEC): INFO - drops tolerated in UEC
 ```
 
 or
-```
 
+```text
 Phase 1: NIC Profile Mode: RDMA
 Phase 4: Port Errors/Drops/PFC (RDMA): INFO - PFC activity normal in RDMA
 ```
@@ -541,14 +541,12 @@ ulimit -Sn; ulimit -Hn; ulimit -Sl; ulimit -Hl
 2. Edit limits.conf: `sudo vi /etc/security/limits.conf`
 3. Add entries:
 
-   ```
-
-   * soft memlock unlimited
-   * hard memlock unlimited
-   * soft nofile 1048576
-   * hard nofile 1048576
-
-   ```
+```text
+* soft memlock unlimited
+* hard memlock unlimited
+* soft nofile 1048576
+* hard nofile 1048576
+```
 
 4. Reboot or re-login: Limits apply to new sessions only
 5. Verify after login: `ulimit -l` should show "unlimited"
@@ -1254,8 +1252,8 @@ rdma res show qp -d
 ### Diagnostic Logging Format
 
 All FAIL and WARN conditions generate detailed diagnostics in the `detail_log` file with this consistent structure:
-```
 
+```text
 === [FAIL|WARN] DIAGNOSTIC: <Problem Title> ===
 Expected: <what should be>
 Found: <what was actually found>

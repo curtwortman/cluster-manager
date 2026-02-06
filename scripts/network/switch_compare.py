@@ -261,7 +261,7 @@ class ReportGenerator:
 
         output.append("## Summary\n")
         output.append("| Metric | Count |")
-        output.append("|--------|-------|")
+        output.append("|------- | ------|")
         output.append(f"| Sections Compared | {comparator.stats['sections_compared']} |")
         output.append(f"| Identical Sections | {comparator.stats['sections_identical']} |")
         output.append(f"| Different Sections | {comparator.stats['sections_different']} |")
@@ -293,7 +293,7 @@ class ReportGenerator:
             if 'value_differences' in diff:
                 output.append(f"**Value Differences:** {len(diff['value_differences'])} items\n")
                 output.append("| Key | Cluster A | Cluster B |")
-                output.append("|-----|-----------|-----------|")
+                output.append("|---- | --------- | ----------|")
                 for key, vals in list(diff['value_differences'].items())[:10]:
                     a_val = str(vals['cluster_a'])[:50]
                     b_val = str(vals['cluster_b'])[:50]

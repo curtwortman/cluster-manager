@@ -1,0 +1,256 @@
+---
+# Playbook: Redfish System Information Collector
+#
+# Description:
+#   Collects comprehensive inventory and configuration information from BMCs via Redfish.
+#   This is a read-only playbook intended for debugging, auditing, and monitoring.
+#   Outputs a JSON file for each host containing:
+#     - System Information (Model, Serial, Power State, Boot Order)
+#     - Firmware Inventory (BIOS, BMC, CPLD, etc. versions)
+#     - Active Firmware Bundle (BKC) status
+#     - BIOS Configuration (Current Attributes)
+#     - BMC Manager Information (Time, Network, etc.)
+#
+# Usage:
+#   ansible-playbook redfish_info.yaml
+#   ansible-playbook redfish_info.yaml -l <specific_host>
+#
+# Requirements:
+#   - BMC credentials (bmc_user, bmc_passwd)
+#   - Network access to BMCs
+#
+# Output:
+#   JSON files are saved to: <RESULTS_DIR>/redfish_info/<hostname>_redfish_info.json
+
+- name: Monitor - Collect Redfish Information
+  hosts: bmc_servers
+  connection: local
+  gather_facts: no
+
+  vars:
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/redfish_info"
+    output_file: "{{ local_results_dir }}/{{ inventory_hostname }}_redfish_info.json"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+
+  pre_tasks:
+    - name: Create local results directory
+      delegate_to: localhost
+      file:
+        path: "{{ local_results_dir }}"
+        state: directory
+        mode: "0775"
+      tags: [always]
+
+  tasks:
+    # -------------------------------------------------------------------------
+    # 0. Discovery (Find IDs)
+    # -------------------------------------------------------------------------
+    - name: Discover System ID
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: systems_col
+      ignore_errors: yes
+
+    - name: Set System ID (Default)
+      set_fact:
+        systems_id: "{{ systems_col.json.Members[0]['@odata.id'].rstrip('/').split('/')[-1] }}"
+      when: systems_col.json is defined and systems_col.json.Members | default([]) | length > 0
+
+    - name: Set System ID (Prefer 'system' or '1')
+      set_fact:
+        systems_id: "{{ item['@odata.id'].rstrip('/').split('/')[-1] }}"
+      loop: "{{ systems_col.json.Members | default([]) }}"
+      when:
+        - systems_col.json is defined
+        - item['@odata.id'] is search('/system$|/1$')
+
+    - name: Discover Manager ID
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: managers_col
+      ignore_errors: yes
+
+    - name: Set Manager ID (Default)
+      set_fact:
+        managers_id: "{{ managers_col.json.Members[0]['@odata.id'].rstrip('/').split('/')[-1] }}"
+      when: managers_col.json is defined and managers_col.json.Members | default([]) | length > 0
+
+    - name: Set Manager ID (Prefer 'bmc' or '1')
+      set_fact:
+        managers_id: "{{ item['@odata.id'].rstrip('/').split('/')[-1] }}"
+      loop: "{{ managers_col.json.Members | default([]) }}"
+      when:
+        - managers_col.json is defined
+        - item['@odata.id'] is search('/bmc$|/1$')
+
+    - name: Debug Discovered IDs
+      debug:
+        msg: "Found System ID: {{ systems_id | default('Unknown') }}, Manager ID: {{ managers_id | default('Unknown') }}"
+
+    # -------------------------------------------------------------------------
+    # 1. System Information
+    # -------------------------------------------------------------------------
+    - name: Query System Information
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: system_info
+      ignore_errors: yes
+
+    # -------------------------------------------------------------------------
+    # 2. Firmware Inventory
+    # -------------------------------------------------------------------------
+    - name: Query Firmware Inventory Collection
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/UpdateService/FirmwareInventory"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: fw_collection
+      ignore_errors: yes
+
+    - name: Query Detailed Firmware items
+      uri:
+        url: "https://{{ bmc_ip }}{{ item['@odata.id'] }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      loop: "{{ fw_collection.json.Members | default([]) }}"
+      register: fw_details
+      when: fw_collection.status == 200
+      ignore_errors: yes
+
+    # -------------------------------------------------------------------------
+    # 3. Active Bundle (BKC)
+    # -------------------------------------------------------------------------
+    - name: Query Active Bundle (BKC)
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/UpdateService/FirmwareInventory/bundle_active"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: bkc_info
+      ignore_errors: yes
+
+    # -------------------------------------------------------------------------
+    # 4. BIOS Configuration
+    # -------------------------------------------------------------------------
+    - name: Query BIOS Attributes
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Systems/{{ systems_id }}/Bios"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: bios_config
+      ignore_errors: yes
+
+    # -------------------------------------------------------------------------
+    # 5. BMC Manager Information
+    # -------------------------------------------------------------------------
+    - name: Query BMC Manager Info
+      uri:
+        url: "https://{{ bmc_ip }}/redfish/v1/Managers/{{ managers_id }}"
+        method: GET
+        user: "{{ bmc_user }}"
+        password: "{{ bmc_passwd }}"
+        force_basic_auth: yes
+        validate_certs: no
+        return_content: yes
+        headers: { Accept: "application/json" }
+      register: manager_info
+      ignore_errors: yes
+
+    # -------------------------------------------------------------------------
+    # 6. Data Aggregation & Output
+    # -------------------------------------------------------------------------
+    - name: Build Data Structure
+      set_fact:
+        collected_data:
+          meta:
+            hostname: "{{ inventory_hostname }}"
+            bmc_ip: "{{ bmc_ip }}"
+            collection_time: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+          system: "{{ system_info.json | default({}) }}"
+          firmware_inventory: "{{ fw_details.results | selectattr('status', 'equalto', 200) | map(attribute='json') | list | default([]) }}"
+          bkc_status: "{{ bkc_info.json | default({}) }}"
+          bios_settings: "{{ bios_config.json | default({}) }}"
+          bmc_manager: "{{ manager_info.json | default({}) }}"
+
+    - name: Write Data to JSON File
+      copy:
+        content: "{{ collected_data | to_nice_json }}"
+        dest: "{{ output_file }}"
+      delegate_to: localhost
+
+    - name: Display Summary
+      debug:
+        msg:
+          - "----------------------------------------------------"
+          - "Redfish Data Collection Complete for {{ inventory_hostname }}"
+          - "File: {{ output_file }}"
+          - "System Power: {{ collected_data.system.PowerState | default('Unknown') }}"
+          - "BIOS Version: {{ collected_data.system.BiosVersion | default('Unknown') }}"
+          - "----------------------------------------------------"
+
+# -------------------------------------------------------------------------
+# Play 2: Aggregation & Consistency Check
+# -------------------------------------------------------------------------
+- name: Monitor - Validate Consistency
+  hosts: localhost
+  gather_facts: no
+  vars:
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/redfish_info"
+    datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+    summary_log: "{{ local_results_dir }}/redfish_info_summary.{{ datetime }}.log"
+
+  tasks:
+    - name: Run Redfish Compare Script
+      shell: "{{ playbook_dir }}/../../scripts/monitor/redfish_compare.py {{ local_results_dir | realpath }} > {{ summary_log }} 2>&1"
+      register: compare_output
+      ignore_errors: yes
+      changed_when: false
+
+    - name: Display Summary Log Path
+      debug:
+        msg: "Consistency Check Complete. Report saved to: {{ summary_log }}"
+
+    - name: Fail if Inconsistencies Detected
+      fail:
+        msg: "Cluster inconsistencies detected! See report: {{ summary_log }}"
+      when: compare_output.rc != 0

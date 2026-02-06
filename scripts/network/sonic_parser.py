@@ -698,21 +698,46 @@ def parse_text_ios_lldp(lines):
         line = line.strip()
         if not line: continue
 
-        # New block often starts with Chassis id
-        if line.lower().startswith('chassis id:'):
-            # If previous entry valid, save it
+        # Detect new block via Separator or Duplicate Fields
+        # If we encounter a key that is already in the current entry, it implies a new neighbor block.
+        start_new_entry = False
+
+        if line.startswith('-----'):
+            # Separator often precedes a block, but let's be careful not to create empty entries
+            # If we utilize separators, we should flag that next data line starts entry.
+            # But duplicate key detection is more robust against formatting variations.
+            pass
+
+        # Check for field triggers
+        is_chassis_line = line.lower().startswith('chassis id:')
+        is_local_intf_match = local_intf_re.match(line)
+
+        # If we see Chassis ID and we ALREADY have one, it's a new entry
+        if is_chassis_line and 'Chassis ChassisID' in entry['details']:
+            start_new_entry = True
+
+        # If we see Local Intf and we ALREADY have one, it's a new entry
+        if is_local_intf_match and 'local_if' in entry:
+            start_new_entry = True
+
+        if start_new_entry:
+            # Save previous
             if entry.get('local_if') and (entry.get('remote_device') or entry.get('remote_port')):
                 data.append(entry)
             entry = {'details': {}}
 
-            # Allow falling through to parse 'Chassis id' field below
-
         # Parse fields
         # Local Interface
-        m_local = local_intf_re.match(line)
-        if m_local:
-            entry['local_if'] = m_local.group(1).strip()
+        if is_local_intf_match:
+            entry['local_if'] = is_local_intf_match.group(1).strip()
             continue
+
+        # Chassis ID (Standard Field)
+        if is_chassis_line:
+             parts = line.split(':', 1)
+             if len(parts) > 1:
+                 entry['details']['Chassis ChassisID'] = parts[1].strip()
+             continue
 
         if ':' in line:
             parts = line.split(':', 1)
@@ -720,9 +745,7 @@ def parse_text_ios_lldp(lines):
             val = parts[1].strip()
 
             # Map common IOS fields to SONiC-like structure (for compatibility with fabric_discovery.py)
-            if key.lower() == 'chassis id':
-                entry['details']['Chassis ChassisID'] = val
-            elif key.lower() == 'port id':
+            if key.lower() == 'port id':
                 entry['details']['Port PortID'] = val
                 entry['remote_port'] = val
             elif key.lower() == 'port description':
@@ -1335,27 +1358,46 @@ def parse_ios_xcvr(input_file, output_file):
     data = {}
     current_iface = None
 
-    for line in lines:
-        if line.startswith('Ethernet'):
-            current_iface = line.strip()
-        elif current_iface:
-            if 'Temperature' in line and 'C' in line and 'Current' not in line:
-                # "  Temperature           54.97 C             75.00 C"
-                # Avoid "Lane Number..." headers
-                parts = line.split()
-                try:
-                    idx = parts.index('Temperature')
-                    temp = parts[idx+1]
-                    # Clean it
-                    data[current_iface] = {'temperature': temp}
-                    current_iface = None
-                except:
-                    pass
+    intf_re = re.compile(r'^(?:GigabitEthernet|TenGigabitEthernet|TwentyFiveGigE|FortyGigabitEthernet|HundredGigE|Ethernet|FastEthernet|Gi|Te|Hu|Et|Fa)[\d/]+')
 
-    result = [{'interface': k, 'temperature': v['temperature']} for k,v in data.items()]
+    for line in lines:
+        line = line.strip()
+        if intf_re.match(line):
+            current_iface = line
+        elif current_iface:
+            # Look for Temperature Row: "Temperature   33.7 C ..."
+            # Ensure we don't match headers
+            if 'Temperature' in line and 'C' in line and not line.startswith('Current'):
+                 parts = line.split()
+                 try:
+                     # Find first number ending in C or number followed by C
+                     # Simple approach: look for parts
+                     idx = -1
+                     for i, p in enumerate(parts):
+                         if 'Temperature' in p: idx = i
+
+                     if idx != -1 and len(parts) > idx + 1:
+                         temp = parts[idx+1] # basic assumption: Value matches
+                         # Handle "33.7 C" vs "33.7C"
+                         if temp == 'C' and len(parts) > idx+2:
+                              # idx+1 was empty? No, likely parts split "33.7" "C"
+                              # Actually if "Temperature" is key, value is next.
+                              # If split by space: ["Temperature", "33.7", "C", ...]
+                              temp = parts[idx+1]
+
+                         if current_iface not in data: data[current_iface] = {}
+                         if 'MonitorData' not in data[current_iface]:
+                             data[current_iface]['MonitorData'] = {}
+                         data[current_iface]['MonitorData']['Temperature'] = temp
+
+                         current_iface = None
+                 except:
+                     pass
+
+    # Return dictionary keyed by interface, not a list
     with open(output_file, 'w') as f:
         import json
-        json.dump(result, f, indent=2)
+        json.dump(data, f, indent=2)
 
 
 def main():

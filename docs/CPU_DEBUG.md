@@ -246,7 +246,7 @@ sudo update-grub && sudo reboot
 
 You can demonstrate the impact of C-state jitter without a reboot using `scripts/debug/cstate_control.sh`.
 
-**Phase 1: Baseline (Deep C-states Enabled)**
+#### Phase 1: Baseline (Deep C-states Enabled)
 
 ```bash
 # 1. Start workload (e.g., training or sysbench)
@@ -261,7 +261,7 @@ watch -n 1 'turbostat --show Busy,C1,C3,C6,C7 --interval 1 | tail -5'
 # EXPECT: C6/C7 residency > 5%, measurable iteration variance
 ```
 
-**Phase 2: Performance Mode (Restricted)**
+#### Phase 2: Performance Mode (Restricted)
 
 ```bash
 # 1. Runtime Disable C-states

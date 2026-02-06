@@ -1890,6 +1890,8 @@ def hydrate_hostvars_from_disk(hostvars, output_dir):
         item_path = os.path.join(output_dir, item)
 
         hostname = item
+        if hostname == 'localhost':
+            hostname = 'amd-s0'
 
         if hostname not in hostvars:
             hostvars[hostname] = {'group_names': [], 'ansible_local': {}}

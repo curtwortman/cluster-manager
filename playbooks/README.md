@@ -4,16 +4,17 @@ This directory groups Ansible playbooks by their primary function: Networking, I
 
 ## Directory Structure
 
-| Directory | Description |
-|-----------|-------------|
+| Directory                          | Description                                                            |
+| ---------------------------------- | ---------------------------------------------------------------------- |
 | **[`install`](install/README.md)** | OS provisioning, software stacks (ROCm/RCCL), and driver installation. |
-| **[`network`](network/README.md)** | Fabric management, switch configuration, and RDMA tuning. |
-| **[`test`](test/README.md)** | Validation suites and high-performance benchmarks. |
-| **[`monitor`](monitor/README.md)** | Status tracking, inventory discovery, and metrics gathering. |
-| **[`debug`](debug/README.md)** | Deep-dive hardware and network diagnostics. |
-| **[`ops`](ops/README.md)** | General maintenance tasks (syncing, shell commands, reboots). |
+| **[`network`](network/README.md)** | Fabric management, switch configuration, and RDMA tuning.              |
+| **[`test`](test/README.md)**       | Validation suites and high-performance benchmarks.                     |
+| **[`monitor`](monitor/README.md)** | Status tracking, inventory discovery, and metrics gathering.           |
+| **[`debug`](debug/README.md)**     | Deep-dive hardware and network diagnostics.                            |
+| **[`ops`](ops/README.md)**         | General maintenance tasks (syncing, shell commands, reboots).          |
 
 Run a playbook with:
+
 ```bash
 # Using the smart alias (recommended)
 ap playbooks/<category>/<playbook_name>.yaml
@@ -23,6 +24,7 @@ ansible-playbook playbooks/<category>/<playbook_name>.yaml
 ```
 
 To limit to specific hosts:
+
 ```bash
 ansible-playbook -i inventory.ini playbooks/networking/switch_info.yaml --limit switch01
 ```
