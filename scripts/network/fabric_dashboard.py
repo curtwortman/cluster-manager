@@ -718,6 +718,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             overflow-x: auto;
             margin-bottom: 16px;
         }}
+        .markdown-content a {{
+            color: royalblue;
+        }}
     </style>
 </head>
 <body>
@@ -766,7 +769,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     <span>Host</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-dot" style="background: #536dfe"></div>
+                    <div class="legend-dot" style="background: royalblue"></div>
                     <span>Leaf</span>
                 </div>
                 <div class="legend-item">
@@ -778,8 +781,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     <span>Superspine</span>
                 </div>
                 <div class="legend-item">
-                    <div class="legend-dot" style="background: #707070"></div>
-                    <span>External/Unknown</span>
+                    <div class="legend-dot" style="background: transparent; border: 1px solid #707070"></div>
+                    <span>Unknown</span>
                 </div>
                 <div class="legend-item">
                     <div class="legend-line" style="background: #94a3b8; height: 1px;"></div>
@@ -999,7 +1002,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 let color = 'var(--text-color)';
 
                 if (role === 'leaf') {{
-                    color = '#536dfe'; // Indigo
+                    color = 'royalblue'; // RoyalBlue
                 }} else if (['external', 'unknown', 'management'].some(t => role.includes(t))) {{
                     color = '#9ca3af'; // Grey
                 }}
@@ -1519,22 +1522,24 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             .attr("r", 10 )
             .attr("fill", d => {{
                 if(d.group === 'host') return '#00c2de';
-                if(d.group === 'leaf') return '#536dfe';
+                if(d.group === 'leaf') return 'royalblue';
                 if(d.group === 'spine') return '#7c4dff';
                 if(d.group === 'superspine') return '#ba55d3';
-                return '#707070';
+                return 'transparent';
             }})
             .attr("stroke", d => {{
                 if(criticalNodes.has(d.id)) return '#ef4444';
-                return '#ffffff';
+                if(['host', 'leaf', 'spine', 'superspine'].includes(d.group)) return '#ffffff';
+                return '#707070';
             }})
             .attr("stroke-width", d => {{
-              if(criticalNodes.has(d.id)) return 2;
-              return 0;
+              if(criticalNodes.has(d.id)) return 3;
+              if(['host', 'leaf', 'spine', 'superspine'].includes(d.group)) return 0;
+              return 1;
             }})
             .attr("stroke-dasharray", d => {{
                // Only apply dashed border to nodes with RED status (port errors)
-               if(criticalNodes.has(d.id)) return "3,1";
+               //if(criticalNodes.has(d.id)) return "3,2";
                return "none";
             }})
             .style("cursor", "pointer")
@@ -1671,14 +1676,14 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             html += '<thead><tr>';
             html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">Switch</th>';
             matrixNodes.forEach(n => {{
-                let color = n.group === 'superspine' ? '#ba55d3' : n.group === 'spine' ? '#7c4dff' : '#536dfe';
+                let color = n.group === 'superspine' ? '#ba55d3' : n.group === 'spine' ? '#7c4dff' : 'royalblue';
                 html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; border: 1px solid var(--border-color); height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ' + color + '; width: 20px; white-space: nowrap; margin: 0 auto; font-weight: bold;">' + n.id + '</div></th>';
             }});
             html += '</tr></thead><tbody>';
 
             // Rows
             matrixNodes.forEach(row => {{
-                let rowColor = row.group === 'superspine' ? '#ba55d3' : row.group === 'spine' ? '#7c4dff' : '#536dfe';
+                let rowColor = row.group === 'superspine' ? '#ba55d3' : row.group === 'spine' ? '#7c4dff' : 'royalblue';
                 html += '<tr><td style="background: var(--th-bg); font-weight: bold; padding: 6px; color: ' + rowColor + '; border: 1px solid var(--border-color); white-space: nowrap;">' + row.id + '</td>';
 
                 matrixNodes.forEach(col => {{
@@ -1775,7 +1780,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             html += '<thead><tr>';
             html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">Host / Leaf</th>';
             leafNodes.forEach(n => {{
-                html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; border: 1px solid var(--border-color); height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: #536dfe; width: 20px; white-space: nowrap; margin: 0 auto; font-weight: bold;">' + n.id + '</div></th>';
+                html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; border: 1px solid var(--border-color); height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: royalblue; width: 20px; white-space: nowrap; margin: 0 auto; font-weight: bold;">' + n.id + '</div></th>';
             }});
             html += '</tr></thead><tbody>';
 
