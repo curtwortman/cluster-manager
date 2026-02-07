@@ -981,8 +981,8 @@ class FabricValidator:
                     desc = f"Excessive ({s_count}/{exp_spines} spines)"
                 else:
                     # Healthy count - Determine classification
-                    if self.rails_type:
-                        desc = f"{self.rails_type} topology"
+                    if self.spec.rails_type:
+                        desc = f"{self.spec.rails_type} topology"
                     elif transport == 'uec':
                         desc = "UEC Flexible Topology"
                     else:
@@ -1457,6 +1457,11 @@ class FabricValidator:
 
                 v_s = to_num(v_s_raw)
                 v_d = to_num(v_d_raw)
+
+                try:
+                    threshold = float(threshold)
+                except (ValueError, TypeError):
+                    threshold = 0.0
 
                 if (operator == ">" and v_s > threshold) or (operator == "<" and v_s < threshold and v_s != 0):
                      issues.append(f"{label} on {s} ({v_s_raw})")
