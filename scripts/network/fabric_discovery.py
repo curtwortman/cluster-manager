@@ -719,7 +719,16 @@ def generate_dynamic_rules(model, output_dir):
         'symbol_errors': 0,
         'crc_errors': 0,
         'flaps': 5,
-        'temperature': 65  # Default
+        'temperature': 65,
+        'temperature_warn': 65,
+        'temperature_crit': 75,
+        'temperature_shut': 85,
+        'tx_bias': 90,
+        'tx_bias_low': 10,
+        'tx_power_low': -3.5,
+        'voltage_low': 2.9,
+        'pre_fec_ber': 2.4e-4,
+        'gateway_hops': 1
     }
 
     if os.path.exists(config_rules_path):
@@ -1218,6 +1227,9 @@ def generate_dynamic_rules(model, output_dir):
         'validation_rules': {
             'global': {
                 'transport_mode': 'uec',
+                'workload': 'training',
+                'topology_type': topology_type,
+                'target_oversubscription': 1.0,
                 'mtu': discovered_mtu,
                 'speed': primary_speed,
                 'nic_speed': primary_nic_speed,

@@ -80,14 +80,23 @@ class FabricDesignSpec:
             except Exception as e:
                 print(f"Warning: Failed to load topology from {rules_path}: {e}")
 
-        # Extract port range definitions with defaults
-        leaf_spine_ports = topology.get('leaf_spine_ports', {})
-        l1_s1 = leaf_spine_ports.get('l1_s1', {'start': 256, 'end': 288, 'step': 4})
-        l1_s2 = leaf_spine_ports.get('l1_s2', {'start': 312, 'end': 344, 'step': 4})
-        l2_s1 = leaf_spine_ports.get('l2_s1', {'start': 256, 'end': 296, 'step': 4})
-        l2_s2 = leaf_spine_ports.get('l2_s2', {'start': 312, 'end': 352, 'step': 4})
+        # Extract port range definitions (no hardcoded defaults)
+        leaf_spine_ports = topology.get('leaf_spine_ports')
+        if not leaf_spine_ports:
+            raise ValueError("Missing topology.leaf_spine_ports in fabric_rules.yaml")
 
-        spine_ssp = topology.get('spine_superspine_ports', {'start': 256, 'end': 328, 'step': 4})
+        l1_s1 = leaf_spine_ports.get('l1_s1')
+        l1_s2 = leaf_spine_ports.get('l1_s2')
+        l2_s1 = leaf_spine_ports.get('l2_s1')
+        l2_s2 = leaf_spine_ports.get('l2_s2')
+
+        for name, val in [('l1_s1', l1_s1), ('l1_s2', l1_s2), ('l2_s1', l2_s1), ('l2_s2', l2_s2)]:
+            if not val:
+                raise ValueError(f"Missing topology.leaf_spine_ports.{name} in fabric_rules.yaml")
+
+        spine_ssp = topology.get('spine_superspine_ports')
+        if not spine_ssp:
+            raise ValueError("Missing topology.spine_superspine_ports in fabric_rules.yaml")
 
         # Build port sets from ranges
         def _parse_range(r):
@@ -103,41 +112,70 @@ class FabricDesignSpec:
 
         self.spine_ssp_ports = _parse_range(spine_ssp)
 
-        # global settings
+        # global settings (no hardcoded fallbacks)
         val_rules = rules.get('validation_rules', {})
         global_rules = val_rules.get('global', {})
-        self.transport_mode = str(global_rules.get('transport_mode', 'roce')).lower()
-        self.workload = str(global_rules.get('workload', 'training')).lower()
-        self.target_oversubscription = global_rules.get('target_oversubscription', 1.0)
-        self.topology_type = global_rules.get('topology_type', 'rail-optimized').lower()
+        required_globals = [
+            'transport_mode', 'workload', 'target_oversubscription',
+            'topology_type', 'speed', 'nic_speed', 'switch_speed', 'fec'
+        ]
+        missing_globals = [k for k in required_globals if k not in global_rules]
+        if missing_globals:
+            raise ValueError(f"Missing global settings in fabric_rules.yaml: {missing_globals}")
 
-        # Expected link counts
+        self.transport_mode = str(global_rules['transport_mode']).lower()
+        self.workload = str(global_rules['workload']).lower()
+        self.target_oversubscription = global_rules['target_oversubscription']
+        self.topology_type = str(global_rules['topology_type']).lower()
+        self.rails_type = str(val_rules.get('rails', {}).get('type', self.topology_type)).lower()
+        self.nic_speed = global_rules['nic_speed']
+        self.switch_speed = global_rules['switch_speed']
+
+        # Expected link counts (no hardcoded fallbacks)
         links = val_rules.get('links', {})
-        self.exp_leaf_spine_links_l1 = links.get('leaf_spine_l1', 8)
-        self.exp_leaf_spine_links_l2 = links.get('leaf_spine_l2', 10)
-        self.exp_spine_ssp_links = links.get('spine_superspine', 18)
-        self.exp_hosts_per_leaf = links.get('hosts_per_leaf', 4)
+        required_links = ['leaf_spine_l1', 'leaf_spine_l2', 'spine_superspine', 'hosts_per_leaf']
+        missing_links = [k for k in required_links if k not in links]
+        if missing_links:
+            raise ValueError(f"Missing link settings in fabric_rules.yaml: {missing_links}")
 
-        # Port Policies (from global rules, with defaults)
-        self.policy_speed_spine = '400G'
-        self.policy_speed_leaf_uplink = '400G'
-        self.policy_fec_standard = 'rs'
+        self.exp_leaf_spine_links_l1 = links['leaf_spine_l1']
+        self.exp_leaf_spine_links_l2 = links['leaf_spine_l2']
+        self.exp_spine_ssp_links = links['spine_superspine']
+        self.exp_hosts_per_leaf = links['hosts_per_leaf']
 
-        # Error Thresholds - now at top level
+        # Port Policies (from global rules)
+        self.policy_speed_spine = self.switch_speed
+        self.policy_speed_leaf_uplink = self.switch_speed
+        self.policy_fec_standard = global_rules['fec']
+
+        # Error Thresholds - now at top level (no hardcoded fallbacks)
         thresholds = val_rules.get('error_thresholds', {})
-        self.threshold_symbol_errors = thresholds.get('symbol_errors', 0)
-        self.threshold_crc_errors = thresholds.get('crc_errors', 0)
-        self.threshold_flaps = thresholds.get('flaps', 5)
-        self.threshold_temperature_warn = thresholds.get('temperature_warn', 65)
-        self.threshold_temperature_crit = thresholds.get('temperature_crit', 75)
-        self.threshold_temperature_shut = thresholds.get('temperature_shut', 85)
-        self.threshold_tx_bias = thresholds.get('tx_bias', 90) # mA
-        self.threshold_tx_power_low = thresholds.get('tx_power_low', -3.5) # dBm
-        self.threshold_voltage_low = thresholds.get('voltage_low', 2.9) # V
-        self.threshold_pre_fec_ber = thresholds.get('pre_fec_ber', 2.4e-4) # RS-FEC limit 400G
+        required_thresholds = [
+            'symbol_errors', 'crc_errors', 'flaps', 'temperature',
+            'temperature_warn', 'temperature_crit', 'temperature_shut',
+            'tx_bias', 'tx_bias_low', 'tx_power_low', 'voltage_low', 'pre_fec_ber', 'gateway_hops'
+        ]
+        missing_thresholds = [k for k in required_thresholds if k not in thresholds]
+        if missing_thresholds:
+            raise ValueError(f"Missing error_thresholds in fabric_rules.yaml: {missing_thresholds}")
+
+        self.threshold_symbol_errors = thresholds['symbol_errors']
+        self.threshold_crc_errors = thresholds['crc_errors']
+        self.threshold_flaps = thresholds['flaps']
+        self.threshold_temperature_warn = thresholds['temperature_warn']
+        self.threshold_temperature_crit = thresholds['temperature_crit']
+        self.threshold_temperature_shut = thresholds['temperature_shut']
+        self.threshold_tx_bias = thresholds['tx_bias'] # mA
+        self.threshold_tx_bias_low = thresholds['tx_bias_low'] # mA
+        self.threshold_tx_power_low = thresholds['tx_power_low'] # dBm
+        self.threshold_voltage_low = thresholds['voltage_low'] # V
+        self.threshold_pre_fec_ber = thresholds['pre_fec_ber']
 
         # IP Pattern
-        self.ip_pattern = val_rules.get('ip_pattern')
+        if 'ip_pattern' not in val_rules:
+            raise ValueError("Missing ip_pattern in fabric_rules.yaml")
+        self.ip_pattern = val_rules['ip_pattern']
+        self.gateway_hops_max = thresholds['gateway_hops']
 
         # Rail Balance Rules
         balance = val_rules.get('rail_balance', {})
@@ -336,6 +374,23 @@ class FabricValidator:
                 r_name, type_char, idx = m.groups()
                 key = f"{type_char}{idx}"
                 self.rails[r_name][key].append(d)
+
+        # Fallback: build rails from leaf_rail_map when naming doesn't match RailX-LY
+        if self.model.rail_map:
+            for leaf, rail_counts in self.model.rail_map.items():
+                leaf_role = self.model.devices.get(leaf, {}).get('role')
+                if leaf_role != 'leaf':
+                    continue
+                for rail_id, count in rail_counts.items():
+                    try:
+                        if int(count) <= 0:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                    r_name = f"Rail{rail_id}"
+                    if leaf not in self.rails[r_name]['L1'] and leaf not in self.rails[r_name]['L2']:
+                        # Default to L1 for non-standard naming (fat-tree/ToR)
+                        self.rails[r_name]['L1'].append(leaf)
 
         # Build optimized port map for O(1) attribute lookup
         self.device_port_data = {}
@@ -620,14 +675,18 @@ class FabricValidator:
 
             for leaf in leafs:
                 is_l1 = 'L1' in leaf
-                leaf_type = "L1" if is_l1 else "L2"
+                is_l2 = 'L2' in leaf
+                leaf_type = "L1" if is_l1 else ("L2" if is_l2 else None)
 
                 for spine in spines:
                     # Determine which spine group this is (S1 or S2)
                     is_s1 = 'S1' in spine
+                    is_s2 = 'S2' in spine
 
-                    # Select the appropriate port set based on leaf type and spine
-                    if is_l1:
+                    # Select the appropriate port set based on leaf/spine type
+                    if self.spec.rails_type == 'fat-tree' or leaf_type is None or (not is_s1 and not is_s2):
+                        expected_ports = self.spec.l1_spine_ports | self.spec.l2_spine_ports
+                    elif is_l1:
                         expected_ports = self.spec.l1_s1_ports if is_s1 else self.spec.l1_s2_ports
                     else:
                         expected_ports = self.spec.l2_s1_ports if is_s1 else self.spec.l2_s2_ports
@@ -860,6 +919,17 @@ class FabricValidator:
                     'rail': r_name
                 })
 
+        # If no checks were added, mark as FAIL to avoid SKIP
+        if not self.balance_checks:
+            self.balance_checks.append({
+                'leaf': 'N/A',
+                'exp': 'N/A',
+                'act': 'N/A',
+                'status': '❌ FAIL',
+                'rail': 'N/A',
+                'details': 'No rails/leaves found for balance validation'
+            })
+
     def validate_rail_topology(self):
         """Validate Advanced Rail Topology (Multi-Plane/Rail-Only)."""
         self.rail_topo_checks = []
@@ -910,15 +980,14 @@ class FabricValidator:
                     status = "⚠️ WARN (Topology Drift)"
                     desc = f"Excessive ({s_count}/{exp_spines} spines)"
                 else:
-                    # Healthy count - Determine classification
-                    if transport == 'uec':
-                        desc = "UEC Flexible Topology"
-                    elif workload == 'training':
-                        desc = "RoCE 1:1 Rail-Optimized (Non-Blocking)"
-                    elif workload == 'inference':
-                        desc = "RoCE Split-Rail (Oversubscribed)"
-                    else:
-                        desc = f"{transport.upper()} {workload.capitalize()} Architecture"
+                # Healthy count - Determine classification
+                if self.rails_type:
+                    desc = f"{self.rails_type} topology"
+                elif transport == 'uec':
+                    desc = "UEC Flexible Topology"
+                else:
+                    ratio = getattr(self.spec, 'target_oversubscription', 'N/A')
+                    desc = f"{transport.upper()} {workload.capitalize()} Architecture (Target {ratio}:1)"
 
                 self.rail_topo_checks.append({
                     'check': f'Spine Count ({leaf})',
@@ -968,6 +1037,14 @@ class FabricValidator:
                      'status': '❌ FAIL',
                      'details': f"Host {host} missing connection to {list(missing_rails)} (Rank Misalignment Risk)"
                  })
+
+        # If no checks were added, mark as FAIL to avoid SKIP
+        if not self.rail_topo_checks:
+            self.rail_topo_checks.append({
+                'check': 'Rail Topology Validation',
+                'status': '❌ FAIL',
+                'details': 'No rail topology checks generated'
+            })
 
     def validate_node_identity(self):
         """
@@ -1103,6 +1180,16 @@ class FabricValidator:
                             'details': f"Hardware Mismatch! MACs {found_macs} found, but Inventory expects {inv_mac}."
                         })
 
+        # If no checks were added, mark as FAIL to avoid SKIP
+        if not self.identity_checks:
+            self.identity_checks.append({
+                'host': 'All',
+                'interface': 'N/A',
+                'check': 'Node Identity Validation',
+                'status': '❌ FAIL',
+                'details': 'No identity checks generated'
+            })
+
     def validate_leaf_host_ip(self):
         """
         Validate Leaf-Host IP Alignment and Gateway Proximity.
@@ -1111,8 +1198,22 @@ class FabricValidator:
         """
         self.ip_checks = []
 
+        def parse_pattern_values(ip, pattern):
+            clean_ip = ip.split('/')[0]
+            parts = clean_ip.split('.')
+            if len(parts) != 4 or not pattern:
+                return {}
+            pat_parts = pattern.split('.')
+            values = {}
+            for token in ['<LeafGroup>', '<RailSubnet>', '<HostID>']:
+                if token in pat_parts:
+                    idx = pat_parts.index(token)
+                    values[token] = parts[idx]
+            return values
+
         for link in self.model.links:
-            if link.get('type') != 'host-link': continue
+            if link.get('type') != 'host-link':
+                continue
 
             src, dst = link['source'], link['target']
             s_data, d_data = self.model.devices.get(src, {}), self.model.devices.get(dst, {})
@@ -1122,47 +1223,57 @@ class FabricValidator:
             else:
                 leaf, host = dst, src
 
-            if host in self.spec.host_exceptions: continue
+            if host in self.spec.host_exceptions:
+                continue
 
             details = link.get('details', {}).get('Host Interface', {})
             host_ip = details.get('IP Address', 'N/A')
             gateway = details.get('Gateway', 'Unknown')
             hops = int(details.get('Gateway Hops', 0))
 
-            if host_ip in ['N/A', 'None', '']: continue
-
-            # 1. Rack-Subnet Alignment Check
-            # Extract Rack ID from host name (e.g. rack42-host01 -> 42)
-            import re
-            rack_match = re.search(r'r(?:ack)?(\d+)', host, re.IGNORECASE)
-            rack_id = rack_match.group(1) if rack_match else None
+            if host_ip in ['N/A', 'None', '']:
+                continue
 
             issues = []
-            status = '✅ PASS'
+            pattern = self.spec.ip_pattern
+            values = parse_pattern_values(host_ip, pattern)
 
-            if rack_id:
-                # Check if IP matches 10.<rack_id>.X.X or 172.<rack_id>.X.X pattern
-                octets = host_ip.split('.')
-                if len(octets) >= 3:
-                    # Check 2nd octet for 10.X and 3rd octet for 172.X (common patterns in this fabric)
-                    if octets[0] == '10' and octets[1] != rack_id:
-                        issues.append(f"Subnet Mismatch: Rack {rack_id} vs IP {host_ip} (Expected 10.{rack_id}.x.x)")
-                    elif octets[0] == '172' and octets[2] != rack_id:
-                        issues.append(f"Subnet Mismatch: Rack {rack_id} vs IP {host_ip} (Expected 172.x.{rack_id}.x)")
+            # 1. LeafGroup alignment if pattern specifies <LeafGroup>
+            if '<LeafGroup>' in values and self.spec.rails_type != 'fat-tree':
+                leaf_match = re.search(r'[-_]?L(\d+)', str(leaf), re.IGNORECASE)
+                if leaf_match:
+                    leaf_group = leaf_match.group(1)
+                    if values.get('<LeafGroup>') != leaf_group:
+                        issues.append(
+                            f"LeafGroup Mismatch: Leaf {leaf} expects {leaf_group} but IP is {host_ip}"
+                        )
+                else:
+                    issues.append(f"LeafGroup Mismatch: Could not infer leaf group from {leaf}")
 
-            # 2. Gateway Hop Count (1-hop rule)
-            if hops > 1:
-                issues.append(f"Gateway latency: {gateway} is {hops} hops away. Expected 1 hop (local rail).")
+            # 2. RailSubnet alignment if pattern specifies <RailSubnet>
+            if '<RailSubnet>' in values:
+                rdma = details.get('RDMA Dev')
+                expected_subnet = self.spec.rdma_subnets.get(rdma) if rdma else None
+                if expected_subnet is not None:
+                    if str(expected_subnet) != values.get('<RailSubnet>'):
+                        issues.append(
+                            f"RailSubnet Mismatch: RDMA {rdma} expects {expected_subnet} but IP is {host_ip}"
+                        )
+
+            # 3. Gateway Hop Count (configurable)
+            if hops > self.spec.gateway_hops_max:
+                issues.append(
+                    f"Gateway latency: {gateway} is {hops} hops away. Expected <= {self.spec.gateway_hops_max}"
+                )
             elif gateway == 'Unknown':
-                pass # Skip if no gateway info
+                pass
 
             if issues:
-                status = '❌ FAIL'
                 self.ip_checks.append({
                     'host': host,
                     'leaf': leaf,
                     'host_ip': host_ip,
-                    'status': status,
+                    'status': '❌ FAIL',
                     'details': "; ".join(issues)
                 })
             else:
@@ -1171,7 +1282,7 @@ class FabricValidator:
                     'leaf': leaf,
                     'host_ip': host_ip,
                     'status': '✅ PASS',
-                    'details': f"IP {host_ip} aligned with Rack {rack_id} and local gateway"
+                    'details': f"IP {host_ip} aligned with ip_pattern {pattern}"
                 })
 
 
@@ -1263,7 +1374,7 @@ class FabricValidator:
 
             issues = []
 
-            # 1. Speed Validation (Policy: Spines and Leaf Uplinks should be 400G)
+            # 1. Speed Validation (Policy driven by rules)
             s_speed_str = str(info_s.get('speed', '0').replace('G', ''))
             d_speed_str = str(info_d.get('speed', '0').replace('G', ''))
 
@@ -1277,16 +1388,30 @@ class FabricValidator:
                 d_speed = 0
 
             # Recommendation for speed issues
-            speed_rec = "Action: Force 'speed forced 400g' and 'fec rs' on both ends. Autoneg is flaky at 400G."
+            speed_rec = "Action: Force speed/FEC per fabric rules. Autoneg can be flaky at high rates."
+
+            def _speed_to_int(val):
+                try:
+                    return int(float(str(val)))
+                except Exception:
+                    return 0
 
             if s_speed_str != d_speed_str and not is_unknown:
                 issues.append(f"Speed Mismatch: {s}={s_speed_str}G vs {d}={d_speed_str}G. {speed_rec}")
-            elif s_speed < 400 and 'host' not in s and 'host' not in d and s_speed > 0:
-                # Fabric links (Leaf-Spine) MUST be 400G
-                issues.append(f"Partial Fabric Link: {s_speed_str}G (Expected 400G). Likely negotiation failure or breakout misconfig. {speed_rec}")
-            elif s_speed < 400 and ('host' in s or 'host' in d) and s_speed > 0:
-                # Host links should also be 400G in this design
-                issues.append(f"Degraded Host Link: {s_speed_str}G (Expected 400G). {speed_rec}")
+            else:
+                expected_speed = None
+                s_role = self.model.devices.get(s, {}).get('role')
+                d_role = self.model.devices.get(d, {}).get('role')
+                if 'host' in [s_role, d_role]:
+                    expected_speed = self.spec.nic_speed
+                else:
+                    expected_speed = self.spec.switch_speed
+
+                exp_val = _speed_to_int(str(expected_speed).replace('G', ''))
+                if exp_val and s_speed > 0 and s_speed < exp_val:
+                    issues.append(
+                        f"Degraded Link: {s_speed_str}G (Expected {expected_speed}). {speed_rec}"
+                    )
 
             # 2. FEC Validation
             s_fec = str(info_s.get('fec', 'N/A')).lower()
@@ -1630,7 +1755,7 @@ class FabricValidator:
         # Determine global design target from rules or default to 1:1
         # In a real scenario, this would be extracted from the rules file
         # For now we use 1:1 as the default training target
-        target_ratio = getattr(self.spec, 'target_oversubscription', 1.0)
+        target_ratio = self.spec.target_oversubscription
 
         # 1. Leaf Tier Oversubscription (Host Downlinks vs Spine Uplinks)
         for leaf in [d for d, v in self.model.devices.items() if v.get('role') == 'leaf']:
@@ -3243,7 +3368,7 @@ class FabricValidator:
             'spec': {
                 'transport_mode': getattr(self.spec, 'transport_mode', 'roce'),
                 'workload': getattr(self.spec, 'workload', 'training'),
-                'target_oversubscription': getattr(self.spec, 'target_oversubscription', 1.0),
+                'target_oversubscription': self.spec.target_oversubscription,
                 'exp_hosts_per_leaf': getattr(self.spec, 'exp_hosts_per_leaf', 4)
             },
             'summary': {

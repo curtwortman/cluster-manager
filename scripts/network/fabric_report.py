@@ -253,6 +253,24 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
     import csv
     summary = model.summary
 
+    # Load rules for speed/thresholds
+    rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+    rules = {}
+    if os.path.exists(rules_path):
+        try:
+            import yaml
+            with open(rules_path, 'r') as f:
+                rules = yaml.safe_load(f) or {}
+        except Exception:
+            rules = {}
+    global_rules = rules.get('validation_rules', {}).get('global', {})
+    speed_rules = {
+        'default': str(global_rules.get('speed', 'Unknown')),
+        'nic': str(global_rules.get('nic_speed', global_rules.get('speed', 'Unknown'))),
+        'switch': str(global_rules.get('switch_speed', global_rules.get('speed', 'Unknown')))
+    }
+    temp_threshold = rules.get('validation_rules', {}).get('error_thresholds', {}).get('temperature', 65)
+
     # --------------------------------------------------------------------------
     # Strict Health Score Calculation
     # --------------------------------------------------------------------------
@@ -290,9 +308,14 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
 
         # 3. Critical: Speed Checks (if possible)
         speed = str(link.get('speed', 'Unknown'))
-        if '400' not in speed and 'Unknown' not in speed and 'Active' not in speed:
-            # Simple heuristic, dashboard assumes 400G
-            return 'critical'
+        expected_speed = speed_rules['default']
+        if link.get('type') == 'host-link':
+            expected_speed = speed_rules['nic']
+        elif link.get('type') == 'switch-link':
+            expected_speed = speed_rules['switch']
+        if expected_speed not in ['Unknown', '']:
+            if expected_speed.replace('G', '') not in speed and 'Unknown' not in speed and 'Active' not in speed:
+                return 'critical'
 
         # 4. Warning: Temperature
         # We can scan issues for temp, or check details
@@ -303,7 +326,7 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
                 if t == 'N/A': return False
                 try:
                     val = float(re.sub(r'[^\d\.]', '', str(t)))
-                    return val > 65
+                    return val > temp_threshold
                 except: return False
 
             if is_hot(details.get('Host Interface', {})) or is_hot(details.get('Switch Port', {})):
@@ -1351,6 +1374,19 @@ def generate_validation_report(model, validation, output_dir):
     workload = getattr(validation.spec, 'workload', 'training').capitalize()
     content += f"**Fabric Context**: {transport} Transport | {workload} Workload\n\n"
 
+    # Load rules for dynamic text
+    rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+    rules = {}
+    if os.path.exists(rules_path):
+        try:
+            import yaml
+            with open(rules_path, 'r') as f:
+                rules = yaml.safe_load(f) or {}
+        except Exception:
+            rules = {}
+    global_rules = rules.get('validation_rules', {}).get('global', {})
+    speed_label = str(global_rules.get('switch_speed', global_rules.get('speed', 'Unknown')))
+
     # Validation Checks Summary
     content += "### Validation Checks Summary\n\n"
 
@@ -1716,14 +1752,14 @@ def generate_validation_report(model, validation, output_dir):
              content += f"| {i.get('link')} | {i.get('status')} | **{i.get('speed', 'N/A')}** | {i.get('issues')} | Check Auto-Neg/Cable |\n"
         content += "\n"
     else:
-        content += "✅ **Pass**: All links negotiated to their full capability (400G/200G).\n\n"
+        content += f"✅ **Pass**: All links negotiated to their full capability ({speed_label}).\n\n"
 
-    content += "#### 400G Speed Negotiation Matrix\n"
+    content += f"#### {speed_label} Speed Negotiation Matrix\n"
     content += "| Symptom | Config Match | Media Type | Fix Priority |\n"
     content += "| :--- | :--- | :--- | :--- |\n"
     content += "| DOWN | Yes | DAC/Optic | Cable/port physical check |\n"
     content += "| 200G/100G | No | Correct | Explicit Speed/FEC config |\n"
-    content += "| DOWN | No | Correct | Auto-neg settings (Force 400G) |\n"
+    content += f"| DOWN | No | Correct | Auto-neg settings (Force {speed_label}) |\n"
     content += "| 100G | Breakout | Native port | Recable breakout or reconfig |\n\n"
 
     content += "---\n\n"
@@ -1783,12 +1819,14 @@ def generate_validation_report(model, validation, output_dir):
     # 3. Rx Lane Health
     # ---------------------------------------------------------
     content += "### Rx Lane Health\n\n"
-    content += "**Definition**: Individual health of the 4 parallel SerDes lanes (400G = 4x100G) or 2 lanes (200G).\n"
+    content += f"**Definition**: Individual health of the 4 parallel SerDes lanes ({speed_label} = 4x100G) or 2 lanes (200G).\n"
     content += "**Impact**: **Link Flapping**. A single dead lane causes the link to bounce or train down to a lower speed.\n\n"
 
     # Analyze detailed lane stats from xcvr_details
     lane_details = []
     thresholds_info = {}
+    bias_high = rules.get('validation_rules', {}).get('error_thresholds', {}).get('tx_bias')
+    bias_low = rules.get('validation_rules', {}).get('error_thresholds', {}).get('tx_bias_low')
 
     for host, dev in model.devices.items():
         xcvr_text = dev.get('metadata', {}).get('xcvr_details', '')
@@ -1837,8 +1875,10 @@ def generate_validation_report(model, validation, output_dir):
 
                   try:
                       bias = float(metrics.get('Tx bias in mA', '0'))
-                      if bias > 90: issues.append(f"High Bias ({bias} mA)")
-                      elif bias < 10: issues.append(f"Low Bias ({bias} mA)")
+                      if bias_high is not None and bias > float(bias_high):
+                          issues.append(f"High Bias ({bias} mA)")
+                      elif bias_low is not None and bias < float(bias_low):
+                          issues.append(f"Low Bias ({bias} mA)")
                   except: pass
 
                   try:
@@ -1859,8 +1899,8 @@ def generate_validation_report(model, validation, output_dir):
                        })
 
     if lane_issues or lane_details:
-        content += "| Link | Lane | Issues | Suggested Action |\n"
-        content += "| --- | --- | --- | --- |\n"
+        content += "| Link | Lane | Issues | Actual | Suggested Action |\n"
+        content += "| --- | --- | --- | --- | --- |\n"
         for i in lane_issues:
               # Create compact issue description
               issue_text = i.get('issues', '')
@@ -1888,9 +1928,27 @@ def generate_validation_report(model, validation, output_dir):
                   # Limit length
                   compact_issue = compact_issue[:50] + "..." if len(compact_issue) > 50 else compact_issue
 
-              content += f"| {i['link']} | {lane_display} | {compact_issue} | Check Lane |\n"
+              # Try to extract a numeric value from the issue text
+              actual_value = "-"
+              num_match = re.search(r'([-+]?\d+(\.\d+)?)', issue_text)
+              if num_match:
+                  actual_value = num_match.group(1)
+              content += f"| {i['link']} | {lane_display} | {compact_issue} | {actual_value} | Check Lane |\n"
         for d in lane_details:
-              content += f"| {d['local']} | {d['lane']} | {d['issues']} | Check Optic/Cable |\n"
+              # Prefer explicit metrics for actual values
+              actual_value = "-"
+              if "Bias" in d['issues']:
+                  actual_value = d['metrics'].get('Tx bias in mA', '-')
+              elif "Rx Power" in d['issues']:
+                  actual_value = d['metrics'].get('Rx power in dBm', '-')
+              elif "Rx LOS" in d['issues']:
+                  actual_value = d['metrics'].get('Rx los', '-')
+              elif "Tx LOS" in d['issues']:
+                  actual_value = d['metrics'].get('Tx los', '-')
+              elif "CDR" in d['issues']:
+                  actual_value = d['metrics'].get('Rx cdr lol', '-')
+
+              content += f"| {d['local']} | {d['lane']} | {d['issues']} | {actual_value} | Check Optic/Cable |\n"
         content += "\n"
     else:
          content += "✅ **Pass**: All lanes are balanced and healthy.\n\n"
@@ -1912,8 +1970,8 @@ def generate_validation_report(model, validation, output_dir):
     content += "| **Lane 0 Failure** | **Fail** | **Pass** | **Clock Sync/Pilot Tone** | **REPLACE Optic** |\n\n"
     # Success Criteria (Global)
     content += "**✅ Success Criteria Checklist:**\n"
-    content += "- [ ] Full 400G negotiation (400 Full) on all links\n"
-    content += "- [ ] FEC KP4/RS enabled across all 400G segments\n"
+    content += f"- [ ] Full {speed_label} negotiation ({speed_label} Full) on all links\n"
+    content += f"- [ ] FEC KP4/RS enabled across all {speed_label} segments\n"
     content += "- [ ] RX_SYM < 10/hour idle, < 100/minute load\n"
     content += "- [ ] RX_CRC = 0 sustained\n"
     content += "- [ ] Max module temp < 65°C sustained\n"
@@ -1926,7 +1984,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "### Tx Lane Health\n\n"
     content += "Tx-side DOM anomalies predict intermittent failures under load—aging lasers clip during RCCL bursts, voltage ripple causes PAM4 eye closure.\n\n"
 
-    content += "#### QSFP-DD 400G Tx DOM Thresholds\n"
+    content += f"#### QSFP-DD {speed_label} Tx DOM Thresholds\n"
     content += "| Parameter | Normal Range | Warning | Alarm | Action |\n"
     content += "| :--- | :--- | :--- | :--- | :--- |\n"
     content += "| Tx Bias | 50-85mA/lane | 90mA | >100mA | REPLACE |\n"
@@ -1943,7 +2001,7 @@ def generate_validation_report(model, validation, output_dir):
     # Sub-Section: Lane Health (Per-Lane Diagnostics)
     # ------------------------------------------
     content += "### Lane Health (Per-Lane Diagnostics)\n\n"
-    content += "400G QSFP-DD uses 4x100G lanes. A single bad lane causes visible bus_bw degradation while the link stays UP.\n\n"
+    content += f"{speed_label} QSFP-DD uses 4x100G lanes. A single bad lane causes visible bus_bw degradation while the link stays UP.\n\n"
 
     content += "#### Lane Health Matrix\n"
     content += "| Symptom | Lane 0 | Lanes 1-3 | Likely Root Cause | Fix Priority |\n"
@@ -1974,7 +2032,7 @@ def generate_validation_report(model, validation, output_dir):
     content += "**Field Workflow (30min Chronic Case):**\n\n"
     content += "1. **Identify**: If high FEC uncorrectables persist after 2 cleanings and an optic swap.\n"
     content += "2. **OTDR Trace**: Map the fiber path to identify events (microbends/dirty patch panels) > 0.3dB.\n"
-    content += "3. **Stress Testing**: Use PRBS31 @ 400G line rate to validate the path stability under load.\n\n"
+    content += f"3. **Stress Testing**: Use PRBS31 @ {speed_label} line rate to validate the path stability under load.\n\n"
 
     # ------------------------------------------
     # Sub-Section: LLDP Mismatch

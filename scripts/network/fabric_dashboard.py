@@ -873,9 +873,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             </div>
 
             <div class="heatmap-wrapper">
-                <h3>Rail Balance</h3>
-                <div id="rail-heatmap" style="overflow-x: auto; padding-top: 10px;"></div>
-                <div id="rail-stats" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
+                <h3>NIC Connectivity</h3>
+                <div id="nic-heatmap" style="overflow-x: auto; padding-top: 10px;"></div>
+                <div id="nic-stats" style="font-family: monospace; margin-top: auto; padding-top: 10px; font-size: 0.9em; margin-bottom: 0;">Loading stats...</div>
             </div>
         </div>
 
@@ -1015,8 +1015,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         // Render Rail Balance Matrix
         function renderRailBalanceMatrix() {{
             if (!railData || railData.length === 0) {{
-                document.getElementById('rail-heatmap').innerHTML = '<p style="color:var(--text-muted)">No rail data available</p>';
-                document.getElementById('rail-stats').innerHTML = '';
+                document.getElementById('nic-heatmap').innerHTML = '<p style="color:var(--text-muted)">No rail data available</p>';
+                document.getElementById('nic-stats').innerHTML = '';
                 return;
             }}
 
@@ -1032,9 +1032,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             // Transposed Table: Columns = Leaves, Rows = Rails
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em; border: 1px solid var(--border-color);">';
 
-            // Header Row: "Rail ID" then Leaves
+            // Header Row: "NIC / Leaf" then Leaves
             html += '<thead><tr>';
-            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">NIC ID</th>';
+            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">NIC / Leaf</th>';
 
             leaves.forEach(leaf => {{
                 const role = (roleMap[leaf] || 'unknown').toLowerCase();
@@ -1082,7 +1082,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             }});
             html += '</tbody></table>';
 
-            document.getElementById('rail-heatmap').innerHTML = html;
+            document.getElementById('nic-heatmap').innerHTML = html;
 
             // Updated Stats Calculation (Dynamic)
             let balancedCount = 0;
@@ -1107,7 +1107,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 }}
             }});
 
-            document.getElementById('rail-stats').innerHTML = `
+            document.getElementById('nic-stats').innerHTML = `
                 <div>Balanced Leaves: ${{balancedCount}} | Imbalanced: ${{imbalancedCount}}</div>
                 <div style="margin-top: 5px; color: var(--text-muted);">Total NIC Links: ${{totalHostLinks}}</div>
             `;
@@ -1712,9 +1712,9 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             // Generate HTML Table
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em; border: 1px solid var(--border-color);">';
 
-            // Header
+            // Header Row: "Switch / Switch" then Switches
             html += '<thead><tr>';
-            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">Switch</th>';
+            html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">Switch / Switch</th>';
             matrixNodes.forEach(n => {{
                 let color = n.group === 'superspine' ? '#ba55d3' : n.group === 'spine' ? '#7c4dff' : 'royalblue';
                 html += '<th style="background: var(--th-bg); padding: 8px; vertical-align: bottom; border: 1px solid var(--border-color); height: 120px;"><div style="writing-mode: vertical-rl; transform: rotate(180deg); color: ' + color + '; width: 20px; white-space: nowrap; margin: 0 auto; font-weight: bold;">' + n.id + '</div></th>';
@@ -1816,7 +1816,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             // Generate HTML
             let html = '<table style="border-collapse: collapse; width: auto; font-size: 0.8em; border: 1px solid var(--border-color);">';
 
-            // Header
+            // Header Row: "Host / Leaf" then Leaves
             html += '<thead><tr>';
             html += '<th style="background: var(--th-bg); padding: 8px; text-align: left; border: 1px solid var(--border-color); min-width: 80px; z-index: 20;">Host / Leaf</th>';
             leafNodes.forEach(n => {{
