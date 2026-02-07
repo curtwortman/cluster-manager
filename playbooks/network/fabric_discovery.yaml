@@ -435,6 +435,18 @@
       debug:
         msg: "{{ report_out.stdout_lines }}"
 
+    - name: Run Fabric Graph Generator
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/network/fabric_graph.py
+        --topology {{ local_results_dir }}/fabric_topology.json
+        --validation {{ local_results_dir }}/fabric_validation.json
+        --output-dir {{ local_results_dir }}
+      register: graph_out
+
+    - name: Display Graph Generation Status
+      debug:
+        msg: "{{ graph_out.stdout_lines }}"
+
     - name: Regenerate Dashboard with Validation Report
       command: >
         python3 {{ playbook_dir }}/../../scripts/network/fabric_dashboard.py
@@ -455,6 +467,19 @@
     - name: Display Connection Details
       debug:
         msg: "{{ conn_breakdown_out.stdout_lines }}"
+
+    - name: Check Graphviz (dot) availability
+      command: which dot
+      register: dot_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Graphviz if missing
+      package:
+        name: graphviz
+        state: present
+      become: yes
+      when: dot_check.rc != 0
 
     - name: Render Fabric Topology (PNG)
       shell: dot -Tpng {{ local_results_dir }}/fabric_topology.dot -o {{ local_results_dir }}/fabric_topology.png

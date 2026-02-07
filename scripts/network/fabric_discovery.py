@@ -32,6 +32,33 @@ def extract_port_num(pname):
     m = re.search(r'(\d+)', pname)
     return int(m.group(1)) if m else 0
 
+def natural_sort_key(value):
+    """Natural sort key for interface names (e.g., eth2 before eth10)."""
+    if value is None:
+        return []
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r'(\d+)', str(value))]
+
+def pci_sort_key(pci):
+    """Sort key for PCI BDF strings like 0000:41:00.0."""
+    if not pci:
+        return (9999, 9999, 9999, 9999)
+    pci = str(pci).lower().replace('pci@', '')
+    parts = pci.split(':')
+    if len(parts) == 3:
+        domain, bus, devfn = parts
+    elif len(parts) == 2:
+        domain, bus, devfn = "0000", parts[0], parts[1]
+    else:
+        return (9999, 9999, 9999, 9999)
+    if '.' in devfn:
+        dev, fn = devfn.split('.', 1)
+    else:
+        dev, fn = devfn, "0"
+    try:
+        return (int(domain, 16), int(bus, 16), int(dev, 16), int(fn, 16))
+    except ValueError:
+        return (9999, 9999, 9999, 9999)
+
 def get_safe_value(data, key):
     """Safely extract value from data which might be a dict with 'value' key or a direct value."""
     val = data.get(key)
@@ -432,13 +459,32 @@ def analyze_fabric(hostvars):
                          model.add_link(hostname, ifname, remote_sys, remote_port, type='host-link', details=details)
 
             # Determine Rail IDs using stable definition from local facts (PHY NICs)
-            # This prevents Rail ID shifting when a link (like mgmt) is missing
-            all_phys_ifaces = [n.get('iface') for n in nic_interfaces if n.get('iface') and n.get('pci')]
-            all_phys_ifaces = sorted(list(set(all_phys_ifaces)))
+            # Prefer PCI ordering to avoid lexicographic issues (e.g., NIC 10 before NIC 2)
+            rdma_netdev_map = {}
+            if nic_interfaces:
+                for nic in nic_interfaces:
+                    rdma_dev = nic.get('rdma_dev')
+                    iface = nic.get('iface')
+                    if rdma_dev and iface:
+                        rdma_netdev_map[rdma_dev] = iface
 
-            if not all_phys_ifaces:
+            iface_entries = []
+            for nic in nic_interfaces:
+                iface = nic.get('iface')
+                pci = nic.get('pci')
+                if iface and pci:
+                    iface_entries.append((iface, pci))
+
+            if iface_entries:
+                unique_iface_entries = {iface: pci for iface, pci in iface_entries}
+                ordered_ifaces = sorted(
+                    unique_iface_entries.items(),
+                    key=lambda item: (pci_sort_key(item[1]), natural_sort_key(item[0]))
+                )
+                all_phys_ifaces = [iface for iface, _ in ordered_ifaces]
+            else:
                 # Fallback to discovered LLDP interfaces if facts missing
-                all_phys_ifaces = sorted(host_ifaces)
+                all_phys_ifaces = sorted(set(host_ifaces), key=natural_sort_key)
 
             rail_map = {name: i for i, name in enumerate(all_phys_ifaces)}
 
@@ -467,7 +513,7 @@ def analyze_fabric(hostvars):
                  for rlink in rdma_links:
                      # Prefer netdev to match existing Link model (Physical Interface)
                      rdma_dev_name = rlink.get('ifname')
-                     phys_dev_name = rlink.get('netdev')
+                     phys_dev_name = rlink.get('netdev') or rdma_netdev_map.get(rdma_dev_name)
 
                      if not rdma_dev_name and not phys_dev_name: continue
 
@@ -527,7 +573,9 @@ def analyze_fabric(hostvars):
                              'Physical State': rlink.get('physical_state', 'Unknown'),
                              'Netdev': rlink.get('netdev', 'Unknown')
                          }
-                         # Determine Rail
+                         # Determine Rail (map RDMA devs back to netdev if needed)
+                         if ifname not in rail_map and rdma_dev_name in rdma_netdev_map:
+                             ifname = rdma_netdev_map.get(rdma_dev_name, ifname)
                          rid = rail_map.get(ifname, -1)
 
                          model.add_link(
@@ -729,23 +777,56 @@ def generate_dynamic_rules(model, output_dir):
         else:
             discovered_fec = most_common_fec
 
-    # Extract speeds from links
-    for link in model.links:
-        speed = link.get('speed', 'Unknown')
-        # Convert to string and filter out invalid/zero speeds
-        speed_str = str(speed)
-        if speed_str not in ['Unknown', '0', 'None', ''] and speed != 0:
-            discovered_speeds.add(speed_str)
+    def normalize_speed_to_gbps(speed_value):
+        """Normalize speed strings/numbers to Gbps float."""
+        if speed_value is None:
+            return None
+        s = str(speed_value).strip()
+        if s in ['Unknown', '0', 'None', '']:
+            return None
+        try:
+            upper = s.upper()
+            if 'G' in upper:
+                num = float(re.sub(r'[^\d\.]', '', upper))
+                return num
+            if 'M' in upper:
+                num = float(re.sub(r'[^\d\.]', '', upper))
+                return num / 1000.0
+            # Raw numeric (often Mbps)
+            num = float(re.sub(r'[^\d\.]', '', upper))
+            # Heuristic: values >= 10000 are Mbps for fabric (e.g., 400000 -> 400G)
+            return num / 1000.0 if num >= 10000 else num / 1000.0
+        except Exception:
+            return None
 
-    # Determine most common speed (for validation)
-    primary_speed = '400G'  # default
-    if discovered_speeds:
+    # Extract speeds from links (normalize to Gbps)
+    link_speed_gbps = []
+    host_speed_gbps = []
+    switch_speed_gbps = []
+    for link in model.links:
+        gbps = normalize_speed_to_gbps(link.get('speed', 'Unknown'))
+        if not gbps:
+            continue
+        link_speed_gbps.append(gbps)
+        if link.get('type') == 'host-link':
+            host_speed_gbps.append(gbps)
+        elif link.get('type') == 'switch-link':
+            switch_speed_gbps.append(gbps)
+
+    def select_primary_speed(candidates, default_speed):
+        if not candidates:
+            return default_speed
         from collections import Counter
-        # Count frequency of each speed value
-        speed_counts = Counter(discovered_speeds)
-        # Get the most common speed
+        high = [s for s in candidates if s >= 50]
+        pick = high if high else candidates
+        speed_counts = Counter(pick)
         most_common_speed = speed_counts.most_common(1)[0][0]
-        primary_speed = most_common_speed
+        return f"{int(round(most_common_speed))}G"
+
+    # Determine most common fabric speeds (prefer >=50G)
+    primary_speed = select_primary_speed(link_speed_gbps, '400G')
+    primary_nic_speed = select_primary_speed(host_speed_gbps, primary_speed)
+    primary_switch_speed = select_primary_speed(switch_speed_gbps, primary_speed)
 
     # Extract RDMA subnet mappings from host interfaces
     for hostname, device in model.devices.items():
@@ -793,7 +874,7 @@ def generate_dynamic_rules(model, output_dir):
 
             if ip_addr != 'N/A' and '.' in ip_addr:
                  clean_ip = ip_addr.split('/')[0]
-                 if rdma_dev != 'N/A' and rdma_dev.startswith('ionic'):
+                 if rdma_dev != 'N/A' and (rdma_dev.startswith('ionic') or rdma_dev.endswith('_rdma')):
                      rdma_ips[rdma_dev].append(clean_ip)
                  ip_samples.append(clean_ip)
 
@@ -936,6 +1017,63 @@ def generate_dynamic_rules(model, output_dir):
                  connected_hosts.add(l['source'])
         if connected_hosts:
              leaf_host_counts.append(len(connected_hosts))
+
+    # Detect topology type based on host->leaf distribution
+    # - split-rail: hosts span a small number of leaves (evenly split)
+    # - rail-optimized: hosts span many leaves
+    # - fat-tree: hosts connect to a single leaf (ToR behavior)
+    host_leafs = defaultdict(set)
+    host_link_counts = defaultdict(int)
+    for l in model.links:
+        s, t = l['source'], l['target']
+        s_role = model.devices.get(s, {}).get('role')
+        t_role = model.devices.get(t, {}).get('role')
+
+        if s_role == 'host' and t_role == 'leaf':
+            host_leafs[s].add(t)
+            host_link_counts[s] += 1
+        elif t_role == 'host' and s_role == 'leaf':
+            host_leafs[t].add(s)
+            host_link_counts[t] += 1
+
+    total_hosts = len(host_leafs)
+    single_leaf_hosts = sum(1 for leafs in host_leafs.values() if len(leafs) <= 1)
+
+    if total_hosts == 0:
+        topology_type = 'unknown'
+    elif (single_leaf_hosts / total_hosts) >= 0.8:
+        topology_type = 'fat-tree'
+    else:
+        avg_leafs = sum(len(leafs) for leafs in host_leafs.values()) / total_hosts
+        avg_links = sum(host_link_counts.values()) / total_hosts if host_link_counts else avg_leafs
+        # Rail-optimized: each NIC lands on a different leaf (leafs ~= links)
+        if avg_leafs >= 4 or (avg_links > 0 and (avg_leafs / avg_links) >= 0.8):
+            topology_type = 'rail-optimized'
+        else:
+            topology_type = 'split-rail'
+
+    # If fat-tree, allow all RDMA devices on both rails
+    if topology_type == 'fat-tree':
+        all_rdma_devs = set()
+        for dev in model.devices.values():
+            if dev.get('role') != 'host':
+                continue
+            for nic in dev.get('metadata', {}).get('interfaces', []):
+                rdma_dev = nic.get('rdma_dev')
+                if rdma_dev and rdma_dev != 'N/A' and rdma_dev.endswith('_rdma'):
+                    all_rdma_devs.add(rdma_dev)
+
+        if not all_rdma_devs:
+            all_rdma_devs.update([r for rails in discovered_rail_alignment_map.values() for r in rails])
+        if not all_rdma_devs:
+            all_rdma_devs.update(rdma_subnic_count.keys())
+
+        all_rdma_devs = sorted(all_rdma_devs)
+        if all_rdma_devs:
+            discovered_rail_alignment = {
+                'Rail0': all_rdma_devs,
+                'Rail1': all_rdma_devs
+            }
 
     from statistics import median
     # Use min/max range to strictly reflect discovered topology
@@ -1082,6 +1220,8 @@ def generate_dynamic_rules(model, output_dir):
                 'transport_mode': 'uec',
                 'mtu': discovered_mtu,
                 'speed': primary_speed,
+                'nic_speed': primary_nic_speed,
+                'switch_speed': primary_switch_speed,
                 'fec': discovered_fec,
                 'host_nics': avg_nics_per_host,
                 'total_host_links': len([l for l in model.links if l.get('type') == 'host-link']),
@@ -1101,6 +1241,7 @@ def generate_dynamic_rules(model, output_dir):
             },
             'rails': {
                 'groups': num_rail_groups,
+                'type': topology_type,
                 'alignment': dict(discovered_rail_alignment) if discovered_rail_alignment else {
                     'Rail0': ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8'],
                     'Rail1': ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
@@ -1169,6 +1310,8 @@ def generate_dynamic_rules(model, output_dir):
         rails_section = dynamic_rules['validation_rules']['rails']
         f.write(f"    groups: {rails_section['groups']}\n")
 
+        f.write("\n    # Rail Type - split-rail | rail-optimized | fat-tree\n")
+        f.write(f"    type: {rails_section.get('type', 'unknown')}\n")
         f.write("\n    # Rail Alignment - Grouping of RDMA devices by network rail\n")
         f.write("    alignment:\n")
         for rail, devices in rails_section['alignment'].items():
@@ -1362,6 +1505,8 @@ def validate_fabric(model, output_dir=None):
 
     # Initialize Defaults
     expected_speed = '400G'
+    expected_nic_speed = None
+    expected_switch_speed = None
     expected_mtu = 9100
     expected_fec = 'rs'
     switch_links = 32
@@ -1372,6 +1517,8 @@ def validate_fabric(model, output_dir=None):
     # Extract Global Rules
     g_rules = val_rules.get('global', {})
     expected_speed = g_rules.get('speed', expected_speed)
+    expected_nic_speed = g_rules.get('nic_speed', expected_speed)
+    expected_switch_speed = g_rules.get('switch_speed', expected_speed)
     expected_mtu = g_rules.get('mtu', expected_mtu)
     expected_fec = g_rules.get('fec', expected_fec)
     switch_links = g_rules.get('switch_links', switch_links)
@@ -1380,9 +1527,11 @@ def validate_fabric(model, output_dir=None):
     total_host_links = g_rules.get('total_host_links', total_host_links)
     total_switch_links = g_rules.get('total_switch_links', total_switch_links)
 
-    # Extract Rail Balance Rules
-    rail_balance_rules = val_rules.get('rail_balance', {})
-    allowed_rails_per_leaf = rail_balance_rules.get('allowed_rails_per_leaf', [1, 4])
+    # Extract Rail Balance Rules (support legacy and current structures)
+    rail_balance_rules = val_rules.get('rail_balance', {}) or val_rules.get('rails', {}).get('balance', {})
+    allowed_rails_per_leaf = rail_balance_rules.get('allowed_rails_per_leaf')
+    if not allowed_rails_per_leaf:
+        allowed_rails_per_leaf = rail_balance_rules.get('allowed_host_counts', [1, 4])
     enforce_rail_balance = rail_balance_rules.get('enforce_balance', True)
 
     # Helper to add issues checking exceptions
@@ -1489,6 +1638,18 @@ def validate_fabric(model, output_dir=None):
                      host_leaf_rails[node][leaf].append(rail)
 
     # Check for duplicate rail landing
+    # Detect ToR/Fat-tree mode: hosts land on a single leaf
+    tor_hosts = 0
+    total_hosts = len(host_leaf_rails)
+    for host, leafs in host_leaf_rails.items():
+        if len(leafs.keys()) <= 1:
+            tor_hosts += 1
+
+    is_tor_topology = (total_hosts > 0 and (tor_hosts / total_hosts) >= 0.8)
+    if is_tor_topology and host_nics:
+        # In ToR/Fat-tree, all rails can land on a single leaf
+        allowed_rails_per_leaf = [host_nics]
+
     for host, leafs in host_leaf_rails.items():
         for leaf, rails in leafs.items():
             count = len(rails)
@@ -1515,9 +1676,15 @@ def validate_fabric(model, output_dir=None):
         speed = str(l.get('speed', 'Unknown'))
         if speed != 'Unknown':
             # Check against Expected Speed
-            if speed != '0' and speed != expected_speed:
-                 # Check if it's a host link or ISL (ignore slow mgmt links if any)
-                 add_issue(f"Speed Mismatch: Link {l['id']} is {speed} (Expected {expected_speed})", 'warning', [l['source'], l['target']])
+            if speed != '0':
+                 # Pick expected speed by link type
+                 link_expected = expected_speed
+                 if l.get('type') == 'host-link' and expected_nic_speed:
+                     link_expected = expected_nic_speed
+                 elif l.get('type') == 'switch-link' and expected_switch_speed:
+                     link_expected = expected_switch_speed
+                 if speed != link_expected:
+                     add_issue(f"Speed Mismatch: Link {l['id']} is {speed} (Expected {link_expected})", 'warning', [l['source'], l['target']])
 
             # Create normalized link ID for bidirectional matching
             n1, n2 = sorted([l['source'], l['target']])
@@ -1674,6 +1841,13 @@ def validate_fabric(model, output_dir=None):
 
                  # Check RDMA -> IP Subnet Mapping
                  expected_subnet = rdma_subnic_map.get(rdma)
+                 if expected_subnet is None and rdma_subnic_map:
+                     iface = details.get('Interface', 'Unknown')
+                     issue = f"Host {host}:{iface}: RDMA {rdma} not present in rdma_subnets rules"
+                     summary['ip_mismatches'].append(issue)
+                     summary['issues'].append(f"⚠️ RDMA/IP Mismatch: {issue}")
+                     summary['warnings'] += 1
+                     continue
                  if expected_subnet:
                      parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
                      if parsed:

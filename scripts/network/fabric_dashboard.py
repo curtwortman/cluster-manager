@@ -53,7 +53,14 @@ def calculate_link_status_color(link, rules=None):
     # Determine target speed from rules or default to 400
     target_speed = '400'
     if rules:
-        r_speed = rules.get('validation_rules', {}).get('global', {}).get('speed', '400G')
+        g_rules = rules.get('validation_rules', {}).get('global', {})
+        link_type = link.get('type')
+        if link_type == 'host-link':
+            r_speed = g_rules.get('nic_speed', g_rules.get('speed', '400G'))
+        elif link_type == 'switch-link':
+            r_speed = g_rules.get('switch_speed', g_rules.get('speed', '400G'))
+        else:
+            r_speed = g_rules.get('speed', '400G')
         # Extract numeric part e.g. 400 from 400G
         m = re.search(r'\d+', str(r_speed))
         if m: target_speed = m.group(0)
@@ -97,6 +104,40 @@ def calculate_link_status_color(link, rules=None):
 
     return 'green'
 
+def infer_link_root_cause(link):
+    """Provide a concise root-cause description for a link issue."""
+    details = link.get('details', {}) or {}
+    custom = link.get('custom_fields', {}) or {}
+
+    if link.get('source') == "Disconnected" or link.get('target') == "Disconnected":
+        return "No LLDP neighbor / cable missing or port down"
+
+    phys_state = custom.get('rdma_phys_state') or details.get('Physical State')
+    rdma_state = custom.get('rdma_state') or details.get('RDMA State')
+
+    host_iface = details.get('Host Interface', {}) or {}
+    host_link = host_iface.get('Link') or host_iface.get('Status')
+
+    switch_port = details.get('Switch Port', {}) or {}
+    switch_status = switch_port.get('Status') or switch_port.get('Oper')
+
+    if phys_state and str(phys_state).upper() == "DISABLED":
+        return "RDMA physical state DISABLED"
+    if rdma_state and str(rdma_state).upper() in ["DOWN", "POLLING", "INIT", "DISABLED"]:
+        return f"RDMA state {rdma_state}"
+    if host_link and str(host_link).lower() in ["down", "disabled", "unknown"]:
+        return f"Host link {host_link}"
+    if switch_status and str(switch_status).lower() in ["down", "admin down", "disabled", "inactive"]:
+        return f"Switch port {switch_status}"
+
+    status = str(link.get('status', 'Unknown')).lower()
+    if status not in ['up', 'active', 'connected', 'good'] and str(link.get('speed', '0')) in ['0', 'unknown']:
+        return "No carrier / link not detected"
+    if status not in ['up', 'active', 'connected', 'good']:
+        return f"Link status {status}"
+
+    return "Healthy"
+
 def _load_embedded_csvs(output_dir):
     data = {}
     csv_files = ['devices', 'links', 'issues', 'port_errors', 'health_score']
@@ -129,6 +170,23 @@ def _load_embedded_markdown(output_dir):
         else:
             data[key] = "# " + filename + "\nReport not found. Please ensure discovery/analysis scripts have run."
     return json.dumps(data)
+
+def _count_issue_severity(output_dir):
+    """Count critical vs warning issues from issues.csv."""
+    issues_path = os.path.join(output_dir, 'exports', 'issues.csv')
+    critical = 0
+    warning = 0
+    if not os.path.exists(issues_path):
+        return critical, warning
+
+    with open(issues_path, 'r') as f:
+        for row in csv.DictReader(f):
+            severity = str(row.get('Severity', '')).strip()
+            if severity == 'Critical':
+                critical += 1
+            elif severity == 'Warning':
+                warning += 1
+    return critical, warning
 
 def _build_topology_json(devices, links, rules=None):
     # Nodes
@@ -167,13 +225,15 @@ def _build_topology_json(devices, links, rules=None):
         if s_role == 'unknown' or t_role == 'unknown':
              health = 'unknown'
 
+        root_cause = infer_link_root_cause(l) if health in ['critical', 'warning'] else "Healthy"
         links_list.append({
             "source": l['source'],
             "target": l['target'],
             "value": 1,
             "health": health,
             "speed": str(l.get('speed', 'Unknown')),
-            "rail": l.get('rail', 'N/A')
+            "rail": l.get('rail', 'N/A'),
+            "issue": root_cause
         })
 
     return json.dumps(nodes_list), json.dumps(links_list)
@@ -930,28 +990,7 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                         contentFound = true;
                     }}
 
-                    // 2. Link Status Issues (Dynamic from Graph)
-                    // We need to access 'links' variable from global scope
-                    const badLinks = links.filter(l => l.health === linkStatus);
-
-                    if (badLinks.length > 0) {{
-                         // Convert links to table-friendly format
-                         const linkRows = badLinks.map(l => {{
-                             const s = typeof l.source === 'object' ? l.source.id : l.source;
-                             const t = typeof l.target === 'object' ? l.target.id : l.target;
-                             return {{
-                                 'Source': s,
-                                 'Target': t,
-                                 'Speed': l.speed,
-                                 'Rail': l.rail,
-                                 'Issue': linkStatus === 'critical' ? 'Critical Link Health (Red)' : 'Warning Link Health (Yellow)'
-                             }};
-                         }});
-
-                         html += `<h4 style="margin-top: 20px;">${{severity}} Links</h4><p style="font-size:0.9em; margin-bottom:10px; color:var(--text-muted)">Links identified as ${{linkStatus}} by health checks.</p>`;
-                         html += arrayToTable(linkRows);
-                         contentFound = true;
-                    }}
+                    // Link issues are sourced only from issues.csv
 
                     if (!contentFound) {{
                         html = '<p style="color: var(--text-muted);">No issues found in this category.</p>';
@@ -1095,7 +1134,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
             // Header row
             headers.forEach(header => {{
-                html += `<th>${{header}}</th>`;
+                const displayHeader = header === 'Issue' ? 'Description' : header;
+                html += `<th>${{displayHeader}}</th>`;
             }});
             html += '</tr></thead><tbody>';
 
@@ -1895,15 +1935,13 @@ if __name__ == "__main__":
             if not skip_issue:
                 filtered_issues.append(issue)
 
-        # Recalculate critical and warning counts
-        critical_count = sum(1 for issue in filtered_issues if '❌' in str(issue))
-        warning_count = sum(1 for issue in filtered_issues if '⚠️' in str(issue) and '❌' not in str(issue))
-
         summary['issues'] = filtered_issues
-        summary['critical'] = critical_count
-        summary['warnings'] = warning_count
+        print(f"Filtered summary: {len(filtered_issues)} issues (was {len(original_issues)} total issues)")
 
-        print(f"Filtered summary: {critical_count} critical, {warning_count} warnings (was {len(original_issues)} total issues)")
+    # Issue counts should reflect issues.csv, not link health
+    issues_critical, issues_warning = _count_issue_severity(args.output_dir)
+    summary['critical'] = issues_critical
+    summary['warnings'] = issues_warning
 
     # --------------------------------------------------------------------------
     # Strict Health Score Calculation (Matching fabric_report.py)
@@ -1951,9 +1989,9 @@ if __name__ == "__main__":
         else:
             recalc_healthy += 1
 
-    # Update Summary with Recalculated Stats
-    summary['critical'] = recalc_critical
-    summary['warnings'] = recalc_warning
+    # Update Summary with Recalculated Link Stats (separate from issues)
+    summary['link_critical'] = recalc_critical
+    summary['link_warnings'] = recalc_warning
     summary['ignored_links'] = recalc_ignored
     summary['healthy_links'] = recalc_healthy
 

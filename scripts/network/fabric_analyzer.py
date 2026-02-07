@@ -136,6 +136,9 @@ class FabricDesignSpec:
         self.threshold_voltage_low = thresholds.get('voltage_low', 2.9) # V
         self.threshold_pre_fec_ber = thresholds.get('pre_fec_ber', 2.4e-4) # RS-FEC limit 400G
 
+        # IP Pattern
+        self.ip_pattern = val_rules.get('ip_pattern')
+
         # Rail Balance Rules
         balance = val_rules.get('rail_balance', {})
         self.allowed_host_counts = balance.get('allowed_host_counts', [])
@@ -984,6 +987,28 @@ class FabricValidator:
         """
         self.identity_checks = []
 
+        def parse_ip_subnet(ip):
+            """Extract tier/subnet from a fabric IP using ip_pattern if available."""
+            if not ip or ip in ['N/A', 'None', 'Unknown']:
+                return None
+            try:
+                clean_ip = str(ip).split('/')[0]
+                parts = clean_ip.split('.')
+                if len(parts) != 4:
+                    return None
+
+                pattern = getattr(self.spec, 'ip_pattern', None)
+                if pattern:
+                    pat_parts = pattern.split('.')
+                    if '<RailSubnet>' in pat_parts:
+                        idx = pat_parts.index('<RailSubnet>')
+                        return int(parts[idx])
+
+                # Fallback: assume rail subnet in octet 2
+                return int(parts[1])
+            except Exception:
+                return None
+
         # 1. Validate RDMA Driver Binding and BDF
         for l in self.model.links:
             if l.get('type') == 'host-link':
@@ -1013,6 +1038,42 @@ class FabricValidator:
                             'check': 'RDMA Driver Binding',
                             'status': '✅ PASS',
                             'details': f"RDMA {rdma} correctly bound to mlx5_core"
+                        })
+
+        # 1.5 Validate IP-to-NIC Order via RDMA Subnet Mapping
+        # Uses validation_rules.rdma_subnets to assert IP subnet alignment per RDMA device
+        if getattr(self.spec, 'rdma_subnets', {}):
+            for host, device in self.model.devices.items():
+                if device.get('role') != 'host':
+                    continue
+                if host in self.spec.host_exceptions:
+                    continue
+
+                iface_to_rail = {}
+                for rail_id, iface in self.model.rail_mapping.get(host, {}).items():
+                    iface_to_rail[iface] = rail_id
+
+                interfaces = device.get('metadata', {}).get('interfaces', [])
+                for nic in interfaces:
+                    iface = nic.get('iface')
+                    rdma = nic.get('rdma_dev')
+                    ip = nic.get('ip', 'N/A')
+                    if not iface or not rdma:
+                        continue
+
+                    expected_subnet = self.spec.rdma_subnets.get(rdma)
+                    actual_subnet = parse_ip_subnet(ip)
+                    if expected_subnet is None or actual_subnet is None:
+                        continue
+
+                    if actual_subnet != expected_subnet:
+                        rail = iface_to_rail.get(iface, 'N/A')
+                        self.identity_checks.append({
+                            'host': host,
+                            'interface': iface,
+                            'check': 'IP/NIC Order Mapping',
+                            'status': '❌ FAIL',
+                            'details': f"RDMA {rdma} expected subnet {expected_subnet} but IP is {ip} (subnet {actual_subnet}), rail {rail}"
                         })
 
         # 2. Inventory Alignment (SSD Swap Detection)

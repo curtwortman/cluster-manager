@@ -380,11 +380,11 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
                         f"{health_score:.1f}%",
                         'Links with UP status and no errors'])
 
-        writer.writerow(['Overall Health', 'Links with Warnings', warning_links_count,
+        writer.writerow(['Overall Health', 'Warning Links', warning_links_count,
                         f"{warn_pct:.1f}%",
                         'Links with non-critical issues'])
 
-        writer.writerow(['Overall Health', 'Critical Issues', critical_count,
+        writer.writerow(['Overall Health', 'Critical Links', critical_count,
                         f"{crit_pct:.1f}%",
                         'Links down or with critical errors'])
 
@@ -395,6 +395,12 @@ def generate_health_score_csv(model, validation, output_dir, host_exceptions=Non
                         'Unknown', 'Links with indeterminate status'])
 
         # Issue Breakdown
+        issue_critical = sum(1 for issue in summary.get('issues', []) if '❌' in str(issue))
+        issue_warning = sum(1 for issue in summary.get('issues', []) if '⚠️' in str(issue) and '❌' not in str(issue))
+        writer.writerow(['Issues', 'Critical Issues', issue_critical,
+                        'Count', 'Issues marked as critical'])
+        writer.writerow(['Issues', 'Warnings', issue_warning,
+                        'Count', 'Issues marked as warnings'])
         writer.writerow(['Issues', 'Speed Mismatches', len(summary.get('speed_mismatches', [])),
                         'Check Details', 'Links with asymmetric or unexpected speeds'])
         writer.writerow(['Issues', 'Duplicate Rail Landings', len(summary.get('duplicate_rail_landings', [])),
@@ -1638,8 +1644,38 @@ def generate_validation_report(model, validation, output_dir):
             down_links.append(l)
 
     if down_links:
-        content += "| Link ID | Source | Target | Status | State | Speed | Details |\n"
-        content += "| --- | --- | --- | --- | --- | --- | --- |\n"
+        def infer_root_cause(link):
+            details = link.get('details', {})
+            custom = link.get('custom_fields', {})
+
+            if link.get('source') == "Disconnected" or link.get('target') == "Disconnected":
+                return "No LLDP neighbor / cable missing or port down"
+
+            phys_state = custom.get('rdma_phys_state') or details.get('Physical State')
+            rdma_state = custom.get('rdma_state') or details.get('RDMA State')
+
+            host_iface = details.get('Host Interface', {})
+            host_link = host_iface.get('Link') or host_iface.get('Status')
+
+            switch_port = details.get('Switch Port', {})
+            switch_status = switch_port.get('Status') or switch_port.get('Oper')
+
+            if phys_state and str(phys_state).upper() == "DISABLED":
+                return "RDMA physical state DISABLED"
+            if rdma_state and str(rdma_state).upper() in ["DOWN", "POLLING", "INIT", "DISABLED"]:
+                return f"RDMA state {rdma_state}"
+            if host_link and str(host_link).lower() in ["down", "disabled", "unknown"]:
+                return f"Host link {host_link}"
+            if switch_status and str(switch_status).lower() in ["down", "admin down", "disabled", "inactive"]:
+                return f"Switch port {switch_status}"
+
+            status = str(link.get('status', 'Unknown')).lower()
+            if status not in ['up', 'active', 'connected', 'good'] and str(link.get('speed', '0')) in ['0', 'unknown']:
+                return "No carrier / link not detected"
+            return "Link down (cause unknown)"
+
+        content += "| Link ID | Source | Target | Status | State | Speed | Root Cause | Details |\n"
+        content += "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
         for l in down_links:
              det = l.get('details', {})
 
@@ -1656,8 +1692,9 @@ def generate_validation_report(model, validation, output_dir):
              if status and isinstance(status, str):
                  status = status.upper()
 
+             root_cause = infer_root_cause(l)
              det_str = f"Netdev: {det.get('Netdev', '-')}"
-             content += f"| {l.get('id')} | {l.get('source')} ({l.get('source_port')}) | {l.get('target')} ({l.get('target_port')}) | **{status}** | {phys_state} | {l.get('speed')} | {det_str} |\n"
+             content += f"| {l.get('id')} | {l.get('source')} ({l.get('source_port')}) | {l.get('target')} ({l.get('target_port')}) | **{status}** | {phys_state} | {l.get('speed')} | {root_cause} | {det_str} |\n"
         content += "\n**Recommendations**:\n"
         content += "1. **Check Cables**: Verify physical connectivity for DOWN links.\n"
         content += "2. **Verify Configuration**: Ensure ports are administratively UP.\n\n"
@@ -2368,6 +2405,47 @@ def generate_validation_report(model, validation, output_dir):
     else:
         exp_hosts = getattr(validation.spec, 'exp_hosts_per_leaf', '?')
         content += f"✅ **No Action Required**: All leaf switches have the expected distribution of {exp_hosts} hosts each.\n\n"
+
+    # Detailed Rail Distribution (per rail ID)
+    leaf_rail_map = model.rail_map or {}
+    if leaf_rail_map:
+        rail_ids = set()
+        for rails in leaf_rail_map.values():
+            for r_key in rails.keys():
+                try:
+                    rail_ids.add(int(r_key))
+                except (TypeError, ValueError):
+                    continue
+        if rail_ids:
+            max_rail = max(rail_ids)
+            rail_list = list(range(0, max_rail + 1))
+        else:
+            rail_list = [0, 1, 2, 3]
+
+        content += "#### Rail Distribution by Leaf\n\n"
+        content += "| Leaf | " + " | ".join([f"Rail {r}" for r in rail_list]) + " | Status |\n"
+        content += "|" + " --- |" * (len(rail_list) + 2) + "\n"
+
+        for leaf in sorted(leaf_rail_map.keys()):
+            raw_rails = leaf_rail_map[leaf]
+            rails = {str(k): v for k, v in raw_rails.items()}
+            counts = []
+            for r in rail_list:
+                counts.append(rails.get(str(r), raw_rails.get(r, 0)))
+
+            nonzero = [c for c in counts if c > 0]
+            if not nonzero:
+                status = "⚠️ No Rail Links"
+            elif any(c == 0 for c in counts):
+                status = "⚠️ Missing Rail"
+            elif max(nonzero) - min(nonzero) > 1:
+                status = "⚠️ Imbalanced"
+            else:
+                status = "✅ Balanced"
+
+            row_counts = " | ".join(str(c) for c in counts)
+            content += f"| {leaf} | {row_counts} | {status} |\n"
+        content += "\n"
 
     # ------------------------------------------
     # Section: Oversubscription
