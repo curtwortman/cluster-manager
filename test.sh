@@ -23,7 +23,7 @@ if [[ " $LIST all " =~ " $MODE " ]]; then
         if [[ "$MODE" == "all" || "$MODE" == "$r" ]]; then
             if [[ "$r" == "ib" ]]; then
                 echo "Running IB benchmarks via orchestration script..."
-                ./playbooks/test/run_ib_all.sh
+                ./scripts/test/run_ib_all.sh
             else
                 for p in ${!r}; do
                     echo "Running $p $ARGS ..."

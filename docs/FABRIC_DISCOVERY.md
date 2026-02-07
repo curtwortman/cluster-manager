@@ -207,7 +207,7 @@ python3 scripts/fabric_analyzer.py \
 
 #### Markdown Reports
 
-- **fabric_summary.md** (Discovery Report):
+- **fabric_report.md** (Discovery Report):
   - Executive summary with health metrics
   - Key statistics (devices, links, rails, errors)
   - Critical issues list
@@ -288,7 +288,7 @@ This executes the full pipeline:
 
 ```bash
 # Quick health check
-cat results/fabric_discovery/fabric_summary.md
+cat results/fabric_discovery/fabric_report.md
 
 # Detailed validation
 cat results/fabric_discovery/fabric_validation.md
@@ -308,7 +308,7 @@ xdg-open results/fabric_discovery/fabric_dashboard.html
 | `fabric_topology.json`   | JSON     | fabric_discovery.py | Source of truth - complete topology model       |
 | `fabric_rules.yaml`      | YAML     | fabric_discovery.py | Auto-generated validation specifications        |
 | `fabric_validation.json` | JSON     | fabric_analyzer.py  | Structured validation results                   |
-| `fabric_summary.md`      | Markdown | fabric_report.py    | Executive summary report                        |
+| `fabric_report.md`       | Markdown | fabric_report.py    | Discovery report (comprehensive)               |
 | `fabric_validation.md`   | Markdown | fabric_report.py    | Detailed validation report with recommendations |
 | `fabric_topology.md`     | Markdown | fabric_report.py    | Granular topology breakdown                     |
 | `fabric_dashboard.html`  | HTML     | fabric_dashboard.py | Interactive web dashboard                       |
@@ -486,7 +486,7 @@ fabric_report.py
 
 **Diagnosis**:
 
-1. Check `fabric_summary.md` Critical Issues section
+1. Check `fabric_report.md` Critical Issues section
 2. Review `fabric_validation.md` Missing Links section
 3. Look for "Admin Up, Oper Down" (physical issue) vs "Admin Down" (config issue)
 
@@ -501,7 +501,7 @@ fabric_report.py
 
 **Diagnosis**:
 
-1. Check `fabric_summary.md` Rail Balance table
+1. Check `fabric_report.md` Rail Balance table
 2. Verify `fabric_rules.yaml` alignment section matches actual cabling
 
 **Resolution**:
@@ -566,7 +566,7 @@ links:
 ```bash
 # Cron job for daily health checks
 0 6 * * * cd /path/to/scaleout-utils && \
-  ansible-playbook -i config/iansible-playbook playbooks/networking/fabric_discovery.yaml --tags validatel -s "Fabric Health Report" admin@example.com < results/fabric_discovery/fabric_summary.md
+  ansible-playbook -i config/iansible-playbook playbooks/networking/fabric_discovery.yaml --tags validatel -s "Fabric Health Report" admin@example.com < results/fabric_discovery/fabric_report.md
 ```
 
 ### CI/CD Integration

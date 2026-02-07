@@ -788,11 +788,14 @@ class FabricValidator:
                 if u_match:
                     leaf_swaps[node] += 1
                     desc = f"Cable Swap: Port {m['port']} connected to {u_match['connected_to']}, should be {m['should_connect_to']}"
+                    port_info = self.extract_port_status(node, m['port'])
+                    port_phys = extract_port_from_alias(port_info.get('alias', 'N/A'))
 
                     self.fixation_plan.append({
                         'node': node,
                         'action': 'REWIRE',
                         'port': m['port'],
+                        'port_phys': port_phys,
                         'current': u_match['connected_to'],
                         'target': m['should_connect_to'],
                         'desc': desc
@@ -804,14 +807,18 @@ class FabricValidator:
                         'connection_type': 'Cable Swap',
                         'device_a': node,
                         'port_a_interface': m['port'],
+                        'port_a_phys': port_phys,
                         'diagnosis': f"❌ Cable Swap: Dest {u_match['connected_to']} (Actual) vs {m['should_connect_to']} (Expected)",
                         'severity': 'Critical' if leaf_swaps[node] > 5 else 'High' if leaf_swaps[node] >= 3 else 'Medium'
                     })
                 else:
+                    port_info = self.extract_port_status(node, m['port'])
+                    port_phys = extract_port_from_alias(port_info.get('alias', 'N/A'))
                     self.fixation_plan.append({
                         'node': node,
                         'action': 'CONNECT',
                         'port': m['port'],
+                        'port_phys': port_phys,
                         'current': 'DISCONNECTED',
                         'target': m['should_connect_to'],
                         'desc': f"Missing Connection: Connect Port {m['port']} to {m['should_connect_to']}"
@@ -1045,15 +1052,6 @@ class FabricValidator:
                 'status': '❌ FAIL',
                 'details': 'No rail topology checks generated'
             })
-
-    def validate_node_identity(self):
-        """
-        Validate Host Identity:
-        Checks if the discovered Hostname/MAC/IP alignment matches the Inventory.
-        Also validates RDMA device to IP subnet mapping.
-        Crucial for detecting SSD Swaps where identity (Hostname/IP) moves to wrong Hardware (MAC).
-        """
-        self.identity_checks = []
 
     def validate_node_identity(self):
         """
@@ -3357,6 +3355,7 @@ class FabricValidator:
         self.validate_buffer_health()
         self.validate_mac_health()
         self.validate_host_redundancy()
+        self.validate_pfc_storm_check()
 
     def generate_json_report(self):
         """Generate machine-readable JSON report."""

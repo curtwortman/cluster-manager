@@ -194,6 +194,24 @@
       register: bw_client_result
       tags: benchmark
 
+    - name: Wait for bandwidth server job to finish
+      async_status:
+        jid: "{{ bw_server_job.ansible_job_id }}"
+      register: bw_server_status
+      until: bw_server_status.finished
+      retries: 30
+      delay: 2
+      when: role == "server" and bw_server_job is defined
+      tags: benchmark
+
+    - name: Wait for bandwidth json file
+      wait_for:
+        path: "{{ bw_json }}"
+        state: present
+        timeout: "{{ duration + 20 }}"
+      when: role == "server" or role == "client"
+      tags: benchmark
+
     - name: Run IB latency server
       shell: >
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
@@ -218,6 +236,24 @@
         2>&1 | tee {{ lat_log }}
       when: role == "client"
       register: lat_client_result
+      tags: benchmark
+
+    - name: Wait for latency server job to finish
+      async_status:
+        jid: "{{ lat_server_job.ansible_job_id }}"
+      register: lat_server_status
+      until: lat_server_status.finished
+      retries: 60
+      delay: 2
+      when: role == "server" and lat_server_job is defined
+      tags: benchmark
+
+    - name: Wait for latency json file
+      wait_for:
+        path: "{{ lat_json }}"
+        state: present
+        timeout: 120
+      when: role == "server" or role == "client"
       tags: benchmark
 
     - name: Display bandwidth results (client only)

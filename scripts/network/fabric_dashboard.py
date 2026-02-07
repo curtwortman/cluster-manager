@@ -140,7 +140,7 @@ def infer_link_root_cause(link):
 
 def _load_embedded_csvs(output_dir):
     data = {}
-    csv_files = ['devices', 'links', 'issues', 'port_errors', 'health_score']
+    csv_files = ['devices', 'links', 'issues', 'port_errors', 'health_score', 'nic_interfaces', 'switch_interfaces']
     for name in csv_files:
         path = os.path.join(output_dir, 'exports', f'{name}.csv')
         if os.path.exists(path):
@@ -153,7 +153,7 @@ def _load_embedded_csvs(output_dir):
 def _load_embedded_markdown(output_dir):
     data = {}
     md_files = {
-        'summary': 'fabric_summary.md',
+        'summary': 'fabric_report.md',
         'details': 'fabric_topology.md',
         'validation': 'fabric_validation.md',
         'rules': 'fabric_rules.yaml'
@@ -892,16 +892,25 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
 
         <div class="heatmap-row" style="margin-top: 10px; margin-bottom: 30px;">
             <div class="card" onclick="showModal('summary')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
-                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Discovery Report</div>
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Discovery Report</div>
             </div>
             <div class="card" onclick="showModal('details')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
-                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Topology Details</div>
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Topology Details</div>
+            </div>
+            <div class="card" onclick="showModal('nic_interfaces')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">NIC Interfaces</div>
+            </div>
+            <div class="card" onclick="showModal('switch_interfaces')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Switch Interfaces</div>
             </div>
             <div class="card" onclick="showModal('rules')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
-                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Rules</div>
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Fabric Rules</div>
+            </div>
+            <div class="card" onclick="showModal('graph')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Fabric Graph</div>
             </div>
             <div class="card" onclick="showModal('validation')" style="flex: 1; text-align: center; border: 1px solid var(--border-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;">
-                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">View Validation Recommendations</div>
+                <div class="label" style="font-size: 14px; font-weight: bold; color: var(--text-color);">Validation Results</div>
             </div>
         </div>
 
@@ -949,8 +958,11 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                 'health_score': 'Health Score Breakdown',
                 'summary': 'Discovery Report',
                 'details': 'Topology Details',
-                'validation': 'Validation Recommendations',
-                'rules': 'Validation Rules'
+                'validation': 'Validation Results',
+                'rules': 'Fabric Rules',
+                'nic_interfaces': 'NIC Interfaces',
+                'switch_interfaces': 'Switch Interfaces',
+                'graph': 'Fabric Graph'
             }};
 
             modalTitle.textContent = titles[type] || 'Data Details';
@@ -964,6 +976,18 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                     }} else {{
                         modalBody.innerHTML = '<p style="color: var(--text-muted);">Report not available</p>';
                     }}
+                }} else if (type === 'graph') {{
+                    modalBody.innerHTML = `
+                        <div style="display:flex; gap:8px; justify-content:center; margin-bottom:10px;">
+                            <button onclick="zoomGraph(1.2)" style="padding:6px 10px; cursor:pointer; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">+</button>
+                            <button onclick="zoomGraph(0.8)" style="padding:6px 10px; cursor:pointer; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">-</button>
+                            <button onclick="resetGraphZoom()" style="padding:6px 10px; cursor:pointer; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">Reset</button>
+                            <a href="fabric_topology.png" download style="padding:6px 10px; text-decoration:none; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">Download</a>
+                        </div>
+                        <div style="text-align:center; overflow:auto; max-height:70vh;">
+                            <img id="fabricGraphImage" src="fabric_topology.png" alt="Fabric Graph" style="max-width: 100%; height: auto; transform-origin: top center; transform: scale(1);" />
+                        </div>
+                    `;
                 }} else if (type === 'critical' || type === 'warnings') {{
                     // Combine filtered Issues + Links
                     const severity = type === 'critical' ? 'Critical' : 'Warning';
@@ -1011,6 +1035,18 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             body.innerHTML = '';
             body.appendChild(element);
             modal.style.display = 'block';
+        }}
+
+        let graphZoom = 1;
+        function zoomGraph(factor) {{
+            graphZoom = Math.max(0.2, Math.min(4, graphZoom * factor));
+            const img = document.getElementById('fabricGraphImage');
+            if (img) img.style.transform = 'scale(' + graphZoom + ')';
+        }}
+        function resetGraphZoom() {{
+            graphZoom = 1;
+            const img = document.getElementById('fabricGraphImage');
+            if (img) img.style.transform = 'scale(1)';
         }}
         // Render Rail Balance Matrix
         function renderRailBalanceMatrix() {{
@@ -1765,7 +1801,20 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
             const leafNodes = nodes.filter(n => n.group === 'leaf');
 
             // Sort
-            hostNodes.sort((a, b) => a.id.localeCompare(b.id));
+            const numericHostSort = (a, b) => {{
+                const aMatch = String(a.id).match(/^([^0-9]*)(\d+)?(.*)$/);
+                const bMatch = String(b.id).match(/^([^0-9]*)(\d+)?(.*)$/);
+                const aPrefix = (aMatch && aMatch[1]) ? aMatch[1] : String(a.id);
+                const bPrefix = (bMatch && bMatch[1]) ? bMatch[1] : String(b.id);
+                if (aPrefix !== bPrefix) return aPrefix.localeCompare(bPrefix);
+                const aNum = aMatch && aMatch[2] ? parseInt(aMatch[2], 10) : -1;
+                const bNum = bMatch && bMatch[2] ? parseInt(bMatch[2], 10) : -1;
+                if (aNum !== bNum) return aNum - bNum;
+                const aRest = aMatch && aMatch[3] ? aMatch[3] : '';
+                const bRest = bMatch && bMatch[3] ? bMatch[3] : '';
+                return aRest.localeCompare(bRest);
+            }};
+            hostNodes.sort(numericHostSort);
             leafNodes.sort((a, b) => a.id.localeCompare(b.id));
 
             // Stats

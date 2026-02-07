@@ -10,6 +10,7 @@ import json
 import argparse
 import sys
 import os
+import csv
 
 from collections import defaultdict, Counter
 from datetime import datetime
@@ -1270,7 +1271,13 @@ def generate_dynamic_rules(model, output_dir):
             },
             'ip_pattern': detected_ip_pattern,
             'topology': topology_rules,
-            'host_exceptions': {}  # User can add exceptions manually
+            'host_exceptions': {},  # User can add exceptions manually
+            'graph': {
+                'show_ip_addresses': True,
+                'show_ignored': False,
+                'show_link_labels': False,
+                'show_port_stats': False
+            }
         }
     }
 
@@ -1365,6 +1372,15 @@ def generate_dynamic_rules(model, output_dir):
         # Section 10: Host Exceptions
         f.write("\n  # HOST EXCEPTIONS - Hosts to exclude from validation (add manually if needed)\n")
         f.write("  host_exceptions: []\n")
+
+        # Section 11: Graph
+        f.write("\n  # GRAPH - Topology Visualization Settings\n")
+        f.write("  graph:\n")
+        graph_section = dynamic_rules['validation_rules']['graph']
+        f.write(f"    show_ip_addresses: {str(graph_section['show_ip_addresses']).lower()}\n")
+        f.write(f"    show_ignored: {str(graph_section['show_ignored']).lower()}\n")
+        f.write(f"    show_link_labels: {str(graph_section['show_link_labels']).lower()}\n")
+        f.write(f"    show_port_stats: {str(graph_section['show_port_stats']).lower()}\n")
 
     print(f"✓ Generated dynamic fabric rules: {rules_path}")
     print(f"  • Discovered {len(discovered_rdma_subnets)} RDMA subnet mappings")
@@ -1639,7 +1655,10 @@ def validate_fabric(model, output_dir=None):
             if model.devices.get(node, {}).get('role') == 'host':
                 rail = l.get('rail')
                 if rail is None:
-                     ifname = l['source_port']
+                     if l['source'] == node:
+                         ifname = l['source_port']
+                     else:
+                         ifname = l['target_port']
                      for r_id, mapped_if in model.rail_mapping[node].items():
                          if mapped_if == ifname:
                              rail = r_id
@@ -2241,6 +2260,73 @@ def main():
     print("Generating reports...")
     os.makedirs(args.output_dir, exist_ok=True)
     os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
+
+    # NIC connectivity matrix export (RDMA Dev ↔ BDF ↔ IP)
+    nic_matrix_path = os.path.join(args.output_dir, "exports", "nic_interfaces.csv")
+    nic_rows = []
+    for host, dev in model.devices.items():
+        if dev.get('role') != 'host':
+            continue
+        interfaces = dev.get('metadata', {}).get('interfaces', [])
+        for iface_obj in interfaces:
+            iface_name = iface_obj.get('Interface') or iface_obj.get('iface') or 'N/A'
+            physical_iface = (
+                iface_obj.get('physical_interface')
+                or iface_obj.get('port')
+                or iface_obj.get('port_id')
+                or iface_obj.get('alias')
+                or 'N/A'
+            )
+            nic_rows.append({
+                'Hostname': iface_obj.get('Hostname', host),
+                'Netdev Interface': iface_name,
+                'Physical Interface': physical_iface,
+                'BDF': iface_obj.get('BDF') or iface_obj.get('pci') or 'N/A',
+                'MAC Address': iface_obj.get('MAC Address') or iface_obj.get('mac') or 'N/A',
+                'Port UUID': iface_obj.get('Port UUID') or iface_obj.get('port_uuid') or 'N/A',
+                'RDMA Dev': iface_obj.get('RDMA Dev') or iface_obj.get('rdma_dev') or 'N/A',
+                'IP Address': iface_obj.get('IP Address') or iface_obj.get('ip') or 'N/A'
+            })
+
+    nic_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Netdev Interface'])))
+
+    with open(nic_matrix_path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=[
+            'Hostname', 'Netdev Interface', 'Physical Interface', 'BDF', 'MAC Address',
+            'Port UUID', 'RDMA Dev', 'IP Address'
+        ])
+        writer.writeheader()
+        writer.writerows(nic_rows)
+
+    # Switch interface export (same schema for downstream use)
+    switch_matrix_path = os.path.join(args.output_dir, "exports", "switch_interfaces.csv")
+    switch_rows = []
+    for hostname, dev in model.devices.items():
+        if dev.get('role') not in ['leaf', 'spine', 'superspine']:
+            continue
+        ports = dev.get('metadata', {}).get('ports', [])
+        for port in ports:
+            iface = port.get('interface') or port.get('iface') or 'N/A'
+            switch_rows.append({
+                'Hostname': hostname,
+                'Netdev Interface': iface,
+                'Physical Interface': iface,
+                'BDF': 'N/A',
+                'MAC Address': port.get('mac', 'N/A'),
+                'Port UUID': port.get('uuid', 'N/A'),
+                'RDMA Dev': 'N/A',
+                'IP Address': port.get('ip', 'N/A')
+            })
+
+    switch_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Netdev Interface'])))
+
+    with open(switch_matrix_path, 'w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=[
+            'Hostname', 'Netdev Interface', 'Physical Interface', 'BDF', 'MAC Address',
+            'Port UUID', 'RDMA Dev', 'IP Address'
+        ])
+        writer.writeheader()
+        writer.writerows(switch_rows)
 
     # JSON Model
     with open(os.path.join(args.output_dir, "fabric_topology.json"), 'w') as f:
