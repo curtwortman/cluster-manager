@@ -980,14 +980,14 @@ class FabricValidator:
                     status = "⚠️ WARN (Topology Drift)"
                     desc = f"Excessive ({s_count}/{exp_spines} spines)"
                 else:
-                # Healthy count - Determine classification
-                if self.rails_type:
-                    desc = f"{self.rails_type} topology"
-                elif transport == 'uec':
-                    desc = "UEC Flexible Topology"
-                else:
-                    ratio = getattr(self.spec, 'target_oversubscription', 'N/A')
-                    desc = f"{transport.upper()} {workload.capitalize()} Architecture (Target {ratio}:1)"
+                    # Healthy count - Determine classification
+                    if self.rails_type:
+                        desc = f"{self.rails_type} topology"
+                    elif transport == 'uec':
+                        desc = "UEC Flexible Topology"
+                    else:
+                        ratio = getattr(self.spec, 'target_oversubscription', 'N/A')
+                        desc = f"{transport.upper()} {workload.capitalize()} Architecture (Target {ratio}:1)"
 
                 self.rail_topo_checks.append({
                     'check': f'Spine Count ({leaf})',
