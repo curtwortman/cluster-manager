@@ -11,6 +11,7 @@ This guide provides comprehensive troubleshooting steps for issues identified by
 | **Physical**     | [Bit Error Rate](#symbol--crc-errors)               | `RX_SYM` or `RX_CRC` errors              | Warning  |
 | **Physical**     | [Rx Lane Health](#rx-lane-health)                   | Rx Power, Loss of Signal, CDR Lock       | Critical |
 | **Physical**     | [Tx Lane Health](#tx-lane-health)                   | DOM Tx bias or voltage out of spec       | Warning  |
+| **Physical**     | [APC/UPC Cable Type](#apcupc-cable-type)            | Low RX power on 400G optics              | Warning  |
 | **Physical**     | [Transceiver Temperature](#transceiver-temperature) | Transceiver Temp > Threshold             | Warning  |
 | **Connectivity** | [Missing Links](#missing-links)                     | Actual module count < Expected           | Critical |
 | **Connectivity** | [Cable Swap](#cable-swap)                           | Incorrect wiring detected                | Critical |
@@ -524,6 +525,106 @@ Symbol errors flag PCS/SerDes layer corruption (PAM4 symbol flips FEC couldn't f
 
 **Key Takeaway**:
 Symbol errors = dirty optics 90% of time. Clean → Scope → Reseat fixes 9/10 cases. 1m reference cable test isolates plant vs hardware. RxPower near -12dBm = replace optic NOW. Load test reproduces intermittents. CRC errors = hardware dead. Zero tolerance for production links.
+
+---
+
+### APC/UPC Cable Type
+
+**Alert**: Low RX power on 400G links with normal TX power (RxPower < -12dBm DR4, normal TxPower -2~-1dBm), indicating UPC connectors on APC-required optics.
+
+APC optics expect angled physical contact (8° polish) to minimize reflections (< -60dB return loss). UPC (0° flat polish) on APC ports creates 1-3dB insertion loss + reflections, manifesting as marginal RxPower despite clean ferrules. Link stays up but drops packets under NCCL load.
+
+**Why This Matters**:
+
+- **APC/APC**: Tx -2dBm → Rx -3dBm (0.3dB path loss) ✓
+- **UPC/APC**: Tx -2dBm → Rx -10dBm (3dB mismatch loss) ✗
+
+Result: Pre-FEC BER 1e-3 → FEC uncorrectables → NCCL timeouts
+
+**Detection Thresholds (400G Optics)**:
+
+| Optic Type | APC Required | RX Power Threshold | Green Boot |
+| :-------- | :----------- | :----------------- | :--------- |
+| 400G DR4  | YES          | < -12dBm           | Green      |
+| 400G FR4  | YES          | < -15dBm           | Green      |
+| 400G SR8  | NO           | N/A (MMF)          | N/A        |
+| 400G DAC  | N/A          | N/A                | N/A        |
+
+**Recommended Troubleshooting Workflow**:
+
+1. **NIC diagnostics (RX vs TX delta)**:
+
+   ```bash
+   # AMD ROCm NICs (Pollara/MI300X)
+   nicctl show techsupport --card mlx5_0 --out-dir /tmp/nic_diag
+   grep -A5 -B2 "rx_power\|tx_power\|optical" /tmp/nic_diag/*
+
+   # MLX ConnectX (Linux fallback)
+   ethtool -m ens3f0 | grep -i "rx\|tx\|power\|alarm"
+   ```
+
+2. **Switch-side DOM confirmation**:
+
+   ```bash
+   ssh leaf-r42-1 "show int eth1/1/1 transceiver detail | grep -A3 RxPower"
+   # CRITICAL: RxPower -13.2dBm (TxPower -1.8dBm) → APC mismatch
+   ```
+
+3. **Physical connector verification**:
+
+   APC IDENTIFICATION:
+   1. **GREEN BOOT** on MPO cable (NOT blue UPC)
+   2. **APC ferrule inspection**: 8° angled polish (shiny angled ring)
+   3. **Patch panel**: Green APC ports (NOT blue UPC)
+
+   CLEANING SEQUENCE:
+   1. Fiber scope → BOTH connector + transceiver ferrule
+   2. One-Click cleaner → 3x rotations APC-specific tip
+   3. Re-scope → IEC PASS Zone A/B
+
+4. **Cable replacement test**:
+
+   ```bash
+   # APC reference cable (green boot, confirmed APC-APC)
+   int eth1/1/1 shut
+   Replace blue UPC → green APC MPO
+   no shut
+   ```
+
+   Expected: RxPower jumps -13dBm → -4dBm instant fix
+
+5. **Production validation**:
+
+   ```bash
+   # Load test confirms stability
+   iperf3 -c rack42-host02 -P 8 -u -b 0 -t 60
+   # Expected: 0% loss at 395Gbps
+
+   # NCCL stress
+   mpirun -np 8 nccl-tests perf -b 1G -f 2 -t 300
+   ```
+
+**APC/UPC Mismatch Symptoms**:
+
+| Symptom    | TX Power | RX Power | Root Cause | Fix            |
+| :--------- | :------- | :------- | :--------- | :------------- |
+| -13dBm RX  | -2dBm    | CRITICAL | UPC→APC    | Green cable    |
+| -10dBm RX  | -2dBm    | Dirty MPO | Clean      | One-Click      |
+| -13dBm RX  | -8dBm    | Tx failure | Replace optic | -           |
+
+**Success Criteria**:
+
+✅ **APC healthy**:
+   Green boots confirmed ✓
+   RxPower -8~-3dBm (DR4) ✓
+   0 FEC uncorrectables/hour ✓
+
+✅ **Load validated**:
+   NCCL 1hr sustained → Stable ✓
+   No packet loss under 400G load ✓
+
+**Key Takeaway**:
+Low RX + normal TX = APC/UPC mismatch 80% of time. Green boot APC cables only for 400G DR4/FR4. Blue UPC = instant 3dB penalty. Clean APC-specific, never mate APC→UPC. RxPower jumps 5-8dB after green cable swap confirms diagnosis. Scope before clean, clean before blame optics.
 
 ---
 

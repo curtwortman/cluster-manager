@@ -168,6 +168,9 @@ class FabricDesignSpec:
         self.threshold_tx_bias = thresholds['tx_bias'] # mA
         self.threshold_tx_bias_low = thresholds['tx_bias_low'] # mA
         self.threshold_tx_power_low = thresholds['tx_power_low'] # dBm
+        self.threshold_rx_power_low = thresholds.get('rx_power_low', -10.0) # dBm
+        self.threshold_rx_power_low_sr = thresholds.get('rx_power_low_sr')
+        self.threshold_rx_power_low_dr = thresholds.get('rx_power_low_dr')
         self.threshold_voltage_low = thresholds['voltage_low'] # V
         self.threshold_pre_fec_ber = thresholds['pre_fec_ber']
 
@@ -1355,6 +1358,38 @@ class FabricValidator:
     def validate_physical_layer(self):
         """Validate Speed, FEC, and Error Counters against Policy."""
         self.phy_checks = []
+        self.apc_checks = []
+
+        def to_num_rx(v):
+            if v in [None, '', 'N/A', 'Unknown']:
+                return None
+            try:
+                v_str = str(v).lower()
+                if 'e' in v_str:
+                    return float(v_str)
+                v_str = re.sub(r'[^\d\.\-]', '', v_str)
+                return float(v_str) if '.' in v_str else int(v_str)
+            except Exception:
+                return None
+
+        def has_value(v):
+            return v is not None and v != 0
+
+        saw_rx_power = False
+
+        def lane_rx_stats(port_data):
+            lane_diag = port_data.get('lane_diagnostics', [])
+            rx_vals = []
+            for lane in lane_diag:
+                if not isinstance(lane, dict):
+                    continue
+                rx = lane.get('rx_power_in_dbm')
+                rx_num = to_num_rx(rx)
+                if rx_num is not None:
+                    rx_vals.append(rx_num)
+            if not rx_vals:
+                return None, None
+            return min(rx_vals), sum(rx_vals) / len(rx_vals)
 
         for link in self.model.links:
             s, d = link['source'], link['target']
@@ -1410,6 +1445,42 @@ class FabricValidator:
                     issues.append(
                         f"Degraded Link: {s_speed_str}G (Expected {expected_speed}). {speed_rec}"
                     )
+
+            # APC/UPC Inference (400G links) using RX power
+            exp_val = _speed_to_int(str(self.spec.switch_speed).replace('G', ''))
+            is_400g = max(s_speed, d_speed, exp_val) >= 400
+            if is_400g:
+                for dev, info, port in [(s, info_s, s_port), (d, info_d, d_port)]:
+                    # Prefer per-lane RX power if available; fallback to per-port field
+                    port_data = self.device_port_data.get(dev, {}).get(port, {})
+                    lane_min, lane_avg = lane_rx_stats(port_data)
+                    rx_pwr = lane_min if lane_min is not None else to_num_rx(info.get('rx_power'))
+                    tx_pwr = to_num_rx(info.get('tx_power'))
+                    if not has_value(rx_pwr):
+                        continue
+                    saw_rx_power = True
+                    optic_type = str(info.get('type', '')).lower()
+                    if 'sr' in optic_type:
+                        rx_threshold = self.spec.threshold_rx_power_low_sr or -9.0
+                    elif 'dr' in optic_type:
+                        rx_threshold = self.spec.threshold_rx_power_low_dr or -12.0
+                    else:
+                        rx_threshold = self.spec.threshold_rx_power_low
+
+                    if rx_pwr < rx_threshold and (tx_pwr is None or tx_pwr >= self.spec.threshold_tx_power_low):
+                        self.apc_checks.append({
+                            'device': dev,
+                            'port': port,
+                            'rx_power': rx_pwr,
+                            'rx_power_avg': f"{lane_avg:.2f}" if lane_avg is not None else 'N/A',
+                            'tx_power': tx_pwr if tx_pwr is not None else 'N/A',
+                            'speed': f"{max(s_speed, d_speed, exp_val)}G",
+                            'status': '⚠️ WARN',
+                            'details': (
+                                f"Low RX power ({rx_pwr} dBm) below {rx_threshold} dBm for {optic_type or 'unknown'} optics; "
+                                "possible UPC connector on APC-required 400G link. Clean connectors and verify APC patch cords."
+                            )
+                        })
 
             # 2. FEC Validation
             s_fec = str(info_s.get('fec', 'N/A')).lower()
@@ -1637,6 +1708,12 @@ class FabricValidator:
                     'details': msg,
                     'severity': 'critical' if any(x in msg for x in ['EMERGENCY', 'CRITICAL', 'SHUTDOWN']) else 'warning'
                 })
+
+        if not saw_rx_power:
+            self.apc_checks.append({
+                'status': '⚠️ SKIP',
+                'details': 'No RX power data available for APC/UPC inference.'
+            })
 
     def validate_topology_consistency(self):
         """Validate Graph Rules: Adjacencies, Loops, partitions."""
@@ -3393,6 +3470,7 @@ class FabricValidator:
             'pfc_checks': getattr(self, 'pfc_checks', []),
             'cross_layer_checks': getattr(self, 'cross_layer_checks', []),
             'rail_topo_checks': getattr(self, 'rail_topo_checks', []),
+            'apc_checks': getattr(self, 'apc_checks', []),
             'fixation_plan': getattr(self, 'fixation_plan', []),
             'mgd_data': getattr(self, 'mgd_data', {}),
             # New V2 Check Data

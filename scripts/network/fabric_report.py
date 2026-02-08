@@ -196,6 +196,7 @@ class ValidationData:
         self.pfc_checks = data.get('pfc_checks', [])
         self.pfc_storm_checks = data.get('pfc_storm_checks', [])
         self.cross_layer_checks = data.get('cross_layer_checks', [])
+        self.apc_checks = data.get('apc_checks', [])
 
         # V2 New Checks
         self.lldp_checks = data.get('lldp_checks', [])
@@ -258,6 +259,13 @@ CHECK_METADATA = {
         "check": "Monitor optical module temperature to prevent thermal runaway.",
         "symptom": "Temperature exceeding high threshold (>65°C warning, >75°C critical).",
         "recommendation": "Increase fan speeds, check for airflow obstructions (MPO bundles), and replace overheating modules.",
+        "category": "Physical",
+        "severity": "Warning"
+    },
+    "APC/UPC Cable Type": {
+        "check": "Infer APC vs UPC connector mismatches using RX power on 400G optics.",
+        "symptom": "Low RX power with normal TX power on 400G links.",
+        "recommendation": "Verify APC patch cords, clean connectors, and reseat optics; replace UPC on APC-required links.",
         "category": "Physical",
         "severity": "Warning"
     },
@@ -777,19 +785,26 @@ def generate_connections_csv(model, output_dir):
 
     print(f"Generated connections CSV: {path}")
 
-def generate_fabric_topology_report(model, output_dir):
+def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=None):
     """Generate the comprehensive fabric_topology.md report."""
     path = os.path.join(output_dir, "fabric_topology.md")
 
     tiers = model.tiers
-    rules_path = os.path.join(output_dir, "fabric_rules.yaml")
-    rules = {}
-    if os.path.exists(rules_path):
-        try:
-            with open(rules_path, 'r') as f:
-                rules = yaml.safe_load(f) or {}
-        except Exception:
-            rules = {}
+    if not rules:
+        if not rules_path:
+            rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+        rules = {}
+        if not os.path.exists(rules_path):
+            alt_rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+            if alt_rules_path != rules_path and os.path.exists(alt_rules_path):
+                rules_path = alt_rules_path
+
+        if os.path.exists(rules_path):
+            try:
+                with open(rules_path, 'r') as f:
+                    rules = yaml.safe_load(f) or {}
+            except Exception:
+                rules = {}
     val_rules = rules.get('validation_rules', {})
     topo_rules = val_rules.get('topology', {})
     link_rules = val_rules.get('links', {})
@@ -807,6 +822,229 @@ def generate_fabric_topology_report(model, output_dir):
 
     # --- 0. Topology Overview (Derived) ---
     content += "## Topology Overview\n\n"
+    global_rules = val_rules.get('global', {})
+    rail_rules = val_rules.get('rails', {})
+    topology_type = rail_rules.get('type') or global_rules.get('topology_type')
+    rail_groups = rail_rules.get('groups')
+    alignment = rail_rules.get('alignment', {}) or {}
+
+    def count_active_devices(role):
+        active = set()
+        for l in model.links:
+            for endpoint in ('source', 'target'):
+                node = l.get(endpoint)
+                if model.devices.get(node, {}).get('role') == role:
+                    active.add(node)
+        return len(active)
+
+    host_leafs = set()
+    spine_leafs = set()
+    for l in model.links:
+        s_role = model.devices.get(l.get('source'), {}).get('role')
+        t_role = model.devices.get(l.get('target'), {}).get('role')
+        if s_role == 'leaf' and t_role == 'host':
+            host_leafs.add(l.get('source'))
+        elif s_role == 'host' and t_role == 'leaf':
+            host_leafs.add(l.get('target'))
+        if s_role == 'leaf' and t_role == 'spine':
+            spine_leafs.add(l.get('target'))
+        elif s_role == 'spine' and t_role == 'leaf':
+            spine_leafs.add(l.get('source'))
+
+    active_leafs = len(host_leafs) if host_leafs else count_active_devices('leaf')
+    active_spines = len(spine_leafs) if spine_leafs else count_active_devices('spine')
+    active_switches = active_leafs + active_spines
+
+    def pluralize(count, singular, plural=None):
+        if count == 1:
+            return singular
+        return plural or f"{singular}s"
+
+    overview_lines = []
+    if topology_type and rail_groups:
+        overview_lines.append(f"Topology type: {topology_type} with {rail_groups} rail groups.")
+    elif topology_type:
+        overview_lines.append(f"Topology type: {topology_type}.")
+
+    hosts_per_leaf = link_rules.get('hosts_per_leaf')
+    if topology_type == 'fat-tree' and rail_groups and hosts_per_leaf:
+        overview_lines.append(
+            f"- {rail_groups} groups of {hosts_per_leaf} hosts each; each group connects to a different leaf switch."
+        )
+        overview_lines.append(
+            f"- The {active_leafs} {pluralize(active_leafs, 'leaf switch', 'leaf switches')} "
+            f"connect upstream to {active_spines} {pluralize(active_spines, 'spine switch', 'spine switches')} "
+            f"({active_switches} active switches total: {active_leafs} leaf, {active_spines} spine)."
+        )
+    elif active_switches:
+        overview_lines.append(
+            f"- Active switches: {active_switches} total ({active_leafs} leaf, {active_spines} spine)."
+        )
+
+    if alignment:
+        alignment_items = {rail: alignment[rail] for rail in sorted(alignment.keys())}
+        alignment_sets = {tuple(items) for items in alignment_items.values()}
+        if len(alignment_sets) == 1 and len(alignment_items) > 1:
+            dev_list = ", ".join(next(iter(alignment_sets)))
+            overview_lines.append("- Rail alignment uses the same RDMA devices for each rail:")
+            for rail in alignment_items.keys():
+                overview_lines.append(f"  - {rail}: {dev_list}")
+        else:
+            overview_lines.append("- Rail alignment uses the following RDMA devices:")
+            for rail, devs in alignment_items.items():
+                dev_list = ", ".join(devs)
+                overview_lines.append(f"  - {rail}: {dev_list}")
+
+    if overview_lines:
+        content += "\n".join(overview_lines) + "\n\n"
+    else:
+        content += "- No rail naming detected; topology treated as flat.\n\n"
+
+    # --- 0.5 Topology & Rail Insights ---
+    content += "## Topology & Rail Insights\n\n"
+    insights = []
+
+    # Expected vs discovered device counts
+    expected_nodes = val_rules.get('nodes', {})
+    discovered_counts = defaultdict(int)
+    for dev in model.devices.values():
+        role = dev.get('role')
+        if role:
+            discovered_counts[role] += 1
+    if expected_nodes:
+        exp_hosts = expected_nodes.get('hosts')
+        exp_leafs = expected_nodes.get('leaves')
+        exp_spines = expected_nodes.get('spines')
+        exp_ssp = expected_nodes.get('superspines')
+        insights.append(
+            "- Discovered nodes vs rules: "
+            f"hosts {discovered_counts.get('host', 0)}/{exp_hosts}, "
+            f"leafs {discovered_counts.get('leaf', 0)}/{exp_leafs}, "
+            f"spines {discovered_counts.get('spine', 0)}/{exp_spines}, "
+            f"superspines {discovered_counts.get('superspine', 0)}/{exp_ssp}."
+        )
+
+    # Hosts per leaf (actual)
+    leaf_hosts = defaultdict(set)
+    for l in model.links:
+        s_role = model.devices.get(l['source'], {}).get('role')
+        t_role = model.devices.get(l['target'], {}).get('role')
+        if s_role == 'leaf' and t_role == 'host':
+            leaf_hosts[l['source']].add(l['target'])
+        elif s_role == 'host' and t_role == 'leaf':
+            leaf_hosts[l['target']].add(l['source'])
+    if leaf_hosts:
+        counts = [len(h) for h in leaf_hosts.values()]
+        exp_hosts_per_leaf = link_rules.get('hosts_per_leaf')
+        insights.append(
+            "- Hosts per leaf (discovered): "
+            f"min {min(counts)}, max {max(counts)}, avg {sum(counts)/len(counts):.1f}"
+            + (f" (expected {exp_hosts_per_leaf})." if exp_hosts_per_leaf else ".")
+        )
+
+    # Leaf-spine port usage vs expected ranges
+    leaf_ports = []
+    spine_ports = []
+    for l in model.links:
+        s_role = model.devices.get(l['source'], {}).get('role')
+        t_role = model.devices.get(l['target'], {}).get('role')
+        if s_role == 'leaf' and t_role == 'spine':
+            leaf_ports.append(extract_port_num(l.get('source_port')))
+            spine_ports.append(extract_port_num(l.get('target_port')))
+        elif s_role == 'spine' and t_role == 'leaf':
+            leaf_ports.append(extract_port_num(l.get('target_port')))
+            spine_ports.append(extract_port_num(l.get('source_port')))
+
+    def format_range_list(nums):
+        nums = sorted([n for n in nums if n])
+        return condense_ranges(nums) if nums else "N/A"
+
+    expected_ranges = []
+    lsp = topo_rules.get('leaf_spine_ports', {})
+    for key in ('l1_s1', 'l1_s2', 'l2_s1', 'l2_s2'):
+        item = lsp.get(key, {})
+        if item:
+            expected_ranges.append(f"{item.get('start')}-{item.get('end')} (step {item.get('step')})")
+    if leaf_ports or spine_ports or expected_ranges:
+        insights.append(
+            "- Leaf-spine port usage: "
+            f"leaf ports {format_range_list(leaf_ports)}, spine ports {format_range_list(spine_ports)}"
+            + (f" (expected ranges: {', '.join(expected_ranges)})." if expected_ranges else ".")
+        )
+
+    if alignment:
+        rail_list = ", ".join(sorted(alignment.keys()))
+        insights.append(f"- Rail alignment defined for: {rail_list}.")
+
+    # Oversubscription computed from links (leaf tier)
+    def parse_speed_gbps(raw):
+        if raw is None:
+            return 0
+        s = str(raw).strip().upper()
+        if not s:
+            return 0
+        s = s.replace("GBPS", "G").replace("GB", "G").replace("GIG", "G").replace("G", "")
+        try:
+            return int(float(s))
+        except ValueError:
+            return 0
+
+    target_ratio = global_rules.get('target_oversubscription')
+    default_nic_speed = parse_speed_gbps(global_rules.get('nic_speed', 0) or global_rules.get('speed', 0))
+    default_switch_speed = parse_speed_gbps(global_rules.get('switch_speed', 0) or global_rules.get('speed', 0))
+    leaf_ratios = []
+    leaf_details = []
+    for leaf in [d for d, v in model.devices.items() if v.get('role') == 'leaf']:
+        uplink_bw = 0
+        downlink_bw = 0
+        uplink_links = 0
+        downlink_links = 0
+        uplink_speeds = []
+        downlink_speeds = []
+        for l in model.links:
+            if leaf not in (l.get('source'), l.get('target')):
+                continue
+            peer = l.get('target') if l.get('source') == leaf else l.get('source')
+            if peer in val_rules.get('host_exceptions', []):
+                continue
+            peer_role = model.devices.get(peer, {}).get('role', 'unknown')
+            speed = parse_speed_gbps(l.get('speed', '0'))
+            if peer_role == 'spine':
+                uplink_bw += speed if speed else default_switch_speed
+                uplink_links += 1
+                uplink_speeds.append(speed if speed else default_switch_speed)
+            elif peer_role == 'host':
+                downlink_bw += speed if speed else default_nic_speed
+                downlink_links += 1
+                downlink_speeds.append(speed if speed else default_nic_speed)
+        ratio = (downlink_bw / uplink_bw) if uplink_bw > 0 else 0.0
+        leaf_ratios.append(ratio)
+        leaf_details.append((leaf, ratio, downlink_bw, uplink_bw, downlink_links, uplink_links, downlink_speeds, uplink_speeds))
+
+    if leaf_ratios:
+        avg_ratio = sum(leaf_ratios) / len(leaf_ratios)
+        worst_leaf = max(leaf_details, key=lambda x: x[1])
+        ratio_line = f"- Oversubscription (leaf tier): avg {avg_ratio:.2f}:1, max {worst_leaf[1]:.2f}:1"
+        if target_ratio is not None:
+            ratio_line += f", target {target_ratio}:1"
+        ratio_line += f" (worst leaf {worst_leaf[0]}: downlink {worst_leaf[2]}G / uplink {worst_leaf[3]}G)."
+        insights.append(ratio_line)
+
+        # Detailed per-leaf breakdown table
+        insights.append("")
+        insights.append("| Leaf | Up Links | Up Speed (G) | Uplink (G) | Down Links | Down Speed (G) | Downlink (G) | Ratio |")
+        insights.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for leaf, ratio, down_g, up_g, down_l, up_l, down_speeds, up_speeds in sorted(leaf_details, key=lambda x: x[0]):
+            ratio_str = f"{ratio:.2f}:1" if up_g > 0 else "N/A"
+            down_speed = f"{int(sum(down_speeds)/len(down_speeds))}" if down_speeds else "N/A"
+            up_speed = f"{int(sum(up_speeds)/len(up_speeds))}" if up_speeds else "N/A"
+            insights.append(f"| {leaf} | {up_l} | {up_speed} | {up_g} | {down_l} | {down_speed} | {down_g} | {ratio_str} |")
+
+    if insights:
+        content += "\n".join(insights) + "\n\n"
+    else:
+        content += "_No additional topology insights available._\n\n"
+
     rail_map = defaultdict(lambda: {'leaf': set(), 'spine': set(), 'superspine': set()})
     for dev_name, dev in model.devices.items():
         role = dev.get('role')
@@ -898,19 +1136,45 @@ def generate_fabric_topology_report(model, output_dir):
             for rail in sorted(rail_link_counts.keys()):
                 common = Counter(rail_link_counts[rail]).most_common(1)[0][0]
                 content += f"- Each host has {common} links on {rail}.\n"
-    else:
-        content += "- No rail naming detected; topology treated as flat.\n"
     content += "\n"
 
     # --- 1. Devices and roles ---
     content += "## Devices and Roles\n\n"
-    content += "| Type | Name |\n"
-    content += "| --- | --- |\n"
-    content += f"| Rail | {', '.join(rails_sorted)} |\n"
-    content += f"| Leaf | {condense_hostnames(tiers['leaf'])} |\n"
-    content += f"| Spine | {condense_hostnames(tiers['spine'])} |\n"
-    content += f"| SuperSpine | {condense_hostnames(tiers['superspine'])} |\n"
-    content += f"| Host | {condense_hostnames(tiers['host'])} |\n"
+    content += "| Type | Count | Name |\n"
+    content += "| --- | --- | --- |\n"
+
+    active_devices = defaultdict(set)
+    for l in model.links:
+        for endpoint in ('source', 'target'):
+            node = l.get(endpoint)
+            role = model.devices.get(node, {}).get('role')
+            if role:
+                active_devices[role].add(node)
+
+    rail_count = rail_groups if rail_groups else len(rails_sorted)
+    if not rails_sorted and rail_groups:
+        rails_sorted = [f"Rail{i}" for i in range(rail_groups)]
+
+    leaf_names = condense_hostnames(sorted(active_devices.get('leaf', [])) or tiers['leaf'])
+    spine_names = condense_hostnames(sorted(active_devices.get('spine', [])) or tiers['spine'])
+    ssp_names = condense_hostnames(sorted(active_devices.get('superspine', [])) or tiers['superspine'])
+    host_names = condense_hostnames(sorted(active_devices.get('host', [])) or tiers['host'])
+
+    host_nics = set()
+    for l in model.links:
+        s_role = model.devices.get(l.get('source'), {}).get('role')
+        t_role = model.devices.get(l.get('target'), {}).get('role')
+        if s_role == 'host':
+            host_nics.add((l.get('source'), l.get('source_port')))
+        if t_role == 'host':
+            host_nics.add((l.get('target'), l.get('target_port')))
+
+    content += f"| Rail | {rail_count} | {', '.join(rails_sorted)} |\n"
+    content += f"| Leaf | {len(active_devices.get('leaf', [])) or len(tiers['leaf'])} | {leaf_names} |\n"
+    content += f"| Spine | {len(active_devices.get('spine', [])) or len(tiers['spine'])} | {spine_names} |\n"
+    content += f"| SuperSpine | {len(active_devices.get('superspine', [])) or len(tiers['superspine'])} | {ssp_names} |\n"
+    content += f"| Host | {len(active_devices.get('host', [])) or len(tiers['host'])} | {host_names} |\n"
+    content += f"| NIC | {len(host_nics)} | Host NICs (links) |\n"
 
     # --- Rules recap ---
     content += "\n## Rules Derived From Discovery\n\n"
@@ -920,9 +1184,30 @@ def generate_fabric_topology_report(model, output_dir):
     content += f"| topology_type | {val_rules.get('global', {}).get('topology_type', 'N/A')} |\n"
     content += f"| target_oversubscription | {val_rules.get('global', {}).get('target_oversubscription', 'N/A')} |\n"
     content += f"| hosts_per_leaf | {link_rules.get('hosts_per_leaf', 'N/A')} |\n"
-    content += f"| leaf_spine_l1 | {link_rules.get('leaf_spine_l1', 'N/A')} |\n"
-    content += f"| leaf_spine_l2 | {link_rules.get('leaf_spine_l2', 'N/A')} |\n"
-    content += f"| spine_superspine | {link_rules.get('spine_superspine', 'N/A')} |\n"
+
+    # Derive link counts from discovered links
+    ls_pair_counts = defaultdict(int)
+    ss_pair_counts = defaultdict(int)
+    for l in model.links:
+        s_role = model.devices.get(l.get('source'), {}).get('role')
+        t_role = model.devices.get(l.get('target'), {}).get('role')
+        if s_role == 'leaf' and t_role == 'spine':
+            ls_pair_counts[(l['source'], l['target'])] += 1
+        elif s_role == 'spine' and t_role == 'leaf':
+            ls_pair_counts[(l['target'], l['source'])] += 1
+        elif s_role == 'spine' and t_role == 'superspine':
+            ss_pair_counts[(l['source'], l['target'])] += 1
+        elif s_role == 'superspine' and t_role == 'spine':
+            ss_pair_counts[(l['target'], l['source'])] += 1
+
+    leaf_spine_common = Counter(ls_pair_counts.values()).most_common(1)
+    spine_superspine_common = Counter(ss_pair_counts.values()).most_common(1)
+    leaf_spine_val = leaf_spine_common[0][0] if leaf_spine_common else 'N/A'
+    spine_superspine_val = spine_superspine_common[0][0] if spine_superspine_common else 'N/A'
+
+    content += f"| leaf_spine_l1 | {leaf_spine_val} |\n"
+    content += f"| leaf_spine_l2 | {leaf_spine_val} |\n"
+    content += f"| spine_superspine | {spine_superspine_val} |\n"
     content += f"| rail_groups | {val_rules.get('rails', {}).get('groups', 'N/A')} |\n"
 
     # --- 2. Leaf-Spine Links ---
@@ -1140,6 +1425,17 @@ def generate_discovery_report(model, validation, output_dir):
     leaf_rail_map = model.rail_map
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    # Load validation rules for context (transport/workload)
+    val_rules = {}
+    rules_path = os.path.join(output_dir, "fabric_rules.yaml")
+    if os.path.exists(rules_path):
+        try:
+            with open(rules_path, 'r') as f:
+                rules = yaml.safe_load(f) or {}
+                val_rules = rules.get('validation_rules', {})
+        except Exception:
+            val_rules = {}
+
     counts = Counter([d['role'] for d in model.devices.values()])
 
     # Top port errors
@@ -1219,11 +1515,12 @@ def generate_discovery_report(model, validation, output_dir):
 ## Contents
 
 - Executive Summary
-- Critical Issues
+- Topology Validation Summary
 - Fabric Topology Overview
 - Configuration Audits
 - Port Error Details
 - Full Connection Breakdown
+- Critical Issues
 
 ---
 
@@ -1247,19 +1544,71 @@ def generate_discovery_report(model, validation, output_dir):
 """
 
     # ------------------------------------------
-    # Critical Issues
+    # Executive Summary (Validation Context)
     # ------------------------------------------
-    issues = summary.get('issues', [])
-    content += "---\n\n"
-    content += f"## Critical Issues ({len(issues)})\n\n"
-    if issues:
-        content += "| # | Issue | Severity |\n"
-        content += "| --- | ----- | -------- |\n"
-        for i, issue in enumerate(issues, 1):
-            severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
-            content += f"| {i} | {issue} | {severity} |\n"
-    else:
-        content += "_No critical issues detected in discovery data._\n"
+    transport_mode = val_rules.get('global', {}).get('transport_mode', 'N/A')
+    workload = val_rules.get('global', {}).get('workload', 'N/A')
+    if transport_mode == 'N/A':
+        transport_mode = getattr(getattr(validation, 'spec', None), 'transport_mode', 'N/A')
+    if workload == 'N/A':
+        workload = getattr(getattr(validation, 'spec', None), 'workload', 'N/A')
+    total_links = summary.get('total_links', len(model.links))
+    healthy_links = summary.get('healthy_links', 0)
+    healthy_pct = summary.get('healthy_percentage', 0.0)
+
+    crit_issues = 0
+    warn_issues = 0
+    for issue in getattr(validation, 'issues', []):
+        sev = str(issue.get('severity', '')).lower()
+        if 'critical' in sev:
+            crit_issues += 1
+        else:
+            warn_issues += 1
+
+    content += "### Fabric Health\n\n"
+    content += f"- **Fabric Health**: {healthy_pct:.1f}% Links Online ({healthy_links}/{total_links})\n"
+    content += f"- **Issues Detected**: {crit_issues} Critical, {warn_issues} Warnings\n"
+    content += f"- **Context**: {transport_mode.upper()} Transport | {str(workload).capitalize()} Workload\n\n"
+
+    # Fabric Efficiency (leaf-spine links active)
+    ls_total = 0
+    ls_active = 0
+    for l in model.links:
+        s_role = model.devices.get(l.get('source'), {}).get('role')
+        t_role = model.devices.get(l.get('target'), {}).get('role')
+        if set([s_role, t_role]) == set(['leaf', 'spine']):
+            ls_total += 1
+            status = str(l.get('status', '')).lower()
+            if any(k in status for k in ['up', 'active', 'connected']):
+                ls_active += 1
+    efficiency = (ls_active / ls_total * 100.0) if ls_total else 0.0
+
+    content += "### Fabric Efficiency\n\n"
+    content += f"{efficiency:.1f}% ({ls_active}/{ls_total} leaf-spine links active)\n\n"
+
+    # ------------------------------------------
+    # Topology Validation Summary
+    # ------------------------------------------
+    content += "## Topology Validation Summary\n\n"
+    content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
+    content += "| --- | --- | --- | --- | --- | --- |\n"
+    for check in getattr(validation, 'topo_checks', []):
+        content += (
+            f"| {check.get('check', 'N/A')} | {check.get('node', 'N/A')} | "
+            f"{check.get('expected', 'N/A')} | {check.get('actual', 'N/A')} | "
+            f"{check.get('status', 'N/A')} | {check.get('details', 'N/A')} |\n"
+        )
+
+    content += "\n### Rail Status Summary\n\n"
+    content += "| Rail | Leaf-Spine | Spine-SSP | Host Balance | Links (Act/Exp) |\n"
+    content += "| --- | --- | --- | --- | --- |\n"
+    for rail, stats in getattr(validation, 'rail_stats', {}).items():
+        ls = "✅" if stats.get('ls_status', True) else "❌"
+        ss = "✅" if stats.get('ss_status', True) else "❌"
+        hb = "✅" if stats.get('lh_status', True) else "❌"
+        links = f"{stats.get('act', 'N/A')}/{stats.get('exp', 'N/A')}"
+        content += f"| {rail} | {ls} | {ss} | {hb} | {links} |\n"
+
 
     # ------------------------------------------
     # Fabric Topology Matrices
@@ -1415,6 +1764,21 @@ def generate_discovery_report(model, validation, output_dir):
              content += f"    └── {neighbor:<20} ({n_role}): {num} links\n"
 
     content += "```\n"
+
+    # ------------------------------------------
+    # Critical Issues (Moved to Bottom)
+    # ------------------------------------------
+    issues = summary.get('issues', [])
+    content += "\n---\n\n"
+    content += f"## Critical Issues ({len(issues)})\n\n"
+    if issues:
+        content += "| # | Issue | Severity |\n"
+        content += "| --- | ----- | -------- |\n"
+        for i, issue in enumerate(issues, 1):
+            severity = "🔴 Critical" if "❌" in issue else "🟡 Warning"
+            content += f"| {i} | {issue} | {severity} |\n"
+    else:
+        content += "_No critical issues detected in discovery data._\n"
 
     with open(path, 'w') as f:
         f.write(content)
@@ -1675,6 +2039,29 @@ def check_transceiver_temp(model):
                 out += f" (and {len(devices_affected) - 10} more)"
             out += "\n"
 
+    out += "\n---\n\n"
+    return out
+
+def check_apc_upc(validation):
+    entries = getattr(validation, 'apc_checks', [])
+    issues = [c for c in entries if "WARN" in str(c.get('status', '')) or "FAIL" in str(c.get('status', ''))]
+    skipped = [c for c in entries if "SKIP" in str(c.get('status', ''))]
+
+    status_icon = "✅ PASS"
+    status_text = "No APC/UPC mismatches detected."
+    if issues:
+        status_icon = "⚠️ WARN"
+        status_text = f"{len(issues)} potential APC/UPC mismatches detected."
+    elif skipped:
+        status_icon = "⚠️ WARN"
+        status_text = "No RX power data available for APC/UPC inference."
+
+    out = render_check_header("APC/UPC Cable Type", status_icon, status_text)
+    if issues:
+        out += "| Device | Port | Speed | RX Power Min (dBm) | RX Power Avg (dBm) | TX Power (dBm) | Details |\n"
+        out += "| --- | --- | --- | --- | --- | --- | --- |\n"
+        for item in issues:
+            out += f"| {item.get('device', 'N/A')} | {item.get('port', 'N/A')} | {item.get('speed', 'N/A')} | {item.get('rx_power', 'N/A')} | {item.get('rx_power_avg', 'N/A')} | {item.get('tx_power', 'N/A')} | {item.get('details', '')} |\n"
     out += "\n---\n\n"
     return out
 
@@ -2471,7 +2858,8 @@ def generate_validation_report(model, validation, output_dir):
         ("Bit Error Rate", check_bit_error_rate(model)),
         ("Rx Lane Health", check_rx_lane_health(model)),
         ("Tx Lane Health", check_tx_lane_health(model)),
-        ("Transceiver Temperature", check_transceiver_temp(model))
+        ("Transceiver Temperature", check_transceiver_temp(model)),
+        ("APC/UPC Cable Type", check_apc_upc(validation))
     ]
 
     topo_checks = [
@@ -2669,6 +3057,7 @@ def main():
     rules_path = config_rules_path if os.path.exists(config_rules_path) else os.path.join(args.output_dir, 'fabric_rules.yaml')
 
     graph_rules = {}
+    rules = {}
     if os.path.exists(rules_path):
         try:
             import yaml
@@ -2692,7 +3081,8 @@ def main():
     generate_connections_csv(model, args.output_dir)
 
     print("Generating Topology Reports...")
-    generate_fabric_topology_report(model, args.output_dir)
+    rules_path = os.path.join(os.path.dirname(args.topology), "fabric_rules.yaml")
+    generate_fabric_topology_report(model, args.output_dir, rules_path=rules_path, rules=rules)
 
 
     print("Generating Discovery Report...")

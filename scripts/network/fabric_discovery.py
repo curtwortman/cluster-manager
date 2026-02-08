@@ -358,8 +358,10 @@ def analyze_fabric(hostvars):
             for iface_obj in nic_interfaces:
                 if_name = iface_obj.get('iface')
                 if if_name:
-                    ident, _ = get_iface_metrics(if_name)
+                    ident, stats = get_iface_metrics(if_name)
                     iface_obj.update(ident)
+                    if stats:
+                        iface_obj.update(stats)
                 enriched_interfaces.append(iface_obj)
 
             model.add_device(hostname, 'host', mgmt_ip, metadata={
@@ -727,6 +729,7 @@ def generate_dynamic_rules(model, output_dir):
         'tx_bias': 90,
         'tx_bias_low': 10,
         'tx_power_low': -3.5,
+        'rx_power_low': -10.0,
         'voltage_low': 2.9,
         'pre_fec_ber': 2.4e-4,
         'gateway_hops': 1
@@ -748,6 +751,38 @@ def generate_dynamic_rules(model, output_dir):
     discovered_rdma_subnets = {}
     discovered_rail_alignment = defaultdict(list)
     host_nic_counts = []
+
+    # Detect optic types (SR/DR) for RX power thresholds
+    optic_types = set()
+    for dev in model.devices.values():
+        meta = dev.get('metadata', {})
+        ports = meta.get('ports', [])
+        for p in ports:
+            p_type = p.get('type')
+            if p_type and p_type not in ['--', 'Unknown']:
+                optic_types.add(str(p_type))
+        xcvr = meta.get('xcvr', {})
+        if isinstance(xcvr, dict):
+            for v in xcvr.values():
+                if isinstance(v, dict):
+                    p_type = v.get('type') or v.get('Type') or v.get('transceiver_type')
+                    if p_type:
+                        optic_types.add(str(p_type))
+        xd = meta.get('xcvr_details_json', {})
+        if isinstance(xd, dict):
+            for nic in xd.get('nic', []):
+                for port in nic.get('port', []):
+                    p_type = port.get('spec', {}).get('type') or port.get('spec', {}).get('media')
+                    if p_type:
+                        optic_types.add(str(p_type))
+
+    optic_types_lower = [t.lower() for t in optic_types]
+    has_sr = any('sr' in t for t in optic_types_lower)
+    has_dr = any('dr' in t for t in optic_types_lower)
+    if has_sr and 'rx_power_low_sr' not in existing_thresholds:
+        existing_thresholds['rx_power_low_sr'] = -9.0
+    if has_dr and 'rx_power_low_dr' not in existing_thresholds:
+        existing_thresholds['rx_power_low_dr'] = -12.0
 
     # Extract MTU and FEC values from switch interfaces
     mtu_values = []
@@ -1584,7 +1619,7 @@ def validate_fabric(model, output_dir=None):
         label = "❌" if effective_severity == 'critical' else "⚠️"
 
         if is_ignored:
-            summary['ignored_links'] += 1 # Factor into health score filtering
+            summary['ignored_links'] += 1 # Factor into  filtering
             summary['issues'].append(f"⚠️ Ignored: {desc}")
             summary['warnings'] += 1 # Count as warning as requested
             return False  # Return False to indicate issue was ignored
@@ -1926,6 +1961,34 @@ def validate_fabric(model, output_dir=None):
                     recommendation = f"BDF Mismatch on {iface} (RDMA {rdma}). Recommendation: Reboot affected servers or use fixed MAC addresses in netplan (preferred)"
                     add_issue(recommendation, 'warning', affected_hosts)
 
+    # 4.6 RDMA Dev -> BDF Consistency (Cross-Node)
+    # Verify that each RDMA device maps to the same BDF across nodes
+    # This validates physical card alignment for RDMA device IDs
+    rdma_dev_bdf_map = defaultdict(list)  # rdma_dev -> [(host, iface, bdf)]
+
+    for l in model.links:
+        if l.get('type') == 'host-link':
+            details = l.get('details', {}).get('Host Interface', {})
+            rdma = details.get('RDMA Dev', 'N/A')
+            iface = details.get('Interface', 'Unknown')
+            bdf = details.get('BDF', 'N/A')
+            host = l['source'] if model.devices.get(l['source'], {}).get('role') == 'host' else l['target']
+
+            if rdma != 'N/A' and bdf != 'N/A':
+                rdma_dev_bdf_map[rdma].append((host, iface, bdf))
+
+    for rdma, host_bdfs in rdma_dev_bdf_map.items():
+        if len(host_bdfs) > 1:
+            unique_bdfs = set(bdf for _, _, bdf in host_bdfs)
+            if len(unique_bdfs) > 1:
+                bdf_summary = ', '.join([f"{host}:{iface}:{bdf}" for host, iface, bdf in sorted(host_bdfs)])
+                issue = f"RDMA {rdma} has inconsistent BDFs across nodes: {bdf_summary}"
+                summary['bdf_mismatches'].append(issue)
+
+                affected_hosts = [host for host, _, _ in host_bdfs]
+                recommendation = f"BDF Mismatch for RDMA {rdma} across nodes. Recommendation: verify PCI slot/card alignment or fix device naming/binding for consistent mapping"
+                add_issue(recommendation, 'warning', affected_hosts)
+
     # 5. Cable Mapping Validation (Leaf Group Swap & Rail Alignment)
     # Check 1: Host Interface IP's Leaf Group matches the connected Switch's suffix
     # Check 2: RDMA Device matches the expected Rail (e.g. ionic_7 -> Rail1)
@@ -2261,7 +2324,7 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     os.makedirs(os.path.join(args.output_dir, "exports"), exist_ok=True)
 
-    # NIC connectivity matrix export (RDMA Dev ↔ BDF ↔ IP)
+    # NIC interface export (host-side)
     nic_matrix_path = os.path.join(args.output_dir, "exports", "nic_interfaces.csv")
     nic_rows = []
     for host, dev in model.devices.items():
@@ -2269,31 +2332,32 @@ def main():
             continue
         interfaces = dev.get('metadata', {}).get('interfaces', [])
         for iface_obj in interfaces:
-            iface_name = iface_obj.get('Interface') or iface_obj.get('iface') or 'N/A'
-            physical_iface = (
-                iface_obj.get('physical_interface')
-                or iface_obj.get('port')
-                or iface_obj.get('port_id')
-                or iface_obj.get('alias')
-                or 'N/A'
-            )
             nic_rows.append({
                 'Hostname': iface_obj.get('Hostname', host),
-                'Netdev Interface': iface_name,
-                'Physical Interface': physical_iface,
+                'Interface': iface_obj.get('Interface') or iface_obj.get('iface') or 'N/A',
                 'BDF': iface_obj.get('BDF') or iface_obj.get('pci') or 'N/A',
                 'MAC Address': iface_obj.get('MAC Address') or iface_obj.get('mac') or 'N/A',
                 'Port UUID': iface_obj.get('Port UUID') or iface_obj.get('port_uuid') or 'N/A',
                 'RDMA Dev': iface_obj.get('RDMA Dev') or iface_obj.get('rdma_dev') or 'N/A',
-                'IP Address': iface_obj.get('IP Address') or iface_obj.get('ip') or 'N/A'
+                'IP Address': iface_obj.get('IP Address') or iface_obj.get('ip') or 'N/A',
+                'Link': iface_obj.get('Link') or iface_obj.get('link') or 'N/A',
+                'Speed': iface_obj.get('Speed') or iface_obj.get('speed') or 'N/A',
+                'RxOk': iface_obj.get('RxOk', 'N/A'),
+                'TxOk': iface_obj.get('TxOk', 'N/A'),
+                'RxBad': iface_obj.get('RxBad', 'N/A'),
+                'TxBad': iface_obj.get('TxBad', 'N/A'),
+                'RxPause': iface_obj.get('RxPause', 'N/A'),
+                'TxPause': iface_obj.get('TxPause', 'N/A'),
+                'FEC Uncorr': iface_obj.get('FEC Uncorr', 'N/A')
             })
 
-    nic_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Netdev Interface'])))
+    nic_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Interface'])))
 
     with open(nic_matrix_path, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=[
-            'Hostname', 'Netdev Interface', 'Physical Interface', 'BDF', 'MAC Address',
-            'Port UUID', 'RDMA Dev', 'IP Address'
+            'Hostname', 'Interface', 'BDF', 'MAC Address', 'Port UUID', 'RDMA Dev',
+            'IP Address', 'Link', 'Speed', 'RxOk', 'TxOk', 'RxBad', 'TxBad',
+            'RxPause', 'TxPause', 'FEC Uncorr'
         ])
         writer.writeheader()
         writer.writerows(nic_rows)
