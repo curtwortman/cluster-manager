@@ -684,13 +684,13 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         }}
         .modal-content {{
             background-color: var(--card-bg);
-            margin: 3% auto;
+            margin: 1% auto;
             padding: 0;
             border: 1px solid var(--border-color);
             border-radius: 12px;
             width: 90%;
-            max-width: 1200px;
-            max-height: 85vh;
+            max-width: 1500px;
+            max-height: 95vh;
             box-shadow: 0 10px 50px var(--shadow-color);
             animation: slideDown 0.3s;
             display: flex;
@@ -984,8 +984,8 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
                             <button onclick="resetGraphZoom()" style="padding:6px 10px; cursor:pointer; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">Reset</button>
                             <a href="fabric_topology.png" download style="padding:6px 10px; text-decoration:none; border:1px solid var(--border-color); background:var(--card-bg); color:var(--text-color); border-radius:4px;">Download</a>
                         </div>
-                        <div style="text-align:center; overflow:auto; max-height:70vh;">
-                            <img id="fabricGraphImage" src="fabric_topology.png" alt="Fabric Graph" style="max-width: 100%; height: auto; transform-origin: top center; transform: scale(1);" />
+                        <div style="text-align:center; overflow:auto; width:100%; height:100%; max-height:100%;">
+                            <img id="fabricGraphImage" src="fabric_topology.png" alt="Fabric Graph" style="display:block; width: 100%; height: 100%; max-height: 100%; object-fit: contain; transform-origin: top center; transform: scale(1);" />
                         </div>
                     `;
                 }} else if (type === 'critical' || type === 'warnings') {{
@@ -1038,15 +1038,45 @@ def generate_enhanced_dashboard(devices, links, port_errors_count, summary, leaf
         }}
 
         let graphZoom = 1;
+        function updateGraphModalSize() {{
+            const modalContent = document.querySelector('#csvModal .modal-content');
+            const modalBody = document.querySelector('#csvModal .modal-body');
+            if (!modalContent) return;
+            if (graphZoom > 1) {{
+                modalContent.style.maxHeight = '100vh';
+                modalContent.style.height = '100vh';
+                modalContent.style.width = '100%';
+                modalContent.style.maxWidth = '100%';
+                modalContent.style.margin = '0';
+                modalContent.style.borderRadius = '0';
+                if (modalBody) {{
+                    modalBody.style.maxHeight = 'calc(100vh - 80px)';
+                    modalBody.style.height = 'calc(100vh - 80px)';
+                }}
+            }} else {{
+                modalContent.style.maxHeight = '95vh';
+                modalContent.style.height = '';
+                modalContent.style.width = '90%';
+                modalContent.style.maxWidth = '1500px';
+                modalContent.style.margin = '1% auto';
+                modalContent.style.borderRadius = '12px';
+                if (modalBody) {{
+                    modalBody.style.maxHeight = 'calc(95vh - 100px)';
+                    modalBody.style.height = '';
+                }}
+            }}
+        }}
         function zoomGraph(factor) {{
             graphZoom = Math.max(0.2, Math.min(4, graphZoom * factor));
             const img = document.getElementById('fabricGraphImage');
             if (img) img.style.transform = 'scale(' + graphZoom + ')';
+            updateGraphModalSize();
         }}
         function resetGraphZoom() {{
             graphZoom = 1;
             const img = document.getElementById('fabricGraphImage');
             if (img) img.style.transform = 'scale(1)';
+            updateGraphModalSize();
         }}
         // Render Rail Balance Matrix
         function renderRailBalanceMatrix() {{

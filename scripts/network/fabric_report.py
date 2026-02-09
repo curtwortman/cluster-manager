@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Fabric Report Generator
-Generates comprehensive Markdown, CSV, and DOT reports from discovered fabric topology
+Generates comprehensive Markdown, and CSV reports from discovered fabric topology
 and validation analysis data. This script consumes JSON output from fabric_discovery.py
 and fabric_analyzer.py.
 """
@@ -135,6 +135,32 @@ def extract_port_from_alias(alias):
     if match:
         return match.group(1)
     return alias
+
+def iter_role_links(model, role_a, role_b):
+    """
+    Yield normalized links for a role pair.
+    Returns (a_node, b_node, link, a_is_source) where a_node has role_a.
+    """
+    for link in model.links:
+        src = link.get('source')
+        dst = link.get('target')
+        src_role = model.devices.get(src, {}).get('role')
+        dst_role = model.devices.get(dst, {}).get('role')
+        if src_role == role_a and dst_role == role_b:
+            yield src, dst, link, True
+        elif src_role == role_b and dst_role == role_a:
+            yield dst, src, link, False
+
+def get_active_devices_from_links(model):
+    """Return active devices per role from link endpoints."""
+    active = defaultdict(set)
+    for link in model.links:
+        for endpoint in ('source', 'target'):
+            node = link.get(endpoint)
+            role = model.devices.get(node, {}).get('role')
+            if role:
+                active[role].add(node)
+    return active
 
 
 # ==============================================================================
@@ -816,6 +842,8 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
         if match: rails.add(match.group(1))
     rails_sorted = sorted(list(rails))
 
+    active_devices = get_active_devices_from_links(model)
+
     content = "# Fabric Topology Details\n\n"
     content += "**Generated**: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n\n"
     content += "This report summarizes the discovered topology and explains how those findings are reflected in `fabric_rules.yaml`.\n\n"
@@ -828,31 +856,15 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     rail_groups = rail_rules.get('groups')
     alignment = rail_rules.get('alignment', {}) or {}
 
-    def count_active_devices(role):
-        active = set()
-        for l in model.links:
-            for endpoint in ('source', 'target'):
-                node = l.get(endpoint)
-                if model.devices.get(node, {}).get('role') == role:
-                    active.add(node)
-        return len(active)
-
     host_leafs = set()
     spine_leafs = set()
-    for l in model.links:
-        s_role = model.devices.get(l.get('source'), {}).get('role')
-        t_role = model.devices.get(l.get('target'), {}).get('role')
-        if s_role == 'leaf' and t_role == 'host':
-            host_leafs.add(l.get('source'))
-        elif s_role == 'host' and t_role == 'leaf':
-            host_leafs.add(l.get('target'))
-        if s_role == 'leaf' and t_role == 'spine':
-            spine_leafs.add(l.get('target'))
-        elif s_role == 'spine' and t_role == 'leaf':
-            spine_leafs.add(l.get('source'))
+    for leaf, _, _, _ in iter_role_links(model, 'leaf', 'host'):
+        host_leafs.add(leaf)
+    for leaf, spine, _, _ in iter_role_links(model, 'leaf', 'spine'):
+        spine_leafs.add(spine)
 
-    active_leafs = len(host_leafs) if host_leafs else count_active_devices('leaf')
-    active_spines = len(spine_leafs) if spine_leafs else count_active_devices('spine')
+    active_leafs = len(host_leafs) if host_leafs else len(active_devices.get('leaf', []))
+    active_spines = len(spine_leafs) if spine_leafs else len(active_devices.get('spine', []))
     active_switches = active_leafs + active_spines
 
     def pluralize(count, singular, plural=None):
@@ -926,13 +938,8 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
 
     # Hosts per leaf (actual)
     leaf_hosts = defaultdict(set)
-    for l in model.links:
-        s_role = model.devices.get(l['source'], {}).get('role')
-        t_role = model.devices.get(l['target'], {}).get('role')
-        if s_role == 'leaf' and t_role == 'host':
-            leaf_hosts[l['source']].add(l['target'])
-        elif s_role == 'host' and t_role == 'leaf':
-            leaf_hosts[l['target']].add(l['source'])
+    for leaf, host, _, _ in iter_role_links(model, 'leaf', 'host'):
+        leaf_hosts[leaf].add(host)
     if leaf_hosts:
         counts = [len(h) for h in leaf_hosts.values()]
         exp_hosts_per_leaf = link_rules.get('hosts_per_leaf')
@@ -945,15 +952,11 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     # Leaf-spine port usage vs expected ranges
     leaf_ports = []
     spine_ports = []
-    for l in model.links:
-        s_role = model.devices.get(l['source'], {}).get('role')
-        t_role = model.devices.get(l['target'], {}).get('role')
-        if s_role == 'leaf' and t_role == 'spine':
-            leaf_ports.append(extract_port_num(l.get('source_port')))
-            spine_ports.append(extract_port_num(l.get('target_port')))
-        elif s_role == 'spine' and t_role == 'leaf':
-            leaf_ports.append(extract_port_num(l.get('target_port')))
-            spine_ports.append(extract_port_num(l.get('source_port')))
+    for _, _, link, leaf_is_source in iter_role_links(model, 'leaf', 'spine'):
+        leaf_port = link.get('source_port') if leaf_is_source else link.get('target_port')
+        spine_port = link.get('target_port') if leaf_is_source else link.get('source_port')
+        leaf_ports.append(extract_port_num(leaf_port))
+        spine_ports.append(extract_port_num(spine_port))
 
     def format_range_list(nums):
         nums = sorted([n for n in nums if n])
@@ -1113,13 +1116,7 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
         content += f"- Expected hosts per leaf: {hosts_per_leaf}.\n"
         # Derive links per rail per host from actual links
         host_rail_counts = []
-        for l in model.links:
-            s_role = model.devices.get(l['source'], {}).get('role')
-            t_role = model.devices.get(l['target'], {}).get('role')
-            if not ((s_role == 'host' and t_role == 'leaf') or (s_role == 'leaf' and t_role == 'host')):
-                continue
-            host = l['source'] if s_role == 'host' else l['target']
-            leaf = l['target'] if s_role == 'host' else l['source']
+        for host, leaf, _, _ in iter_role_links(model, 'host', 'leaf'):
             m = re.search(r'(Rail\d+)', leaf)
             rail = m.group(1) if m else None
             if rail:
@@ -1143,14 +1140,6 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     content += "| Type | Count | Name |\n"
     content += "| --- | --- | --- |\n"
 
-    active_devices = defaultdict(set)
-    for l in model.links:
-        for endpoint in ('source', 'target'):
-            node = l.get(endpoint)
-            role = model.devices.get(node, {}).get('role')
-            if role:
-                active_devices[role].add(node)
-
     rail_count = rail_groups if rail_groups else len(rails_sorted)
     if not rails_sorted and rail_groups:
         rails_sorted = [f"Rail{i}" for i in range(rail_groups)]
@@ -1161,13 +1150,9 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     host_names = condense_hostnames(sorted(active_devices.get('host', [])) or tiers['host'])
 
     host_nics = set()
-    for l in model.links:
-        s_role = model.devices.get(l.get('source'), {}).get('role')
-        t_role = model.devices.get(l.get('target'), {}).get('role')
-        if s_role == 'host':
-            host_nics.add((l.get('source'), l.get('source_port')))
-        if t_role == 'host':
-            host_nics.add((l.get('target'), l.get('target_port')))
+    for host, _, link, host_is_source in iter_role_links(model, 'host', 'leaf'):
+        host_port = link.get('source_port') if host_is_source else link.get('target_port')
+        host_nics.add((host, host_port))
 
     content += f"| Rail | {rail_count} | {', '.join(rails_sorted)} |\n"
     content += f"| Leaf | {len(active_devices.get('leaf', [])) or len(tiers['leaf'])} | {leaf_names} |\n"
@@ -1188,17 +1173,10 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     # Derive link counts from discovered links
     ls_pair_counts = defaultdict(int)
     ss_pair_counts = defaultdict(int)
-    for l in model.links:
-        s_role = model.devices.get(l.get('source'), {}).get('role')
-        t_role = model.devices.get(l.get('target'), {}).get('role')
-        if s_role == 'leaf' and t_role == 'spine':
-            ls_pair_counts[(l['source'], l['target'])] += 1
-        elif s_role == 'spine' and t_role == 'leaf':
-            ls_pair_counts[(l['target'], l['source'])] += 1
-        elif s_role == 'spine' and t_role == 'superspine':
-            ss_pair_counts[(l['source'], l['target'])] += 1
-        elif s_role == 'superspine' and t_role == 'spine':
-            ss_pair_counts[(l['target'], l['source'])] += 1
+    for leaf, spine, _, _ in iter_role_links(model, 'leaf', 'spine'):
+        ls_pair_counts[(leaf, spine)] += 1
+    for spine, ssp, _, _ in iter_role_links(model, 'spine', 'superspine'):
+        ss_pair_counts[(spine, ssp)] += 1
 
     leaf_spine_common = Counter(ls_pair_counts.values()).most_common(1)
     spine_superspine_common = Counter(ss_pair_counts.values()).most_common(1)
@@ -1217,21 +1195,12 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     content += "| --- | --- | --- | --- | --- | --- | --- |\n"
 
     ls_links = defaultdict(lambda: {'count':0, 'l_ports':[], 's_ports':[]})
-    for l in model.links:
-        src, dst = l['source'], l['target']
-        # Resolve Roles
-        s_data = model.devices.get(src, {})
-        d_data = model.devices.get(dst, {})
-        s_role, d_role = s_data.get('role'), d_data.get('role')
-
-        if s_role == 'leaf' and d_role == 'spine':
-            ls_links[(src, dst)]['count'] += 1
-            ls_links[(src, dst)]['l_ports'].append(l['source_port'])
-            ls_links[(src, dst)]['s_ports'].append(l['target_port'])
-        elif s_role == 'spine' and d_role == 'leaf':
-            ls_links[(dst, src)]['count'] += 1
-            ls_links[(dst, src)]['l_ports'].append(l['target_port'])
-            ls_links[(dst, src)]['s_ports'].append(l['source_port'])
+    for leaf, spine, link, leaf_is_source in iter_role_links(model, 'leaf', 'spine'):
+        l_port = link.get('source_port') if leaf_is_source else link.get('target_port')
+        s_port = link.get('target_port') if leaf_is_source else link.get('source_port')
+        ls_links[(leaf, spine)]['count'] += 1
+        ls_links[(leaf, spine)]['l_ports'].append(l_port)
+        ls_links[(leaf, spine)]['s_ports'].append(s_port)
 
     rail_ls_totals = defaultdict(int)
 
@@ -1270,20 +1239,12 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     content += "| --- | --- | --- | --- | --- | --- |\n"
 
     ss_links = defaultdict(lambda: {'count':0, 's_ports':[], 'ss_ports':[]})
-    for l in model.links:
-        src, dst = l['source'], l['target']
-        s_data = model.devices.get(src, {})
-        d_data = model.devices.get(dst, {})
-        s_role, d_role = s_data.get('role'), d_data.get('role')
-
-        if s_role == 'spine' and d_role == 'superspine':
-            ss_links[(src, dst)]['count'] += 1
-            ss_links[(src, dst)]['s_ports'].append(l['source_port'])
-            ss_links[(src, dst)]['ss_ports'].append(l['target_port'])
-        elif s_role == 'superspine' and d_role == 'spine':
-            ss_links[(dst, src)]['count'] += 1
-            ss_links[(dst, src)]['s_ports'].append(l['target_port'])
-            ss_links[(dst, src)]['ss_ports'].append(l['source_port'])
+    for spine, ssp, link, spine_is_source in iter_role_links(model, 'spine', 'superspine'):
+        s_port = link.get('source_port') if spine_is_source else link.get('target_port')
+        ss_port = link.get('target_port') if spine_is_source else link.get('source_port')
+        ss_links[(spine, ssp)]['count'] += 1
+        ss_links[(spine, ssp)]['s_ports'].append(s_port)
+        ss_links[(spine, ssp)]['ss_ports'].append(ss_port)
 
     rail_ss_totals = defaultdict(int)
     # Map for next table: ssp -> rail -> ports
@@ -1333,20 +1294,11 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
     content += "| --- | --- | --- | --- | --- |\n"
 
     lh_links = defaultdict(lambda: {'count':0, 'l_ports':[], 'hosts':[]})
-    for l in model.links:
-        src, dst = l['source'], l['target']
-        s_data = model.devices.get(src, {})
-        d_data = model.devices.get(dst, {})
-        s_role, d_role = s_data.get('role'), d_data.get('role')
-
-        if s_role == 'leaf' and d_role == 'host':
-            lh_links[src]['count'] += 1
-            lh_links[src]['l_ports'].append(l['source_port'])
-            lh_links[src]['hosts'].append(dst)
-        elif s_role == 'host' and d_role == 'leaf':
-            lh_links[dst]['count'] += 1
-            lh_links[dst]['l_ports'].append(l['target_port'])
-            lh_links[dst]['hosts'].append(src)
+    for leaf, host, link, leaf_is_source in iter_role_links(model, 'leaf', 'host'):
+        l_port = link.get('source_port') if leaf_is_source else link.get('target_port')
+        lh_links[leaf]['count'] += 1
+        lh_links[leaf]['l_ports'].append(l_port)
+        lh_links[leaf]['hosts'].append(host)
 
     rail_lh_totals = defaultdict(int)
 
@@ -1418,46 +1370,35 @@ def generate_fabric_topology_report(model, output_dir, rules_path=None, rules=No
 
 
 
-def generate_discovery_report(model, validation, output_dir):
-    """Generate fabric_report.md (Discovery Report)."""
-    path = os.path.join(output_dir, "fabric_report.md")
-    summary = model.summary
-    leaf_rail_map = model.rail_map
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    # Load validation rules for context (transport/workload)
-    val_rules = {}
+def _load_validation_rules(output_dir):
     rules_path = os.path.join(output_dir, "fabric_rules.yaml")
-    if os.path.exists(rules_path):
-        try:
-            with open(rules_path, 'r') as f:
-                rules = yaml.safe_load(f) or {}
-                val_rules = rules.get('validation_rules', {})
-        except Exception:
-            val_rules = {}
+    if not os.path.exists(rules_path):
+        return {}
+    try:
+        import yaml
+        with open(rules_path, 'r') as f:
+            rules = yaml.safe_load(f) or {}
+            return rules.get('validation_rules', {})
+    except Exception:
+        return {}
 
-    counts = Counter([d['role'] for d in model.devices.values()])
-
-    # Top port errors
+def _split_port_errors(model):
     switch_errors = []
     host_errors = []
-
     for err in model.port_errors:
         dev_name = err['device']
         role = model.devices.get(dev_name, {}).get('role', 'unknown')
         if role == 'unknown':
-             role = model.devices.get(dev_name.split('.')[0], {}).get('role', 'unknown')
-
+            role = model.devices.get(dev_name.split('.')[0], {}).get('role', 'unknown')
         if role == 'host':
             host_errors.append(err)
         else:
             switch_errors.append(err)
-
-    # Sort all errors (no top-10 limit)
     all_switch_errors = sorted(switch_errors, key=lambda x: x['total'], reverse=True)
     all_host_errors = sorted(host_errors, key=lambda x: x['total'], reverse=True)
+    return all_switch_errors, all_host_errors
 
-    # Calculate adjacency (logic from connection_breakdown.py)
+def _build_adjacency(model):
     adj = defaultdict(lambda: defaultdict(int))
     total_conns = defaultdict(int)
     for l in model.links:
@@ -1466,8 +1407,9 @@ def generate_discovery_report(model, validation, output_dir):
         adj[dst][src] += 1
         total_conns[src] += 1
         total_conns[dst] += 1
+    return adj, total_conns
 
-    # Sorting for Matrices
+def _get_sorted_devices(model, adj):
     role_priority = {'superspine': 0, 'spine': 1, 'leaf': 2, 'host': 3}
     def get_sort_key(dev_name):
         role = model.devices.get(dev_name, {}).get('role', 'unknown')
@@ -1475,86 +1417,48 @@ def generate_discovery_report(model, validation, output_dir):
             short = dev_name.split('.')[0]
             role = model.devices.get(short, {}).get('role', 'unknown')
         return (role_priority.get(role, 99), dev_name)
+    return sorted(adj.keys(), key=get_sort_key)
 
-    sorted_devices = sorted(adj.keys(), key=get_sort_key)
-
-    # Segregate devices for Matrices
+def _split_switches_hosts(model, sorted_devices):
     switches = []
     hosts = []
     for d in sorted_devices:
         role = model.devices.get(d, {}).get('role', 'unknown')
         if role == 'unknown':
-             short = d.split('.')[0]
-             role = model.devices.get(short, {}).get('role', 'unknown')
-
+            short = d.split('.')[0]
+            role = model.devices.get(short, {}).get('role', 'unknown')
         if role == 'host':
             hosts.append(d)
         elif role != 'unknown':
             switches.append(d)
+    return switches, hosts
 
-    # Calculate total unique rail groups from device names (Rail1, Rail2, etc.)
+def _count_rails(model):
     rail_groups = set()
     for device_name in model.devices.keys():
-        # Extract rail prefix from device names like "Rail1-L1", "Rail2-S1", etc.
         if '-' in device_name:
             prefix = device_name.split('-')[0]
             if prefix.startswith('Rail'):
                 rail_groups.add(prefix)
-    total_rails = len(rail_groups) if rail_groups else 0
+    return len(rail_groups) if rail_groups else 0
 
-
-    # ------------------------------------------
-    # Executive Summary
-    # ------------------------------------------
-    content = f"""# Fabric Discovery Report
-
-**Generated**: {timestamp}
-
----
-
-## Contents
-
-- Executive Summary
-- Topology Validation Summary
-- Fabric Topology Overview
-- Configuration Audits
-- Port Error Details
-- Full Connection Breakdown
-- Critical Issues
-
----
-
-## Executive Summary
-
-### Overall Health
-
-- ✅ **{summary.get('healthy_links', 0)}** healthy links ({summary.get('healthy_percentage', 0):.1f}%)
-- ⚠️ **{summary.get('warnings', 0)}** warnings ({summary.get('warning_percentage', 0):.1f}%)
-- ❌ **{summary.get('critical', 0)}** critical issues ({summary.get('critical_percentage', 0):.1f}%)
-- **Architecture**: {summary.get('topology_type', 'Unknown')}
-
-### Key Statistics
-
-- **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
-- **Total Links**: {len(model.links)}
-- **Total Rails**: {total_rails}
-- **Port Errors**: {len(model.port_errors)}
-- **Speed Mismatches**: {len(summary.get('speed_mismatches', []))}
-
-"""
-
-    # ------------------------------------------
-    # Executive Summary (Validation Context)
-    # ------------------------------------------
-    transport_mode = val_rules.get('global', {}).get('transport_mode', 'N/A')
-    workload = val_rules.get('global', {}).get('workload', 'N/A')
+def _render_summary(timestamp, summary, model, counts, total_rails, validation, val_rules):
+    global_rules = val_rules.get('global', {})
+    transport_mode = global_rules.get('transport_mode', 'N/A')
+    workload = global_rules.get('workload', 'N/A')
+    topology_type = global_rules.get('topology_type', summary.get('topology_type', 'Unknown'))
     if transport_mode == 'N/A':
         transport_mode = getattr(getattr(validation, 'spec', None), 'transport_mode', 'N/A')
     if workload == 'N/A':
         workload = getattr(getattr(validation, 'spec', None), 'workload', 'N/A')
+    if topology_type in ['N/A', None]:
+        topology_type = summary.get('topology_type', 'Unknown')
+
     total_links = summary.get('total_links', len(model.links))
     healthy_links = summary.get('healthy_links', 0)
-    healthy_pct = summary.get('healthy_percentage', 0.0)
+    healthy_pct = summary.get('healthy_percentage')
+    if healthy_pct is None:
+        healthy_pct = (healthy_links / total_links * 100.0) if total_links else 0.0
 
     crit_issues = 0
     warn_issues = 0
@@ -1564,13 +1468,10 @@ def generate_discovery_report(model, validation, output_dir):
             crit_issues += 1
         else:
             warn_issues += 1
+    if not getattr(validation, 'issues', []):
+        crit_issues = summary.get('critical', 0)
+        warn_issues = summary.get('warnings', 0)
 
-    content += "### Fabric Health\n\n"
-    content += f"- **Fabric Health**: {healthy_pct:.1f}% Links Online ({healthy_links}/{total_links})\n"
-    content += f"- **Issues Detected**: {crit_issues} Critical, {warn_issues} Warnings\n"
-    content += f"- **Context**: {transport_mode.upper()} Transport | {str(workload).capitalize()} Workload\n\n"
-
-    # Fabric Efficiency (leaf-spine links active)
     ls_total = 0
     ls_active = 0
     for l in model.links:
@@ -1583,60 +1484,178 @@ def generate_discovery_report(model, validation, output_dir):
                 ls_active += 1
     efficiency = (ls_active / ls_total * 100.0) if ls_total else 0.0
 
-    content += "### Fabric Efficiency\n\n"
-    content += f"{efficiency:.1f}% ({ls_active}/{ls_total} leaf-spine links active)\n\n"
+    content = f"""# Fabric Discovery Report
 
-    # ------------------------------------------
-    # Topology Validation Summary
-    # ------------------------------------------
-    content += "## Topology Validation Summary\n\n"
+**Generated**: {timestamp}
+
+---
+
+## Summary
+
+- **Total Devices**: {len(model.devices)} ({counts['leaf']} Leaf | {counts['spine']} Spine | {counts['superspine']} SSP | {counts['host']} Host)
+- **Total Links**: {len(model.links)}
+- **Total Rails**: {total_rails}
+- **Architecture**: {topology_type}
+- **Context**: {str(transport_mode).upper()} Transport | {str(workload).capitalize()} Workload
+- **Fabric Efficiency**: {efficiency:.1f}% ({ls_active}/{ls_total} leaf-spine links active)
+- **Fabric Health**: {healthy_pct:.1f}% Links Online ({healthy_links}/{total_links})
+- **Issues Detected**: {crit_issues} Critical, {warn_issues} Warnings
+- **Port Errors**: {len(model.port_errors)}
+- **Speed Mismatches**: {len(summary.get('speed_mismatches', []))}
+- ✅ **{summary.get('healthy_links', 0)}** healthy links ({summary.get('healthy_percentage', 0):.1f}%)
+- ⚠️ **{summary.get('warnings', 0)}** warnings ({summary.get('warning_percentage', 0):.1f}%)
+- ❌ **{summary.get('critical', 0)}** critical issues ({summary.get('critical_percentage', 0):.1f}%)
+
+"""
+    return content
+
+def _render_topology_validation_summary(validation, model, val_rules):
+    content = "## Topology Validation Summary\n\n"
     content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
     content += "| --- | --- | --- | --- | --- | --- |\n"
+    # Build isolated nodes from model for better context
+    link_counts = defaultdict(int)
+    for l in model.links:
+        link_counts[l.get('source')] += 1
+        link_counts[l.get('target')] += 1
+    isolated_nodes = sorted([n for n, c in link_counts.items() if c == 0])
+
     for check in getattr(validation, 'topo_checks', []):
+        check_id = check.get('check', 'N/A')
+        node = check.get('node', 'N/A')
+        expected = check.get('expected', 'N/A')
+        actual = check.get('actual', 'N/A')
+        status = check.get('status', 'N/A')
+        details = check.get('details', 'N/A')
+
+        if check_id == 'Isolated Nodes' and node == 'N/A' and isolated_nodes:
+            node = ", ".join(isolated_nodes)
+            expected = ">= 1 link"
+            actual = "0 links"
         content += (
-            f"| {check.get('check', 'N/A')} | {check.get('node', 'N/A')} | "
-            f"{check.get('expected', 'N/A')} | {check.get('actual', 'N/A')} | "
-            f"{check.get('status', 'N/A')} | {check.get('details', 'N/A')} |\n"
+            f"| {check_id} | {node} | {expected} | {actual} | "
+            f"{status} | {details} |\n"
         )
-
-    content += "\n### Rail Status Summary\n\n"
-    content += "| Rail | Leaf-Spine | Spine-SSP | Host Balance | Links (Act/Exp) |\n"
+    content += "\n### Fabric Group Status Summary\n\n"
+    content += "| Group | Leaf-Spine | Spine-SSP | Host Balance | Links (Act/Exp) |\n"
     content += "| --- | --- | --- | --- | --- |\n"
-    for rail, stats in getattr(validation, 'rail_stats', {}).items():
-        ls = "✅" if stats.get('ls_status', True) else "❌"
-        ss = "✅" if stats.get('ss_status', True) else "❌"
-        hb = "✅" if stats.get('lh_status', True) else "❌"
-        links = f"{stats.get('act', 'N/A')}/{stats.get('exp', 'N/A')}"
-        content += f"| {rail} | {ls} | {ss} | {hb} | {links} |\n"
 
+    rail_stats = getattr(validation, 'rail_stats', {})
+    if rail_stats:
+        for group, stats in rail_stats.items():
+            ls = "✅" if stats.get('ls_status', True) else "❌"
+            ss = "✅" if stats.get('ss_status', True) else "❌"
+            hb = "✅" if stats.get('lh_status', True) else "❌"
+            links = f"{stats.get('act', 'N/A')}/{stats.get('exp', 'N/A')}"
+            content += f"| {group} | {ls} | {ss} | {hb} | {links} |\n"
+        return content
 
-    # ------------------------------------------
-    # Fabric Topology Matrices
-    # ------------------------------------------
-    content += "---\n\n"
+    def rail_from_name(name):
+        m = re.search(r'(Rail\d+)', str(name))
+        return m.group(1) if m else None
+
+    def status_from_counts(active, total):
+        if total == 0:
+            return "✅"
+        return "✅" if active == total else "❌"
+
+    balance_checks = getattr(validation, 'balance_checks', []) or []
+    rails_from_balance = sorted({c.get('rail') for c in balance_checks if c.get('rail')})
+
+    # Build link stats (overall + per-rail where possible)
+    ls_total = 0
+    ls_active = 0
+    ss_total = 0
+    ss_active = 0
+    per_rail_ls = defaultdict(lambda: {'total': 0, 'active': 0})
+    per_rail_ss = defaultdict(lambda: {'total': 0, 'active': 0})
+
+    for l in model.links:
+        s_role = model.devices.get(l.get('source'), {}).get('role')
+        t_role = model.devices.get(l.get('target'), {}).get('role')
+        status = str(l.get('status', '')).lower()
+        is_up = any(k in status for k in ['up', 'active', 'connected'])
+        if set([s_role, t_role]) == set(['leaf', 'spine']):
+            ls_total += 1
+            if is_up:
+                ls_active += 1
+            leaf = l.get('source') if s_role == 'leaf' else l.get('target')
+            rail = rail_from_name(leaf)
+            if rail:
+                per_rail_ls[rail]['total'] += 1
+                if is_up:
+                    per_rail_ls[rail]['active'] += 1
+        elif set([s_role, t_role]) == set(['spine', 'superspine']):
+            ss_total += 1
+            if is_up:
+                ss_active += 1
+            spine = l.get('source') if s_role == 'spine' else l.get('target')
+            rail = rail_from_name(spine)
+            if rail:
+                per_rail_ss[rail]['total'] += 1
+                if is_up:
+                    per_rail_ss[rail]['active'] += 1
+
+    # Expected link counts from rules (fallback to observed if missing)
+    link_rules = val_rules.get('links', {})
+    leaf_count = len([d for d, v in model.devices.items() if v.get('role') == 'leaf'])
+    exp_ls_per_leaf = None
+    if isinstance(link_rules.get('leaf_spine_l1'), int) and isinstance(link_rules.get('leaf_spine_l2'), int):
+        exp_ls_per_leaf = link_rules.get('leaf_spine_l1') + link_rules.get('leaf_spine_l2')
+    exp_ls_total = (exp_ls_per_leaf * leaf_count) if exp_ls_per_leaf is not None else ls_total
+    exp_ss_per_spine = link_rules.get('spine_superspine')
+    spine_count = len([d for d, v in model.devices.items() if v.get('role') == 'spine'])
+    exp_ss_total = (exp_ss_per_spine * spine_count) if isinstance(exp_ss_per_spine, int) else ss_total
+
+    def balance_status(checks):
+        has_fail = any('FAIL' in str(c.get('status', '')).upper() for c in checks)
+        has_warn = any('WARN' in str(c.get('status', '')).upper() for c in checks)
+        if has_fail:
+            return "❌"
+        if has_warn:
+            return "⚠️"
+        return "✅"
+
+    if rails_from_balance:
+        for rail in rails_from_balance:
+            rail_checks = [c for c in balance_checks if c.get('rail') == rail]
+            ls_counts = per_rail_ls.get(rail, {'active': 0, 'total': 0})
+            ss_counts = per_rail_ss.get(rail, {'active': 0, 'total': 0})
+            ls_status = status_from_counts(ls_counts['active'], ls_counts['total'])
+            ss_status = status_from_counts(ss_counts['active'], ss_counts['total'])
+            hb_status = balance_status(rail_checks)
+            links = f"{ls_counts['active']}/{ls_counts['total']}"
+            content += f"| {rail} | {ls_status} | {ss_status} | {hb_status} | {links} |\n"
+    else:
+        ls_status = status_from_counts(ls_active, ls_total)
+        ss_status = status_from_counts(ss_active, ss_total)
+        hb_status = balance_status(balance_checks) if balance_checks else "✅"
+        links = f"{ls_active}/{exp_ls_total if exp_ls_total else ls_total}"
+        content += f"| All | {ls_status} | {ss_status} | {hb_status} | {links} |\n"
+    return content
+
+def _render_topology_overview(model, switches, hosts, adj):
+    content = "---\n\n"
     content += "## Fabric Topology Overview\n\n"
     content += f"- **Switches**: {len(switches)}\n"
     content += f"- **Hosts**: {len(hosts)}\n\n"
 
-    # Switch to Switch
     content += "### Switch to Switch Connection Matrix\n\n"
     if not switches:
         content += "_No switch connectivity data available._\n\n"
     else:
         content += "| Device | " + " | ".join(switches) + " |\n"
         content += "|" + "---|" * (len(switches) + 1) + "\n"
-
         for row_dev in switches:
             row = f"| **{row_dev}** |"
             for col_dev in switches:
                 if row_dev == col_dev:
-                     row += " . |"
+                    row += " . |"
                 else:
-                     val = adj[row_dev].get(col_dev, 0)
-                     row += f" {val if val > 0 else ''} |"
+                    val = adj[row_dev].get(col_dev, 0)
+                    row += f" {val if val > 0 else ''} |"
             content += row + "\n"
 
-    # Host to Leaf
     leafs = []
     for s in switches:
         role = model.devices.get(s, {}).get('role', 'unknown')
@@ -1649,42 +1668,34 @@ def generate_discovery_report(model, validation, output_dir):
         content += "### Host to Leaf Connection Matrix\n\n"
         content += "| Device | " + " | ".join(leafs) + " |\n"
         content += "|" + "---|" * (len(leafs) + 1) + "\n"
-
         for row_dev in hosts:
             row = f"| **{row_dev}** |"
             for col_dev in leafs:
-                 val = adj[row_dev].get(col_dev, 0)
-                 row += f" {val if val > 0 else ''} |"
+                val = adj[row_dev].get(col_dev, 0)
+                row += f" {val if val > 0 else ''} |"
             content += row + "\n"
     else:
         content += "### Host to Leaf Connection Matrix\n\n"
         content += "_No host-to-leaf connectivity data available._\n"
+    return content
 
-    # ------------------------------------------
-    # Configuration Audits
-    # ------------------------------------------
-    content += "---\n\n"
+def _render_configuration_audits(leaf_rail_map, summary):
+    content = "---\n\n"
     content += "## Configuration Audits\n\n"
-
-    # Rail Balance
     content += "### Rail Balance (Hosts per Leaf per Rail)\n\n"
-
     if leaf_rail_map:
         rails_seen = set()
         for raw_rails in leaf_rail_map.values():
             for k in raw_rails.keys():
                 rails_seen.add(str(k))
-
         def rail_sort_key(val):
             try:
                 return int(val)
             except Exception:
                 return val
-
         rails_sorted = sorted(rails_seen, key=rail_sort_key)
         content += "| Leaf | " + " | ".join([f"Rail {r}" for r in rails_sorted]) + " | Status |\n"
         content += "|" + "---|" * (len(rails_sorted) + 2) + "\n"
-
         for leaf in sorted(leaf_rail_map.keys()):
             raw_rails = leaf_rail_map[leaf]
             rails = {str(k): v for k, v in raw_rails.items()}
@@ -1699,7 +1710,6 @@ def generate_discovery_report(model, validation, output_dir):
         content += "_No rail alignment data available._\n"
     content += "\n"
 
-    # RDMA Consistency
     content += "### RDMA Mapping Consistency\n\n"
     rdma_map = summary.get('rdma_mapping', {})
     if rdma_map:
@@ -1712,14 +1722,11 @@ def generate_discovery_report(model, validation, output_dir):
             content += f"| {iface} | {rdma_str} | {status} |\n"
     else:
         content += "_No RDMA mapping data available._\n"
+    return content
 
-    # ------------------------------------------
-    # Port Error Details
-    # ------------------------------------------
-    content += "---\n\n"
+def _render_port_errors(all_switch_errors, all_host_errors):
+    content = "---\n\n"
     content += "## Port Error Details\n\n"
-
-    # Switch Errors
     content += "### Switch Port Error Details\n\n"
     if all_switch_errors:
         content += "| Device | Port | RX_ERR | TX_ERR | RX_DRP | TX_DRP | Total |\n"
@@ -1730,7 +1737,6 @@ def generate_discovery_report(model, validation, output_dir):
     else:
         content += "_No switch port errors detected._\n\n"
 
-    # Host Errors
     content += "### Host Port Error Details\n\n"
     if all_host_errors:
         content += "| Device | Port | RSFEC Uncorr | Rx Bad | Tx Bad | Total |\n"
@@ -1740,36 +1746,30 @@ def generate_discovery_report(model, validation, output_dir):
         content += "\n"
     else:
         content += "_No host port errors detected._\n\n"
+    return content
 
-    # ------------------------------------------
-    # Connection Details (Full List)
-    # ------------------------------------------
-    content += "---\n\n"
+def _render_full_connection_breakdown(model, sorted_devices, adj, total_conns):
+    content = "---\n\n"
     content += "## Full Connection Breakdown\n\n"
     content += "```text\n"
-
     for dev in sorted_devices:
         role = model.devices.get(dev, {}).get('role', 'unknown')
         if role == 'unknown':
-             short = dev.split('.')[0]
-             role = model.devices.get(short, {}).get('role', 'unknown')
-
+            short = dev.split('.')[0]
+            role = model.devices.get(short, {}).get('role', 'unknown')
         count = total_conns[dev]
         content += f"\n🔹 {dev} [{role.upper()}] (Total: {count})\n"
-
         for neighbor, num in sorted(adj[dev].items()):
-             n_role = model.devices.get(neighbor, {}).get('role', 'unknown')
-             if n_role == 'unknown':
-                 n_role = model.devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
-             content += f"    └── {neighbor:<20} ({n_role}): {num} links\n"
-
+            n_role = model.devices.get(neighbor, {}).get('role', 'unknown')
+            if n_role == 'unknown':
+                n_role = model.devices.get(neighbor.split('.')[0], {}).get('role', 'unknown')
+            content += f"    └── {neighbor:<20} ({n_role}): {num} links\n"
     content += "```\n"
+    return content
 
-    # ------------------------------------------
-    # Critical Issues (Moved to Bottom)
-    # ------------------------------------------
+def _render_critical_issues(summary):
     issues = summary.get('issues', [])
-    content += "\n---\n\n"
+    content = "\n---\n\n"
     content += f"## Critical Issues ({len(issues)})\n\n"
     if issues:
         content += "| # | Issue | Severity |\n"
@@ -1779,6 +1779,30 @@ def generate_discovery_report(model, validation, output_dir):
             content += f"| {i} | {issue} | {severity} |\n"
     else:
         content += "_No critical issues detected in discovery data._\n"
+    return content
+
+def generate_discovery_report(model, validation, output_dir):
+    """Generate fabric_report.md (Discovery Report)."""
+    path = os.path.join(output_dir, "fabric_report.md")
+    summary = model.summary
+    leaf_rail_map = model.rail_map
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    val_rules = _load_validation_rules(output_dir)
+    counts = Counter([d['role'] for d in model.devices.values()])
+    all_switch_errors, all_host_errors = _split_port_errors(model)
+    adj, total_conns = _build_adjacency(model)
+    sorted_devices = _get_sorted_devices(model, adj)
+    switches, hosts = _split_switches_hosts(model, sorted_devices)
+    total_rails = _count_rails(model)
+
+    content = _render_summary(timestamp, summary, model, counts, total_rails, validation, val_rules)
+    content += _render_topology_validation_summary(validation, model, val_rules)
+    content += _render_topology_overview(model, switches, hosts, adj)
+    content += _render_configuration_audits(leaf_rail_map, summary)
+    content += _render_port_errors(all_switch_errors, all_host_errors)
+    content += _render_full_connection_breakdown(model, sorted_devices, adj, total_conns)
+    content += _render_critical_issues(summary)
 
     with open(path, 'w') as f:
         f.write(content)
@@ -2748,7 +2772,6 @@ def check_historical_integrity(validation):
     out += "\n---\n\n"
     return out
 
-
 def check_bgp_sessions(model, validation):
     issues = [c for c in getattr(validation, 'bgp_checks', []) if '❌' in c.get('status','') or '⚠️' in c.get('status','')]
     total_switches = sum(1 for d in model.devices.values() if d.get('role') in ['spine', 'superspine', 'leaf'])
@@ -2768,70 +2791,11 @@ def check_bgp_sessions(model, validation):
     out += "\n---\n\n"
     return out
 
-
-
-
 def generate_validation_report(model, validation, output_dir):
     path = os.path.join(output_dir, "fabric_validation.md")
     content = f"# Fabric Validation Results & Recommendations\n\n"
     content += f"**Generated**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
 
-    # --- Executive Summary ---
-    content += "## Executive Summary\n\n"
-
-    # Calculate High Level Stats
-    total_links = len(model.links)
-    ok_links = sum(1 for l in model.links if str(l.get('status')).lower() in ['up', 'active', 'connected', 'good'])
-    ok_pct = (ok_links / total_links * 100) if total_links else 0
-
-    crit_count = 0
-    warn_count = 0
-    # Simple heuristic from validation.issues + mgd_data
-    crit_count += sum(1 for i in validation.issues if "❌" in i)
-    warn_count += sum(1 for i in validation.issues if "⚠️" in i)
-
-    content += f"- **Fabric Health**: {ok_pct:.1f}% Links Online ({ok_links}/{total_links})\n"
-    content += f"- **Issues Detected**: {crit_count} Critical, {warn_count} Warnings\n"
-
-    # Context
-    transport = getattr(validation.spec, 'transport_mode', 'roce').upper()
-    workload = getattr(validation.spec, 'workload', 'training').capitalize()
-    content += f"- **Context**: {transport} Transport | {workload} Workload\n\n"
-
-    # --- Fabric Efficiency ---
-    content += "### Fabric Efficiency\n\n"
-    total_exp = sum(st.get('exp', 0) for st in validation.rail_stats.values())
-    total_act = sum(st.get('act', 0) for st in validation.rail_stats.values())
-    efficiency = (total_act / total_exp * 100) if total_exp > 0 else 0
-    content += f"{efficiency:.1f}% ({total_act}/{total_exp} leaf-spine links active)\n\n"
-
-    # --- Topology Validation Summary Table ---
-    content += "## Topology Validation Summary\n\n"
-    content += "| Check ID | Connection | Expected | Actual | Status | Details |\n"
-    content += "| --- | --- | --- | --- | --- | --- |\n"
-    for c in getattr(validation, 'checks', []):
-        check_id = c.get('id', '-')
-        conn = c.get('conn', '-')
-        exp = c.get('exp', 0)
-        act = c.get('act', 0)
-        st = c.get('status', '-')
-        det = c.get('details', '-')
-        content += f"| {check_id} | {conn} | {exp} | {act} | {st} | {det} |\n"
-    content += "\n"
-
-    # --- Rail Status Summary ---
-    content += "### Rail Status Summary\n\n"
-    content += "| Rail | Leaf-Spine | Spine-SSP | Host Balance | Links (Act/Exp) |\n"
-    content += "| --- | --- | --- | --- | --- |\n"
-    for r in sorted(validation.rail_stats.keys()):
-        st = validation.rail_stats[r]
-        ls_icon = "✅" if st.get('ls_status') else "❌"
-        ss_icon = "✅" if st.get('ss_status') else "⚠️"
-        lh_icon = "✅" if st.get('lh_status') else "⚠️"
-        content += f"| {r} | {ls_icon} | {ss_icon} | {lh_icon} | {st.get('act')} / {st.get('exp')} |\n"
-    content += "\n"
-
-    content += "---\n\n"
 
     # --- Prepare Check Blocks ---
 

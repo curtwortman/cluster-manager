@@ -69,6 +69,118 @@
       register: int_status
       tags: [phase1, physical]
 
+    - name: "[Phase 1] Collect Interface Speed"
+      cisco.ios.ios_command:
+        commands: show interfaces status
+      register: int_status_detail
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Collect Interface Counters"
+      cisco.ios.ios_command:
+        commands: show interfaces counters
+      register: int_counters
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Collect Interface Description"
+      cisco.ios.ios_command:
+        commands: show interface description
+      register: int_desc
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Initialize Interface Matrix"
+      set_fact:
+        interface_matrix: []
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build IP Address Map"
+      set_fact:
+        interface_ip_map: "{{ interface_ip_map | default({}) | combine({iface: ip_addr}) }}"
+      vars:
+        match: "{{ item | regex_findall('^(\\S+)\\s+(\\S+)\\s+\\S+\\s+\\S+\\s+(.+)\\s+(up|down)$') }}"
+        iface: "{{ match[0][0] if match else None }}"
+        ip_addr: "{{ match[0][1] if match else 'N/A' }}"
+      loop: "{{ int_status.stdout[0].splitlines()[1:] }}"
+      when: iface is not none
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build Interface Description Map"
+      set_fact:
+        interface_desc_map: "{{ interface_desc_map | default({}) | combine({iface: desc}) }}"
+      vars:
+        match: "{{ item | regex_findall('^(\\S+)\\s+\\S+\\s+\\S+\\s*(.*)$') }}"
+        iface: "{{ match[0][0] if match else None }}"
+        desc: "{{ (match[0][1] | trim) if match else '' }}"
+      loop: "{{ int_desc.stdout[0].splitlines()[1:] }}"
+      when: iface is not none
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build Interface Speed Map"
+      set_fact:
+        interface_speed_map: "{{ interface_speed_map | default({}) | combine({iface: speed}) }}"
+      vars:
+        match: "{{ item | regex_findall('^(\\S+)\\s+.+?\\s+(connected|notconnect|disabled|inactive|err-disabled|monitoring|sfpAbsent)\\s+\\S+\\s+\\S+\\s+(\\S+)\\s+.+$') }}"
+        iface: "{{ match[0][0] if match else None }}"
+        speed: "{{ match[0][2] if match else None }}"
+      loop: "{{ int_status_detail.stdout[0].splitlines()[1:] }}"
+      when: iface is not none and speed is not none
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build Interface Link Status Map"
+      set_fact:
+        interface_link_map: "{{ interface_link_map | default({}) | combine({iface: link_status}) }}"
+      vars:
+        match: "{{ item | regex_findall('^(\\S+)\\s+.+?\\s+(connected|notconnect|disabled|inactive|err-disabled|monitoring|sfpAbsent)\\s+\\S+\\s+\\S+\\s+\\S+\\s+.+$') }}"
+        iface: "{{ match[0][0] if match else None }}"
+        link_status: "{{ match[0][1] if match else None }}"
+      loop: "{{ int_status_detail.stdout[0].splitlines()[1:] }}"
+      when: iface is not none and link_status is not none
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build Interface Counters Map"
+      set_fact:
+        interface_counters_map: "{{ interface_counters_map | default({}) | combine({iface: counters}) }}"
+      vars:
+        match: "{{ item | regex_findall('^(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)$') }}"
+        iface: "{{ match[0][0] if match else None }}"
+        counters:
+          RX_OK: "{{ match[0][2] if match else 'N/A' }}"
+          TX_OK: "{{ match[0][9] if match else 'N/A' }}"
+          RX_ERR: "{{ match[0][6] if match else 'N/A' }}"
+          TX_ERR: "{{ match[0][13] if match else 'N/A' }}"
+          RX_DRP: "{{ match[0][5] if match else 'N/A' }}"
+          TX_DRP: "{{ match[0][12] if match else 'N/A' }}"
+      loop: "{{ int_counters.stdout[0].splitlines()[1:] }}"
+      when: iface is not none
+      tags: [phase1, physical]
+
+    - name: "[Phase 1] Build Interface Matrix Entries"
+      set_fact:
+        interface_matrix: "{{ interface_matrix + [entry] }}"
+      vars:
+        iface: "{{ item.key }}"
+        ip_addr: "{{ interface_ip_map.get(iface, 'N/A') }}"
+        status_text: "{{ interface_link_map.get(iface, 'unknown') }}"
+        is_up: "{{ status_text == 'connected' }}"
+        counters: "{{ interface_counters_map.get(iface, {}) }}"
+        entry:
+          interface: "{{ iface }}"
+          physical: "{{ interface_desc_map.get(iface, 'N/A') }}"
+          ip_address: "{{ ip_addr }}"
+          link_status: "{{ status_text }}"
+          speed: "{{ interface_speed_map.get(iface, 'N/A') }}"
+          RX_OK: "{{ counters.get('RX_OK', 'N/A') }}"
+          TX_OK: "{{ counters.get('TX_OK', 'N/A') }}"
+          RX_ERR: "{{ counters.get('RX_ERR', 'N/A') }}"
+          TX_ERR: "{{ counters.get('TX_ERR', 'N/A') }}"
+          RX_DRP: "{{ counters.get('RX_DRP', 'N/A') }}"
+          TX_DRP: "{{ counters.get('TX_DRP', 'N/A') }}"
+          RX_OVR: "N/A"
+          TX_OVR: "N/A"
+          status: "{{ 'GOOD' if is_up else 'DOWN' }}"
+      loop: "{{ (interface_link_map | default({})) | dict2items }}"
+      when: iface is not none
+      tags: [phase1, physical]
+
     - name: "Collect IOS Version"
       cisco.ios.ios_command:
         commands: show version
@@ -359,4 +471,144 @@
             "status": "{{ 'FAIL' if 'FAIL' in (switch_debug_summary | join(' ')) else 'PASS' }}"
           }
         dest: "{{ local_results_dir }}/{{ inventory_hostname }}/switch_debug_summary.json"
+      tags: [always]
+
+    - name: Build Comprehensive Report Data
+      set_fact:
+        node_debug_summary:
+          hostname: "{{ inventory_hostname }}"
+          host: "{{ ansible_host }}"
+          timestamp: "{{ datetime }}"
+          detail_log: "{{ local_results_dir | realpath }}/{{ inventory_hostname }}/switch_debug_details.{{ datetime }}.log"
+          has_failures: "{{ 'FAIL' in (switch_debug_summary | join(' ')) }}"
+          has_warnings: "{{ 'WARN' in (switch_debug_summary | join(' ')) }}"
+          all_checks: "{{ switch_debug_summary }}"
+          failed_checks: "{{ switch_debug_summary | select('search', 'FAIL') | list }}"
+          warning_checks: "{{ switch_debug_summary | select('search', 'WARN') | list }}"
+          interface_matrix: "{{ interface_matrix | default([]) }}"
+      tags: [always]
+
+    - name: Write Comprehensive Report to File
+      delegate_to: localhost
+      copy:
+        content: "{{ node_debug_summary | to_nice_json }}"
+        dest: "{{ local_results_dir }}/{{ inventory_hostname }}/switch_cisco_debug_summary.{{ datetime }}.json"
+      tags: [always]
+
+# Separate play to generate consolidated report and check for failures after all nodes complete
+- name: Generate Consolidated Report and Check Failures
+  hosts: localhost
+  gather_facts: no
+  vars:
+    playname: "switch_cisco_debug"
+    local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
+    topology_path: "{{ playbook_dir }}/../../results/fabric_discovery/fabric_topology.json"
+  tasks:
+    - name: Get datetime from first switch host
+      set_fact:
+        datetime: "{{ hostvars[groups['cisco_switches'][0]]['datetime'] | default(lookup('pipe', 'date +%Y%m%d_%H%M%S')) }}"
+      tags: [always]
+
+    - name: Check for failures across all nodes
+      set_fact:
+        any_failures: >-
+          {{
+            groups['cisco_switches']
+            | map('extract', hostvars, 'node_debug_summary')
+            | select('defined')
+            | selectattr('has_failures', 'equalto', true)
+            | list
+            | length > 0
+          }}
+      tags: [always]
+
+    - name: Generate Consolidated Summary Report
+      command: "{{ playbook_dir }}/../../scripts/debug/switch_summary.py {{ local_results_dir | realpath }} {{ datetime }} switch_cisco_debug"
+      register: switch_summary_report
+      changed_when: false
+      tags: [always]
+
+    - name: Generate switch_interfaces.csv from topology (if available)
+      command: >
+        python3 {{ playbook_dir }}/../../scripts/network/switch_interfaces.py
+        --topology {{ topology_path }}
+        --output {{ local_results_dir | realpath }}/switch_interfaces.csv
+      when: topology_path is file
+      changed_when: false
+      tags: [always]
+
+    - name: Generate switch_cisco_debug_matrix from switch_interfaces.csv
+      shell: |
+        python3 - <<'PY'
+        import csv
+        from datetime import datetime
+        from pathlib import Path
+
+        results_dir = Path("{{ local_results_dir | realpath }}")
+        csv_path = results_dir / "switch_interfaces.csv"
+        out_path = results_dir / f"switch_cisco_debug_matrix.{{ datetime }}.log"
+
+        if not csv_path.exists():
+            raise SystemExit(f"Missing {csv_path}")
+
+        with csv_path.open() as f:
+            rows = list(csv.DictReader(f))
+
+        # Sort like fabric_discovery.py
+        def natural_key(val):
+            import re
+            if val is None:
+                return []
+            return [int(p) if p.isdigit() else p.lower() for p in re.split(r'(\\d+)', str(val))]
+
+        rows.sort(key=lambda r: (r.get('Hostname', ''), natural_key(r.get('Interface', ''))))
+
+        header = (
+            f"{'Hostname':<25} {'Interface':<15} {'Physical':<20} {'IP Address':<18} "
+            f"{'Link':<10} {'Speed':<8} {'RX_OK':<10} {'TX_OK':<10} {'RX_ERR':<10} "
+            f"{'TX_ERR':<10} {'RX_DRP':<10} {'TX_DRP':<10} {'RX_OVR':<10} {'TX_OVR':<10}\n"
+        )
+        sep = "─" * 200 + "\n"
+
+        with out_path.open("w") as f:
+            f.write("=" * 200 + "\n")
+            f.write("   SWITCH_CISCO_DEBUG INTERFACE MATRIX\n")
+            f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
+            f.write(f"   Run ID: {{ datetime }}\n")
+            f.write("=" * 200 + "\n\n")
+            f.write(header)
+            f.write(sep)
+            for r in rows:
+                f.write(
+                    f"{r.get('Hostname',''):<25} {r.get('Interface',''):<15} {r.get('Physical','N/A'):<20} "
+                    f"{r.get('IP Address','N/A'):<18} {r.get('Link','N/A'):<10} {r.get('Speed','N/A'):<8} "
+                    f"{r.get('RX_OK','0'):<10} {r.get('TX_OK','0'):<10} {r.get('RX_ERR','0'):<10} "
+                    f"{r.get('TX_ERR','0'):<10} {r.get('RX_DRP','0'):<10} {r.get('TX_DRP','0'):<10} "
+                    f"{r.get('RX_OVR','0'):<10} {r.get('TX_OVR','0'):<10}\n"
+                )
+            f.write("\n" + "=" * 200 + "\n")
+            f.write("END OF MATRIX REPORT\n")
+            f.write("=" * 200 + "\n")
+        PY
+      when: topology_path is file
+      changed_when: false
+      tags: [always]
+
+    - name: Display Consolidated Summary
+      debug:
+        msg:
+          - "========= CONSOLIDATED SWITCH DEBUG SUMMARY ========="
+          - "Total Switches: {{ groups['cisco_switches'] | length }}"
+          - "Switches with Failures: {{ groups['cisco_switches'] | map('extract', hostvars, 'node_debug_summary') | select('defined') | selectattr('has_failures', 'equalto', true) | list | length }}"
+          - "Switches with Warnings: {{ groups['cisco_switches'] | map('extract', hostvars, 'node_debug_summary') | select('defined') | selectattr('has_warnings', 'equalto', true) | list | length }}"
+          - ""
+          - "Summary: {{ local_results_dir | realpath }}/switch_cisco_debug_summary.{{ datetime }}.log"
+          - "Matrix: {{ local_results_dir | realpath }}/switch_cisco_debug_matrix.{{ datetime }}.log"
+          - "{{ switch_summary_report.stdout_lines }}"
+      tags: [always]
+
+    - name: Fail if any health checks returned FAIL
+      fail:
+        msg: "One or more health check phases failed across switches. See reports: {{ switch_summary_report.stdout }}"
+      when: any_failures | default(false)
       tags: [always]

@@ -349,7 +349,7 @@ def analyze_fabric(hostvars):
                         else:
                              stats['Note'] = "Stats not found for UUID"
                     else:
-                        identity['Port UUID'] = 'Not Found (Non-Pollara?)'
+                        identity['Port UUID'] = 'Not Found'
 
                 return identity, stats
 
@@ -1290,6 +1290,7 @@ def generate_dynamic_rules(model, output_dir):
             'rails': {
                 'groups': num_rail_groups,
                 'type': topology_type,
+                'require_l2': False if topology_type == 'fat-tree' else True,
                 'alignment': dict(discovered_rail_alignment) if discovered_rail_alignment else {
                     'Rail0': ['ionic_4', 'ionic_5', 'ionic_7', 'ionic_8'],
                     'Rail1': ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3']
@@ -2362,7 +2363,7 @@ def main():
         writer.writeheader()
         writer.writerows(nic_rows)
 
-    # Switch interface export (same schema for downstream use)
+    # Switch interface export
     switch_matrix_path = os.path.join(args.output_dir, "exports", "switch_interfaces.csv")
     switch_rows = []
     for hostname, dev in model.devices.items():
@@ -2373,21 +2374,27 @@ def main():
             iface = port.get('interface') or port.get('iface') or 'N/A'
             switch_rows.append({
                 'Hostname': hostname,
-                'Netdev Interface': iface,
-                'Physical Interface': iface,
-                'BDF': 'N/A',
-                'MAC Address': port.get('mac', 'N/A'),
-                'Port UUID': port.get('uuid', 'N/A'),
-                'RDMA Dev': 'N/A',
-                'IP Address': port.get('ip', 'N/A')
+                'Interface': iface,
+                'Physical': port.get('alias', 'N/A'),
+                'IP Address': port.get('ip', 'N/A'),
+                'Link': port.get('link_status', port.get('status', 'N/A')),
+                'Speed': port.get('speed', 'N/A'),
+                'RX_OK': port.get('RX_OK', '0'),
+                'TX_OK': port.get('TX_OK', '0'),
+                'RX_ERR': port.get('RX_ERR', '0'),
+                'TX_ERR': port.get('TX_ERR', '0'),
+                'RX_DRP': port.get('RX_DRP', '0'),
+                'TX_DRP': port.get('TX_DRP', '0'),
+                'RX_OVR': port.get('RX_OVR', '0'),
+                'TX_OVR': port.get('TX_OVR', '0')
             })
 
-    switch_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Netdev Interface'])))
+    switch_rows.sort(key=lambda r: (r['Hostname'], natural_sort_key(r['Interface'])))
 
     with open(switch_matrix_path, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=[
-            'Hostname', 'Netdev Interface', 'Physical Interface', 'BDF', 'MAC Address',
-            'Port UUID', 'RDMA Dev', 'IP Address'
+            'Hostname', 'Interface', 'Physical', 'IP Address', 'Link', 'Speed',
+            'RX_OK', 'TX_OK', 'RX_ERR', 'TX_ERR', 'RX_DRP', 'TX_DRP', 'RX_OVR', 'TX_OVR'
         ])
         writer.writeheader()
         writer.writerows(switch_rows)

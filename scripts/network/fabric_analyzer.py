@@ -127,7 +127,9 @@ class FabricDesignSpec:
         self.workload = str(global_rules['workload']).lower()
         self.target_oversubscription = global_rules['target_oversubscription']
         self.topology_type = str(global_rules['topology_type']).lower()
-        self.rails_type = str(val_rules.get('rails', {}).get('type', self.topology_type)).lower()
+        rails_cfg = val_rules.get('rails', {})
+        self.rails_type = str(rails_cfg.get('type', self.topology_type)).lower()
+        self.require_l2 = rails_cfg.get('require_l2', True)
         self.nic_speed = global_rules['nic_speed']
         self.switch_speed = global_rules['switch_speed']
 
@@ -208,6 +210,7 @@ class FabricValidator:
         self.inventory_path = inventory_path
         self.nic_debug_path = nic_debug_path
         self.baseline_nic_path = baseline_nic_path
+        self.require_l2 = getattr(self.spec, 'require_l2', True)
 
         self.issues = []
         self.checks = []
@@ -1006,25 +1009,26 @@ class FabricValidator:
                 })
 
         # 2. Rail Completeness Check (Missing Planes)
-        # Expect pairs L1/L2 for every Rail
-        for r_name, r_devs in self.rails.items():
-            l1_count = len(r_devs['L1'])
-            l2_count = len(r_devs['L2'])
+        # Expect pairs L1/L2 for every Rail unless topology allows single-plane rails
+        if self.require_l2:
+            for r_name, r_devs in self.rails.items():
+                l1_count = len(r_devs['L1'])
+                l2_count = len(r_devs['L2'])
 
-            if l1_count != l2_count:
-                 self.rail_topo_checks.append({
-                     'check': f'Rail Completeness ({r_name})',
-                     'status': '❌ FAIL',
-                     'details': f"Missing Leaf Plane! L1={l1_count}, L2={l2_count}. Pairs Required."
-                 })
-            elif l1_count == 0 and l2_count == 0:
-                 pass # Empty rail, handled by other checks
-            else:
-                 self.rail_topo_checks.append({
-                     'check': f'Rail Completeness ({r_name})',
-                     'status': '✅ PASS',
-                     'details': f"Symmetric Planes Present (L1/L2 count: {l1_count})"
-                 })
+                if l1_count != l2_count:
+                     self.rail_topo_checks.append({
+                         'check': f'Rail Completeness ({r_name})',
+                         'status': '❌ FAIL',
+                         'details': f"Missing Leaf Plane! L1={l1_count}, L2={l2_count}. Pairs Required."
+                     })
+                elif l1_count == 0 and l2_count == 0:
+                     pass # Empty rail, handled by other checks
+                else:
+                     self.rail_topo_checks.append({
+                         'check': f'Rail Completeness ({r_name})',
+                         'status': '✅ PASS',
+                         'details': f"Symmetric Planes Present (L1/L2 count: {l1_count})"
+                     })
 
         # 3. Host Rail Coverage (Multi-Plane Consistency)
         # Ensure every host connects to ALL defined rails

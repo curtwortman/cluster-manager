@@ -96,13 +96,14 @@ def generate_matrix_report(results_dir, timestamp, reports, report_type='switch_
         f.write("=" * 210 + "\n\n")
 
         # Table Header
-        header = f"{'Hostname':<25} {'Interface':<15} {'IP Address':<18} {'Link':<6} {'Speed':<8} {'RX_OK':<15} {'TX_OK':<15} {'RX_ERR':<10} {'TX_ERR':<10} {'RX_DRP':<10} {'TX_DRP':<10} {'RX_OVR':<10} {'TX_OVR':<10} {'Status':<6}\n"
+        header = f"{'Hostname':<25} {'Interface':<15} {'Physical':<20} {'IP Address':<18} {'Link':<6} {'Speed':<8} {'RX_OK':<15} {'TX_OK':<15} {'RX_ERR':<10} {'TX_ERR':<10} {'RX_DRP':<10} {'TX_DRP':<10} {'RX_OVR':<10} {'TX_OVR':<10} {'Status':<6}\n"
         separator = "─" * 210 + "\n"
         f.write(header)
         f.write(separator)
 
         for row in all_rows:
-            f.write(f"{row['hostname']:<25} {row['interface']:<15} {row['ip_address']:<18} {row['link_status']:<6} {row['speed']:<8} "
+            physical = row.get('physical', 'N/A')
+            f.write(f"{row['hostname']:<25} {row['interface']:<15} {physical:<20} {row['ip_address']:<18} {row['link_status']:<6} {row['speed']:<8} "
                     f"{row['RX_OK']:<15} {row['TX_OK']:<15} "
                     f"{row['RX_ERR']:<10} {row['TX_ERR']:<10} {row['RX_DRP']:<10} {row['TX_DRP']:<10} "
                     f"{row['RX_OVR']:<10} {row['TX_OVR']:<10} {row['status']:<6}\n")

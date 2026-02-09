@@ -28,6 +28,10 @@
 # Tags:
 #   phase1              : Checks physical link status, speed, and zombie links
 #   phase2              : Checks BGP sessions, ECMP routing, and GPU subnet paths
+# Auto-detect Cisco vs SONiC based on inventory groups.
+- import_playbook: switch_cisco_debug.yaml
+  when: (groups.get('cisco_switches', []) | length) > 0
+
 #   phase3              : Checks interface counters and PFC for congestion
 #   phase4              : Detailed signal analysis (FEC, RS-FEC mode, DCN counters)
 #   phase5              : Validates QoS, WRED, PFC, ARS settings (mode-specific)
