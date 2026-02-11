@@ -20,7 +20,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # Parse arguments with defaults
-AINIC_VERSION=${1:-"1.117.5-a-38"}
+AINIC_VERSION=${1:-"1.117.5-a-22"}
 AINIC_NAME="ainic_bundle_${AINIC_VERSION}"
 AINIC_FILE="${AINIC_NAME}.tar.gz"
 TMP_DIR=${2:-"/opt/amd"}
@@ -66,9 +66,13 @@ echo "--- Removing all existing AINIC DKMS modules (tawk-ipc, pds, ionic)..."
 dkms status | awk -F'[,/]' '/^(tawk-ipc|pds|ionic)/ {gsub(/ /,"",$1); gsub(/ /,"",$2); print $1"/"$2}' | sort -u | while read -r mod_ver; do
   if [ -n "$mod_ver" ]; then
     echo "Removing $mod_ver..."
-    dkms remove "$mod_ver" --all || true
+    sudo dkms remove "$mod_ver" --all || true
   fi
 done
+
+# In case of errors, kill amdgpu and renable after instllation finished
+echo "--- Disable amdgpu module..."
+sudo modprobe -r amdgpu
 
 # Reinstall grub and regenerate grub configuration
 sudo dpkg --configure -a

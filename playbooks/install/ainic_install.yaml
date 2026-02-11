@@ -20,13 +20,40 @@
         {
           set -ex
           ROCM_PATH=/opt/rocm
-          #WORKDIR=/home/amd
           WORKDIR=/opt
+          AINIC_BUNDLE="ainic_bundle_1.117.5-a-22"
+          AINIC_ZIP="${AINIC_BUNDLE}.tar.zip"
+          AINIC_TAR="${AINIC_BUNDLE}.tar.gz"
+
+          echo "--- Install AI-NIC Driver & Tools"
+          cd $WORKDIR
+          if [ -f "${AINIC_ZIP}" ]; then
+            unzip -o "${AINIC_ZIP}"
+          fi
+          if [ -f "${AINIC_TAR}" ]; then
+            tar -xvf "${AINIC_TAR}"
+          fi
+          cd "${AINIC_BUNDLE}"
+          tar -xvf host_sw_pkg.tar.gz
+          cd host_sw_pkg
+          apt install -y jq dpkg-dev
+          ./install.sh -y
+          cd "${WORKDIR}/${AINIC_BUNDLE}/firmware"
+          # Install firmware (all NICs or a specific NIC if NIC_ID is set)
+          if [ -n "${NIC_ID:-}" ]; then
+            nicctl update firmware -i ainic_fw_salina.tar -c "${NIC_ID}"
+          else
+            nicctl update firmware -i ainic_fw_salina.tar
+          fi
+          # Change to UEC profile and reset all cards
+          nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
+          nicctl reset card -all
+          cd $WORKDIR
 
           echo "--- Build UCX"
           cd $WORKDIR
-          #UCX_VERSION="1.15.0"
-          UCX_VERSION="1.19.0"
+          UCX_VERSION="1.15.0"
+          #UCX_VERSION="1.19.0"
           rm -rf ucx-${UCX_VERSION}
           mkdir -p ucx-${UCX_VERSION}
           wget -nc https://github.com/openucx/ucx/releases/download/v${UCX_VERSION}/ucx-${UCX_VERSION}.tar.gz
@@ -44,8 +71,8 @@
 
           echo "--- Build OMPI"
           cd $WORKDIR
-          #OMPI_VERSION="4.1.6"
-          OMPI_VERSION="5.0.8"
+          OMPI_VERSION="4.1.6"
+          #OMPI_VERSION="5.0.8"
           rm -rf ompi-${OMPI_VERSION}
           mkdir -p ompi-${OMPI_VERSION}
           wget -nc https://download.open-mpi.org/release/open-mpi/v${OMPI_VERSION%.*}/openmpi-${OMPI_VERSION}.tar.gz

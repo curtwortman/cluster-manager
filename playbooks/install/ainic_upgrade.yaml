@@ -26,7 +26,7 @@
 
   vars:
     # Defaults matching the script
-    ainic_version: "1.117.5-a-45"
+    ainic_version: "1.117.5-a-22"
     src_dir: "/data/networking"
     tmp_dir: "/opt/amd"
 
@@ -112,6 +112,12 @@
         pre_reboot_delay: 0
         post_reboot_delay: 30
         test_command: whoami
+
+    - name: Temporarily disable amdgpu module
+      shell: sudo modprobe -r amdgpu
+      args:
+        executable: /bin/bash
+      register: amdgpu_remove
 
     - name: Install Host Software
       shell: ./install.sh -y

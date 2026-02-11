@@ -3,11 +3,14 @@ set -xe
 
 WORKDIR=/opt
 ROCM_PATH=/opt/rocm
+AINIC_BUNDLE="ainic_bundle_1.117.5-a-22"
+AINIC_ZIP="${AINIC_BUNDLE}.tar.zip"
+AINIC_TAR="${AINIC_BUNDLE}.tar.gz"
 
 # Software Versions
-UCX_VERSION="1.19.0"
-OMPI_VERSION="5.0.8"
-OMPI_MAJOR_VERSION="v5.0"
+UCX_VERSION="1.15.0"
+OMPI_VERSION="4.1.6"
+OMPI_MAJOR_VERSION="v4.1"
 
 #ROCM_VERSION="7.1.1"; RCCL_TAG="rocm-7.1.1"; ANP_TAG="v1.3.0"
 #ROCM_VERSION="7.0.2"; RCCL_TAG="rocm-7.0.2"; ANP_TAG="v1.2.0"
@@ -16,7 +19,31 @@ ROCM_VERSION="7.0.1"; RCCL_TAG="drop/2025-08"; ANP_TAG="v1.1.0-5"
 install_deps() {
     echo "--- Install Dependencies"
     sudo apt-get update
-    sudo apt-get install -y build-essential autoconf automake libtool pkg-config wget git cmake
+    sudo apt-get install -y build-essential autoconf automake libtool pkg-config wget git cmake jq dpkg-dev unzip
+}
+
+install_ainic_bundle() {
+    echo "--- Install AI-NIC Driver & Tools"
+    cd $WORKDIR
+    if [ -f "${AINIC_ZIP}" ]; then
+        unzip -o "${AINIC_ZIP}"
+    fi
+    if [ -f "${AINIC_TAR}" ]; then
+        tar -xvf "${AINIC_TAR}"
+    fi
+    cd "${AINIC_BUNDLE}"
+    tar -xvf host_sw_pkg.tar.gz
+    cd host_sw_pkg
+    ./install.sh -y
+    cd "${WORKDIR}/${AINIC_BUNDLE}/firmware"
+    if [ -n "${NIC_ID:-}" ]; then
+        nicctl update firmware -i ainic_fw_salina.tar -c "${NIC_ID}"
+    else
+        nicctl update firmware -i ainic_fw_salina.tar
+    fi
+    nicctl update card profile -i ainic_fw_salina.tar -p pf1_puec
+    nicctl reset card -all
+    cd $WORKDIR
 }
 
 install_ucx() {
@@ -109,6 +136,8 @@ install_anp() {
 
 # Main execution
 install_deps
+# TODO: Uncomment this when the AINIC bundle is updated
+# install_ainic_bundle
 install_ucx
 install_ompi
 install_rccl

@@ -34,8 +34,10 @@
     common_build: "/opt"
     #rocm_version: "7.1.1"
     rocm_version: "7.0.1"
-    ucx_version: "1.19.0"
-    mpi_version: "5.0.8"
+    #ucx_version: "1.19.0"
+    ucx_version: "1.15.0"
+    #mpi_version: "5.0.8"
+    mpi_version: "4.1.6"
     rocm_path: "/opt/rocm-{{ rocm_version }}"
     rccl_tag: "drop/2025-08"
     #rccl_tag: "rocm-7.0.2"
@@ -44,7 +46,7 @@
     #anp_tag: "v1.2.0"
     #anp_tag: "v1.3.0"
     osu_version: "7.5.1"
-    ainic_version: "1.117.5-a-45"
+    ainic_version: "1.117.5-a-22"
 
     # AINIC configuration
     ainic_bundle_path: "/data/networking"
