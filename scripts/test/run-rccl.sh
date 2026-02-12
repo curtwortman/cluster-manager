@@ -84,9 +84,10 @@ RESULTS_DIR=${RESULTS_DIR:-"$(git rev-parse --show-toplevel 2>/dev/null || echo 
 LOG_DIR=${LOG_DIR:-"$RESULTS_DIR/rcclperf"}
 mkdir -p "$LOG_DIR"
 
-# Use shared DATETIME from env (e.g. from Ansible) for aggregated runs; RCCL_RUN_INDEX for per-node filenames (node index before datetime)
+# Use shared DATETIME from env (e.g. from Ansible) for aggregated runs; RCCL_RUN_INDEX + optional RCCL_RUN_SUFFIX for filenames (.node0, .pair0, etc.)
 DATETIME=${DATETIME:-$(date +'%Y%m%d-%H%M%S')}
-ID="${RCCL_RUN_INDEX:+.node${RCCL_RUN_INDEX}}"
+RUN_SUFFIX="${RCCL_RUN_SUFFIX:-.node}"
+ID="${RCCL_RUN_INDEX:+${RUN_SUFFIX}${RCCL_RUN_INDEX}}"
 LOG=$LOG_DIR/rccl-test-${COLLECTIVE}-np${NUM_PROCESS}${ID}.${DATETIME}.log
 JSON_LOG=$LOG_DIR/rccl-test-${COLLECTIVE}-np${NUM_PROCESS}${ID}.${DATETIME}.json
 

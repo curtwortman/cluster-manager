@@ -1,23 +1,21 @@
 ---
-# Playbook: Benchmark RCCL (single-node per node, aggregated)
+# Playbook: Benchmark RCCL (exhaustive scale × start combinations)
 #
 # Description:
-#   Leverages scripts/test/run-rccl.sh to run RCCL benchmarks with NODES=1
-#   on each of N nodes (default 16). Runs ./run-rccl.sh -n 1 -s <0..N-1> once
-#   per node, then aggregates all logs and JSON results into a single summary
-#   log and a single JSON file for post-processing.
+#   Exhaustive regression: for each scale_sizes (1,2,4,8,16), run all contiguous
+#   node groupings. scale=1 → 16 runs (nodes 0..15); scale=2 → 15 pairs (0+1,1+2,...);
+#   scale=4 → 13 blocks; scale=8 → 9 blocks; scale=16 → 1 run. Full bandwidth coverage.
+#   scale_sizes and num_benchmark_nodes are easy to modify.
 #
 # Usage:
 #   ansible-playbook -i <inventory> playbooks/test/benchmark_rccl.yaml
-#   ansible-playbook -i <inventory> playbooks/test/benchmark_rccl.yaml -e "one_shot=true"  # run once on first node only (recommended to avoid running on every node_servers host)
-#   ansible-playbook -i <inventory> playbooks/test/benchmark_rccl.yaml \
-#     -e "num_benchmark_nodes=8 collectives=all_reduce,all_gather"
+#   ansible-playbook -i <inventory> playbooks/test/benchmark_rccl.yaml -e "scale_sizes=[1,2,4]"
 #
 # Tags:
 #   - prechecks  : Run validation on fabric
-#   - benchmark  : Run RCCL single-node benchmarks per node
-#   - aggregate  : Build aggregated summary log and JSON
-#   - fetch      : Fetch aggregated results to controller
+#   - benchmark  : Run RCCL scale benchmarks
+#   - aggregate  : Build summary (stats, matrix, detail links) and JSON
+#   - fetch      : Fetch results to controller
 
 - name: RCCL Benchmark (run-rccl.sh per node, aggregated)
   hosts: "{{ (groups['node_servers'] | first) if (one_shot | default(false)) else 'node_servers' }}"
@@ -48,10 +46,12 @@
 
     collectives: ["all_reduce"]
     num_benchmark_nodes: 16
-    # Number of runs = min(num_benchmark_nodes, compute_nodes length); each run is single-node (mpirun from master targets one compute node)
-    num_runs: "{{ [num_benchmark_nodes, compute_nodes | length] | min | int }}"
-    # Hostname per node index (node i runs on compute_nodes[i]; assume node_servers[i] is that host)
-    benchmark_run_hosts: "{{ groups['node_servers'][:(num_runs | int)] }}"
+    # Scale sizes to run: one run per entry (n nodes, contiguous 0..n-1). Easy to modify for regression.
+    scale_sizes: [1, 2, 4, 8, 16]
+    # Timeout per scale run (seconds); if exceeded, move to next task. Default 5 minutes.
+    benchmark_timeout_seconds: 300
+    # Ensure we have enough compute nodes for the largest scale
+    max_scale: "{{ scale_sizes | max }}"
 
     # PASS/FAIL criteria for summary: at this message size, busBw must be >= min_bus_bw
     pass_criteria_size: 268435456
@@ -102,7 +102,7 @@
 
     - name: Run fabric ping test (pre-check)
       shell: |
-        for node in {{ compute_nodes[:(num_runs | int)] | join(' ') }}; do
+        for node in {{ compute_nodes[:(max_scale | int)] | join(' ') }}; do
           ping -c 3 "$node" || exit 1
         done
       register: fabric_ping
@@ -132,179 +132,249 @@
       run_once: true
       tags: [always, benchmark]
 
-  tasks:
-    - name: Run RCCL single-node benchmark for each of {{ num_runs }} nodes
-      shell: |
-        set -e
-        cd {{ remote_results_dir }}
-        export RESULTS_DIR={{ remote_results_dir }}
-        export LOG_DIR={{ remote_results_dir }}/rcclperf
-        export DATETIME={{ datetime }}
-        export RCCL_RUN_INDEX={{ item }}
-        export COMPUTE_NODES="{{ compute_nodes | join(' ') }}"
-        export OMPI_INSTALL_DIR={{ OMPI_INSTALL_DIR }}
-        export RCCL_TESTS={{ RCCL_TESTS }}
-        export RCCL_HOME_DIR={{ RCCL_HOME_DIR }}
-        export ANP_HOME_DIR={{ ANP_HOME_DIR }}
-        export ROCM_PATH={{ ROCM_PATH }}
-        export NCCL_IB_HCA_LIST="{{ NCCL_IB_HCA_LIST }}"
-        export NCCL_IB_TC={{ NCCL_IB_TC }}
-        export NCCL_IB_FIFO_TC={{ NCCL_IB_FIFO_TC }}
-        export NCCL_IB_QPS_PER_CONNECTION={{ NCCL_IB_QPS_PER_CONNECTION }}
-        export OOB_IF={{ OOB_IF }}
-        export COLLECTIVE={{ collectives[0] }}
-        export FORCE_HOST_LIST=1
-
-        mkdir -p "$LOG_DIR"
-        bash run-rccl.sh -n 1 -s {{ item }}
-      loop: "{{ range(0, num_runs | int) | list }}"
-      loop_control:
-        label: "node {{ item }}"
+    - name: Build scale run combinations (exhaustive scale and start for each contiguous grouping)
+      set_fact:
+        scale_run_combinations: "{% set ns = namespace(c=[]) %}{% for n in scale_sizes %}{% for s in range(0, num_benchmark_nodes - n + 1) %}{% set _ = ns.c.append({'scale': n, 'start': s}) %}{% endfor %}{% endfor %}{{ ns.c }}"
       run_once: true
-      register: rccl_runs
+      tags: [always, benchmark]
+
+    - name: Build scale run combinations as space-separated scale,start pairs (for shell)
+      set_fact:
+        scale_run_combinations_str: "{% for c in scale_run_combinations %}{{ c.scale }},{{ c.start }} {% endfor %}"
+      run_once: true
+      tags: [always, benchmark, aggregate]
+
+  tasks:
+    - name: Exhaustive scale benchmark runs (scale × start combinations)
+      block:
+        - name: Run RCCL benchmark scale {{ item.scale }} start {{ item.start }} (nodes {{ item.start }}-{{ item.start + item.scale - 1 }})
+          shell: |
+            set -e
+            cd {{ remote_results_dir }}
+            export RESULTS_DIR={{ remote_results_dir }}
+            export LOG_DIR={{ remote_results_dir }}/rcclperf
+            export DATETIME={{ datetime }}
+            export RCCL_RUN_INDEX={{ item.start }}
+            export RCCL_RUN_SUFFIX=".scale{{ item.scale }}_s"
+            export COMPUTE_NODES="{{ compute_nodes | join(' ') }}"
+            export OMPI_INSTALL_DIR={{ OMPI_INSTALL_DIR }}
+            export RCCL_TESTS={{ RCCL_TESTS }}
+            export RCCL_HOME_DIR={{ RCCL_HOME_DIR }}
+            export ANP_HOME_DIR={{ ANP_HOME_DIR }}
+            export ROCM_PATH={{ ROCM_PATH }}
+            export NCCL_IB_HCA_LIST="{{ NCCL_IB_HCA_LIST }}"
+            export NCCL_IB_TC={{ NCCL_IB_TC }}
+            export NCCL_IB_FIFO_TC={{ NCCL_IB_FIFO_TC }}
+            export NCCL_IB_QPS_PER_CONNECTION={{ NCCL_IB_QPS_PER_CONNECTION }}
+            export OOB_IF={{ OOB_IF }}
+            export COLLECTIVE={{ collectives[0] }}
+            export FORCE_HOST_LIST=1
+
+            mkdir -p "$LOG_DIR"
+            timeout {{ benchmark_timeout_seconds }} bash run-rccl.sh -n {{ item.scale }} -s {{ item.start }} || true
+          loop: "{{ scale_run_combinations }}"
+          loop_control:
+            label: "scale{{ item.scale }}_s{{ item.start }}"
+          run_once: true
+          register: scale_runs
+          ignore_errors: true
+          tags: benchmark
       tags: benchmark
 
-    # Benchmark binary writes JSON on the compute node (mpirun target); copy to runner so aggregation finds it
-    - name: Copy JSON from compute nodes to runner
+    - name: Copy scale JSON from each run's first node to runner
       shell: |
         set -e
         LOG_DIR={{ remote_results_dir }}/rcclperf
         mkdir -p "$LOG_DIR"
         NODES_ARR=({{ compute_nodes | join(' ') }})
-        for i in $(seq 0 {{ (num_runs | int) - 1 }}); do
-          n=${NODES_ARR[$i]}
-          f="rccl-test-{{ collectives[0] }}-np8.node${i}.{{ datetime }}.json"
-          timeout 60 scp -o StrictHostKeyChecking=no -o ConnectTimeout=10 "${n}:${LOG_DIR}/${f}" "${LOG_DIR}/${f}" 2>/dev/null || true
+        COL="{{ collectives[0] }}"
+        DT="{{ datetime }}"
+        COMBOS="{{ scale_run_combinations_str }}"
+        for pair in $COMBOS; do
+          [[ -z "$pair" ]] && continue
+          IFS=, read -r scale start <<< "$pair"
+          node=${NODES_ARR[$start]}
+          np=$(( scale * 8 ))
+          f="rccl-test-${COL}-np${np}.scale${scale}_s${start}.${DT}.json"
+          timeout 60 scp -o StrictHostKeyChecking=no -o ConnectTimeout=10 "${node}:${LOG_DIR}/${f}" "${LOG_DIR}/${f}" 2>/dev/null || true
         done
       args:
         executable: /bin/bash
       run_once: true
       tags: aggregate
 
-    - name: Build aggregated summary log and per-host detail files (like cpu_debug)
-      shell: |
-        set -e
-        LOG_DIR={{ remote_results_dir }}/rcclperf
-        SUMMARY_LOG={{ remote_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log
-        CRIT_SIZE={{ pass_criteria_size }}
-        CRIT_LABEL="{{ pass_criteria_size_label }}"
-        MIN_BW={{ min_bus_bw_256mb }}
-        HOSTNAMES_ARR=({{ benchmark_run_hosts | join(' ') }})
-        echo "=== RCCL benchmark aggregated summary ({{ datetime }}) ===" > "$SUMMARY_LOG"
-        echo "Runs: {{ num_runs }}, Collective: {{ collectives[0] }}, NODES=1 per run" >> "$SUMMARY_LOG"
-        echo "PASS criteria: size $CRIT_SIZE ($CRIT_LABEL) min busBW >= $MIN_BW" >> "$SUMMARY_LOG"
-        echo "" >> "$SUMMARY_LOG"
-        for i in $(seq 0 {{ (num_runs | int) - 1 }}); do
-          HOST_DIR="{{ remote_results_dir }}/${HOSTNAMES_ARR[$i]}"
-          mkdir -p "$HOST_DIR"
-          LOG_F="${LOG_DIR}/rccl-test-{{ collectives[0] }}-np8.node${i}.{{ datetime }}.log"
-          JSON_F="${LOG_DIR}/rccl-test-{{ collectives[0] }}-np8.node${i}.{{ datetime }}.json"
-          DETAIL_LOG="${HOST_DIR}/benchmark_rccl_details.node${i}.{{ datetime }}.log"
-          DETAIL_JSON="${HOST_DIR}/rccl-test-{{ collectives[0] }}-np8.node${i}.{{ datetime }}.json"
-          echo "========== Node index $i ({{ '${HOSTNAMES_ARR[$i]}' }}) ==========" >> "$SUMMARY_LOG"
-          echo "Log file: {{ local_results_dir }}/{{ '${HOSTNAMES_ARR[$i]}' }}/benchmark_rccl_details.node${i}.{{ datetime }}.log" >> "$SUMMARY_LOG"
-          if [[ -f "$JSON_F" ]]; then
-            cp "$JSON_F" "$DETAIL_JSON"
-            BUS_BW=$(jq -r --argjson sz "$CRIT_SIZE" '[.[] | select(.size==$sz) | .busBw] | max // empty' "$JSON_F" 2>/dev/null || true)
-            if [[ -n "$BUS_BW" ]]; then
-              BUS_BW_INT=${BUS_BW%%.*}
-              if [[ "${BUS_BW_INT:-0}" -ge "$MIN_BW" ]]; then
-                echo "PASS - Message size $CRIT_SIZE ($CRIT_LABEL) bandwidth - E: $MIN_BW C: $BUS_BW_INT" >> "$SUMMARY_LOG"
-              else
-                echo "FAIL - Message size $CRIT_SIZE ($CRIT_LABEL) bandwidth - E: $MIN_BW C: $BUS_BW_INT" >> "$SUMMARY_LOG"
+    - name: Build summary (stats, matrix, detail links) and aggregate JSON
+      block:
+        - name: Build benchmark_rccl_summary with SUMMARY STATISTICS and results matrix
+          shell: |
+            set -e
+            LOG_DIR={{ remote_results_dir }}/rcclperf
+            SUMMARY_LOG={{ remote_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log
+            CRIT_SIZE={{ pass_criteria_size }}
+            MIN_BW={{ min_bus_bw_256mb }}
+            LOCAL_DIR="{{ local_results_dir }}"
+            COL="{{ collectives[0] }}"
+            DT="{{ datetime }}"
+            SCALE_SIZES="{{ scale_sizes | join(' ') }}"
+            N_NODES={{ num_benchmark_nodes }}
+
+            # Temp file: one line per run "scale start STATUS busbw"
+            TMP=/tmp/rccl_scale_results.$$
+            : > "$TMP"
+            total=0 pass=0 fail=0 warn_count=0
+
+            for n in $SCALE_SIZES; do
+              for start in $(seq 0 $(( N_NODES - n ))); do
+                np=$(( n * 8 ))
+                JSON_F="${LOG_DIR}/rccl-test-${COL}-np${np}.scale${n}_s${start}.${DT}.json"
+                LOG_F="${LOG_DIR}/rccl-test-${COL}-np${np}.scale${n}_s${start}.${DT}.log"
+                DETAIL_LOG="{{ remote_results_dir }}/benchmark_rccl_details.scale${n}_s${start}.${DT}.log"
+                DETAIL_JSON="{{ remote_results_dir }}/rccl-test-${COL}-np${np}.scale${n}_s${start}.${DT}.json"
+
+                if [[ -f "$LOG_F" ]]; then cp "$LOG_F" "$DETAIL_LOG"; fi
+                if [[ -f "$JSON_F" ]]; then cp "$JSON_F" "$DETAIL_JSON"; fi
+
+                if [[ -f "$JSON_F" ]]; then
+                  BUS_BW=$(jq -r --argjson sz "$CRIT_SIZE" '[.[] | select(.size==$sz) | .busBw] | max // empty' "$JSON_F" 2>/dev/null || true)
+                  if [[ -n "$BUS_BW" ]]; then
+                    BUS_BW_INT=${BUS_BW%%.*}
+                    if [[ "${BUS_BW_INT:-0}" -ge "$MIN_BW" ]]; then
+                      echo "$n $start PASS $BUS_BW" >> "$TMP"
+                      (( pass++ )) || true
+                    else
+                      echo "$n $start FAIL $BUS_BW" >> "$TMP"
+                      (( fail++ )) || true
+                    fi
+                  else
+                    echo "$n $start WARN -" >> "$TMP"
+                    (( warn_count++ )) || true
+                  fi
+                else
+                  echo "$n $start WARN -" >> "$TMP"
+                  (( warn_count++ )) || true
+                fi
+                (( total++ )) || true
+              done
+            done
+
+            # Write summary: header then SUMMARY STATISTICS at top
+            {
+              echo "========== RCCL Benchmark Summary (${DT}) =========="
+              echo ""
+              echo "---------- SUMMARY STATISTICS ----------"
+              echo "  Total tests:  $total"
+              echo "  ✅ Pass:      $pass"
+              echo "  ❌ Fail:      $fail"
+              echo "  ⚠️  Warn/Skip: $warn_count"
+              echo "  (PASS = {{ pass_criteria_size_label }} busBW >= $MIN_BW GB/s)"
+              echo ""
+              echo "---------- RESULTS MATRIX ({{ pass_criteria_size_label }} busBW GB/s) ----------"
+              printf "  %-18s | %-14s | %-10s | Detail Log\n" "Scale (start)" "256MB busBW" "Status"
+              printf "  %-18s-+-%-14s-+-%-10s-+------------\n" "------------------" "--------------" "----------"
+            } > "$SUMMARY_LOG"
+
+            while read -r n start status busbw; do
+              if [[ "$status" == "PASS" ]]; then icon="✅ PASS"; else
+                if [[ "$status" == "FAIL" ]]; then icon="❌ FAIL"; else icon="⚠️  WARN"; fi
               fi
-            else
-              echo "SKIP - No data for size $CRIT_SIZE in $JSON_F" >> "$SUMMARY_LOG"
-            fi
-          else
-            echo "SKIP - JSON not found: $JSON_F" >> "$SUMMARY_LOG"
-          fi
-          if [[ -f "$LOG_F" ]]; then
-            cp "$LOG_F" "$DETAIL_LOG"
-          fi
-          echo "" >> "$SUMMARY_LOG"
-        done
-        echo "Summary and per-host details written."
-      args:
-        executable: /bin/bash
-      run_once: true
+              detail_path="${LOCAL_DIR}/benchmark_rccl_details.scale${n}_s${start}.${DT}.log"
+              printf "  %-18s | %-14s | %-10s | %s\n" "${n}_s${start}" "$busbw" "$icon" "$detail_path" >> "$SUMMARY_LOG"
+            done < "$TMP"
+
+            {
+              echo ""
+              echo "---------- DETAIL LOGS (for deeper dive) ----------"
+            } >> "$SUMMARY_LOG"
+            while read -r n start status busbw; do
+              if [[ "$status" == "PASS" ]]; then icon="✅"; elif [[ "$status" == "FAIL" ]]; then icon="❌"; else icon="⚠️ "; fi
+              echo "  $icon Scale $n start $start (nodes ${start}-$(( start + n - 1 ))): ${LOCAL_DIR}/benchmark_rccl_details.scale${n}_s${start}.${DT}.log" >> "$SUMMARY_LOG"
+            done < "$TMP"
+            rm -f "$TMP"
+          args:
+            executable: /bin/bash
+          run_once: true
+          tags: aggregate
+
+        - name: Build aggregated JSON for post-processing
+          shell: |
+            set -e
+            LOG_DIR={{ remote_results_dir }}/rcclperf
+            AGG_JSON={{ remote_results_dir }}/benchmark_rccl_results.{{ datetime }}.json
+            COL="{{ collectives[0] }}"
+            DT="{{ datetime }}"
+            SCALE_SIZES="{{ scale_sizes | join(' ') }}"
+            N_NODES={{ num_benchmark_nodes }}
+            echo '{"benchmark":"benchmark_rccl","datetime":"{{ datetime }}","scale_sizes":{{ scale_sizes | to_json }},"num_benchmark_nodes":{{ num_benchmark_nodes }},"collective":"{{ collectives[0] }}","runs":[' > "$AGG_JSON"
+            first=1
+            for n in $SCALE_SIZES; do
+              for start in $(seq 0 $(( N_NODES - n ))); do
+                np=$(( n * 8 ))
+                f="${LOG_DIR}/rccl-test-${COL}-np${np}.scale${n}_s${start}.${DT}.json"
+                if [[ -f "$f" ]]; then
+                  [[ $first -eq 0 ]] && echo -n "," >> "$AGG_JSON"
+                  echo -n "{\"type\":\"scale\",\"nodes\":$n,\"start\":$start,\"data\":" >> "$AGG_JSON"
+                  cat "$f" >> "$AGG_JSON"
+                  echo -n "}" >> "$AGG_JSON"
+                  first=0
+                fi
+              done
+            done
+            echo "]}" >> "$AGG_JSON"
+            echo "Aggregated JSON written to $AGG_JSON"
+          args:
+            executable: /bin/bash
+          run_once: true
+          tags: aggregate
       tags: aggregate
 
-    - name: Build aggregated JSON for post-processing
-      shell: |
-        set -e
-        LOG_DIR={{ remote_results_dir }}/rcclperf
-        AGG_JSON={{ remote_results_dir }}/benchmark_rccl_results.{{ datetime }}.json
-        echo '{"benchmark":"benchmark_rccl","datetime":"{{ datetime }}","num_runs":{{ num_runs | int }},"collective":"{{ collectives[0] }}","runs":[' > "$AGG_JSON"
-        first=1
-        for i in $(seq 0 {{ (num_runs | int) - 1 }}); do
-          f="${LOG_DIR}/rccl-test-{{ collectives[0] }}-np8.node${i}.{{ datetime }}.json"
-          if [[ -f "$f" ]]; then
-            [[ $first -eq 0 ]] && echo -n "," >> "$AGG_JSON"
-            echo -n '{"node_index":'$i',"data":' >> "$AGG_JSON"
-            cat "$f" >> "$AGG_JSON"
-            echo -n "}" >> "$AGG_JSON"
-            first=0
-          fi
-        done
-        echo "]}" >> "$AGG_JSON"
-        echo "Aggregated JSON written to $AGG_JSON"
-      args:
-        executable: /bin/bash
-      run_once: true
-      tags: aggregate
+    - name: Fetch results to controller
+      block:
+        - name: Fetch summary log
+          fetch:
+            src: "{{ remote_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
+            dest: "{{ local_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
+            flat: yes
+          run_once: true
+          tags: fetch
 
-    - name: Ensure local host results directories exist (amd-s0, amd-s1, ...)
-      delegate_to: localhost
-      file:
-        path: "{{ local_results_dir }}/{{ item }}"
-        state: directory
-        mode: "0775"
-      loop: "{{ benchmark_run_hosts }}"
-      run_once: true
-      tags: fetch
+        - name: Fetch aggregated JSON
+          fetch:
+            src: "{{ remote_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
+            dest: "{{ local_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
+            flat: yes
+          run_once: true
+          tags: fetch
 
-    - name: Fetch aggregated summary log to controller
-      fetch:
-        src: "{{ remote_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
-        dest: "{{ local_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
-        flat: yes
-      run_once: true
-      tags: fetch
+        - name: Fetch per-run detail log
+          fetch:
+            src: "{{ remote_results_dir }}/benchmark_rccl_details.scale{{ item.scale }}_s{{ item.start }}.{{ datetime }}.log"
+            dest: "{{ local_results_dir }}/benchmark_rccl_details.scale{{ item.scale }}_s{{ item.start }}.{{ datetime }}.log"
+            flat: yes
+          loop: "{{ scale_run_combinations }}"
+          loop_control:
+            label: "scale{{ item.scale }}_s{{ item.start }} log"
+          run_once: true
+          ignore_errors: true
+          tags: fetch
 
-    - name: Fetch aggregated JSON to controller
-      fetch:
-        src: "{{ remote_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
-        dest: "{{ local_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
-        flat: yes
-      run_once: true
-      tags: fetch
-
-    - name: Fetch per-node details log to host folder (node i -> benchmark_run_hosts[i])
-      fetch:
-        src: "{{ remote_results_dir }}/{{ benchmark_run_hosts[item] }}/benchmark_rccl_details.node{{ item }}.{{ datetime }}.log"
-        dest: "{{ local_results_dir }}/{{ benchmark_run_hosts[item] }}/benchmark_rccl_details.node{{ item }}.{{ datetime }}.log"
-        flat: yes
-      loop: "{{ range(0, num_runs | int) | list }}"
-      run_once: true
-      ignore_errors: true
-      tags: fetch
-
-    - name: Fetch per-node JSON to host folder (node i -> benchmark_run_hosts[i])
-      fetch:
-        src: "{{ remote_results_dir }}/{{ benchmark_run_hosts[item] }}/rccl-test-{{ collectives[0] }}-np8.node{{ item }}.{{ datetime }}.json"
-        dest: "{{ local_results_dir }}/{{ benchmark_run_hosts[item] }}/rccl-test-{{ collectives[0] }}-np8.node{{ item }}.{{ datetime }}.json"
-        flat: yes
-      loop: "{{ range(0, num_runs | int) | list }}"
-      run_once: true
-      ignore_errors: true
+        - name: Fetch per-run JSON
+          fetch:
+            src: "{{ remote_results_dir }}/rccl-test-{{ collectives[0] }}-np{{ item.scale * 8 }}.scale{{ item.scale }}_s{{ item.start }}.{{ datetime }}.json"
+            dest: "{{ local_results_dir }}/rccl-test-{{ collectives[0] }}-np{{ item.scale * 8 }}.scale{{ item.scale }}_s{{ item.start }}.{{ datetime }}.json"
+            flat: yes
+          loop: "{{ scale_run_combinations }}"
+          loop_control:
+            label: "scale{{ item.scale }}_s{{ item.start }} json"
+          run_once: true
+          ignore_errors: true
+          tags: fetch
       tags: fetch
 
     - name: Display result paths
       debug:
         msg:
-          - "Summary (no log body): {{ local_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
-          - "Aggregated JSON:       {{ local_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
-          - "Per-host (node i -> {{ benchmark_run_hosts }}): {{ local_results_dir }}/<host>/benchmark_rccl_details.node*.log"
+          - "Summary: {{ local_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log"
+          - "Aggregated JSON: {{ local_results_dir }}/benchmark_rccl_results.{{ datetime }}.json"
+          - "Detail logs: {{ local_results_dir }}/benchmark_rccl_details.scale*_s*.log"
       run_once: true
       tags: [always, fetch]
