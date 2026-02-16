@@ -85,6 +85,8 @@ LOG_DIR=${LOG_DIR:-"$RESULTS_DIR/rcclperf"}
 mkdir -p "$LOG_DIR"
 
 # Use shared DATETIME from env (e.g. from Ansible) for aggregated runs; RCCL_RUN_INDEX + optional RCCL_RUN_SUFFIX for filenames (.node0, .pair0, etc.)
+# LOG is written on the runner (tee below). JSON_LOG is passed to the benchmark; the binary writes
+# it on the compute node (rank 0), so the playbook must scp it from that node to the runner.
 DATETIME=${DATETIME:-$(date +'%Y%m%d-%H%M%S')}
 RUN_SUFFIX="${RCCL_RUN_SUFFIX:-.node}"
 ID="${RCCL_RUN_INDEX:+${RUN_SUFFIX}${RCCL_RUN_INDEX}}"
