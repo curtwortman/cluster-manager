@@ -26,6 +26,11 @@ if [ "$NUM_HOSTS" -lt 2 ]; then
     exit 1
 fi
 
+# Ensure all pair runs fetch into the same results dir (repo root), so aggregate summary sees everything
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export RESULTS_DIR="${RESULTS_DIR:-$REPO_ROOT/results}"
+
 # Iterate pairwise: (0,1), (2,3), ...
 for ((i=0; i<$NUM_HOSTS; i+=2)); do
     SERVER=${HOST_ARRAY[$i]}
@@ -63,10 +68,8 @@ done
 
 echo "All pairs completed."
 
-# Generate aggregated summary
-# Assuming we are running from scaleout-utils root
-RESULTS_DIR="$PWD/results/benchmark_ib"
+# Generate aggregated summary (RESULTS_DIR already set above; benchmark_ib subdir)
+RESULTS_DIR="${RESULTS_DIR}/benchmark_ib"
 DATETIME=$(date +'%Y%m%d_%H%M%S')
 echo "Generating aggregated summary in $RESULTS_DIR..."
-# Ensure generate_ib_summary.sh is executable (it should be)
-./playbooks/test/generate_ib_summary.sh "$RESULTS_DIR" "benchmark_ib" "$DATETIME" "*"
+"$SCRIPT_DIR/generate_ib_summary.sh" "$RESULTS_DIR" "benchmark_ib" "$DATETIME" "*"
