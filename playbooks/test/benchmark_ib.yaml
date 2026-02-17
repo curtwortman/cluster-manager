@@ -194,6 +194,12 @@
         server_rdma_ip: "{{ hostvars[play_hosts[0]]['ansible_' + eth_int]['ipv4']['address'] }}"
       tags: prechecks
 
+    - name: Set my_rdma_ip (this host RDMA IP for log output)
+      set_fact:
+        my_rdma_ip: "{{ hostvars[inventory_hostname]['ansible_' ~ eth_int]['ipv4']['address'] | default('') }}"
+      when: eth_int is defined
+      tags: prechecks
+
     - name: Display Server RDMA IP
       debug:
         msg: "Server RDMA IP: {{ server_rdma_ip }}"
@@ -242,11 +248,13 @@
     # ---------- Serial mode: single NIC connection ----------
     - name: Run IB bandwidth server (duration-based) [serial]
       shell: >
+        ( echo "Server RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ eth_int }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }} --out_json --out_json_file={{ bw_json }}";
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
         -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }}
         --out_json --out_json_file={{ bw_json }}
-        2>&1 | tee {{ bw_log }}
+        ) 2>&1 | tee {{ bw_log }}
       when: role == "server" and connection_mode == "serial"
       async: "{{ duration + 10 }}"
       poll: 0
@@ -255,13 +263,16 @@
 
     - name: Run IB bandwidth client [serial]
       shell: >
+        ( echo "Server RDMA IP: {{ server_rdma_ip }}";
+        echo "Client RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ eth_int }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }} --out_json --out_json_file={{ bw_json }} {{ server_rdma_ip }}";
         sleep 2;
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
         -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ port_num }}
         --out_json --out_json_file={{ bw_json }}
         {{ server_rdma_ip }}
-        2>&1 | tee {{ bw_log }}
+        ) 2>&1 | tee {{ bw_log }}
       when: role == "client" and connection_mode == "serial"
       register: bw_client_result
       tags: benchmark
@@ -287,11 +298,13 @@
     # ---------- Parallel mode: multiple NIC connections (same node -> adjacent node) ----------
     - name: Run IB bandwidth server (parallel, {{ parallel_nics }} NICs)
       shell: >
+        ( echo "Server RDMA IP: {{ my_rdma_ip }} (nic{{ connection_index }})";
+        echo "CMD: numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ 5001 + connection_index }} --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-bw-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json";
         numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
         -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ 5001 + connection_index }}
         --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-bw-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json
-        2>&1 | tee {{ remote_results_dir }}/{{ playname }}-bw-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
+        ) 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-bw-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
       when: role == "server" and connection_mode == "parallel"
       async: "{{ duration + 15 }}"
       poll: 0
@@ -309,12 +322,15 @@
 
     - name: Run IB bandwidth client (parallel, {{ parallel_nics }} NICs)
       shell: >
+        ( echo "Server RDMA IP: {{ server_rdma_ips[connection_index] }} (nic{{ connection_index }})";
+        echo "Client RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ 5001 + connection_index }} --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-bw-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json {{ server_rdma_ips[connection_index] }}";
         numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_bw -R -D {{ duration }} -F
         -q {{ q_depth }} -s {{ msg_size }} --report_gbits -p {{ 5001 + connection_index }}
         --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-bw-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json
         {{ server_rdma_ips[connection_index] }}
-        2>&1 | tee {{ remote_results_dir }}/{{ playname }}-bw-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
+        ) 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-bw-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
       when: role == "client" and connection_mode == "parallel"
       async: "{{ duration + 15 }}"
       poll: 0
@@ -357,11 +373,13 @@
 
     - name: Run IB latency server [serial]
       shell: >
+        ( echo "Server RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ eth_int }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F -s {{ msg_size }} -p {{ port_num | int + 1 }} --out_json --out_json_file={{ lat_json }}";
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
         -s {{ msg_size }} -p {{ port_num | int + 1 }}
         --out_json --out_json_file={{ lat_json }}
-        2>&1 | tee {{ lat_log }}
+        ) 2>&1 | tee {{ lat_log }}
       when: role == "server" and connection_mode == "serial"
       async: 120
       poll: 0
@@ -370,13 +388,16 @@
 
     - name: Run IB latency client [serial]
       shell: >
+        ( echo "Server RDMA IP: {{ server_rdma_ip }}";
+        echo "Client RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ eth_int }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F -s {{ msg_size }} -p {{ port_num | int + 1 }} --out_json --out_json_file={{ lat_json }} {{ server_rdma_ip }}";
         sleep 2;
         numactl --cpunodebind=netdev:{{ eth_int }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
         -s {{ msg_size }} -p {{ port_num | int + 1 }}
         --out_json --out_json_file={{ lat_json }}
         {{ server_rdma_ip }}
-        2>&1 | tee {{ lat_log }}
+        ) 2>&1 | tee {{ lat_log }}
       when: role == "client" and connection_mode == "serial"
       register: lat_client_result
       tags: benchmark
@@ -401,11 +422,13 @@
 
     - name: Run IB latency server (parallel, {{ parallel_nics }} NICs)
       shell: >
+        ( echo "Server RDMA IP: {{ my_rdma_ip }} (nic{{ connection_index }})";
+        echo "CMD: numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F -s {{ msg_size }} -p {{ 6001 + connection_index }} --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-lat-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json";
         numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
         -s {{ msg_size }} -p {{ 6001 + connection_index }}
         --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-lat-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json
-        2>&1 | tee {{ remote_results_dir }}/{{ playname }}-lat-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
+        ) 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-lat-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
       when: role == "server" and connection_mode == "parallel"
       async: 120
       poll: 0
@@ -423,12 +446,15 @@
 
     - name: Run IB latency client (parallel, {{ parallel_nics }} NICs)
       shell: >
+        ( echo "Server RDMA IP: {{ server_rdma_ips[connection_index] }} (nic{{ connection_index }})";
+        echo "Client RDMA IP: {{ my_rdma_ip }}";
+        echo "CMD: numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F -s {{ msg_size }} -p {{ 6001 + connection_index }} --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-lat-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json {{ server_rdma_ips[connection_index] }}";
         numactl --cpunodebind=netdev:{{ rdma_eth_list[connection_index] }} --localalloc
         {{ PERFTEST_INSTALL_DIR }}/ib_write_lat -R -F
         -s {{ msg_size }} -p {{ 6001 + connection_index }}
         --out_json --out_json_file={{ remote_results_dir }}/{{ playname }}-lat-{{ role }}-{{ ansible_hostname }}-peer-{{ peer_hostname }}-nic{{ connection_index }}.{{ datetime }}.json
         {{ server_rdma_ips[connection_index] }}
-        2>&1 | tee {{ remote_results_dir }}/{{ playname }}-lat-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
+        ) 2>&1 | tee {{ remote_results_dir }}/{{ playname }}-lat-{{ ansible_hostname }}-nic{{ connection_index }}.{{ datetime }}.log
       when: role == "client" and connection_mode == "parallel"
       async: 120
       poll: 0

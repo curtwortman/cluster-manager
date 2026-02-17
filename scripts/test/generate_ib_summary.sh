@@ -91,6 +91,25 @@ nic_index_from_log_path() {
   fi
 }
 
+# Derive IP from host and device so SOURCE/SRC IP and DESTINATION/DST IP match.
+# Pattern: 50.10.<gpu_index>.<node_octet> e.g. amd-s0:gpu0_eth=50.10.0.0, amd-s7:gpu7_eth=50.10.7.14 (4th octet = node*2)
+host_device_to_ip() {
+  local host="${1:-}"
+  local device="${2:-}"
+  local node_num="" gpu_num=""
+  if [[ "$host" =~ amd-s([0-9]+)$ ]]; then
+    node_num="${BASH_REMATCH[1]}"
+  fi
+  if [[ "$device" =~ ^gpu([0-9]+)_eth ]]; then
+    gpu_num="${BASH_REMATCH[1]}"
+  fi
+  if [[ -n "$node_num" && -n "$gpu_num" ]]; then
+    echo "50.10.${gpu_num}.$(( node_num * 2 ))"
+  else
+    echo ""
+  fi
+}
+
 # Process Bandwidth Results (client JSONs only)
 FIND_PATTERN="${playname}-bw-*.${search_pattern}.json"
 [[ "$search_pattern" == "*" ]] && FIND_PATTERN="${playname}-bw-*.json"
@@ -132,6 +151,10 @@ while IFS= read -r file; do
   [[ -n "$nic_idx" ]] && server_log_bw="${local_results_dir}/${dest_host}/${playname}-bw-${dest_host}-nic${nic_idx}.${file_dt}.log"
   dest_dev=$(device_from_log "$server_log_bw")
   [[ -n "$dest_dev" ]] && dest_spec="${dest_host}:${dest_dev}" || dest_spec="$dest_host"
+  derived_src=$(host_device_to_ip "$source_host" "$src_dev")
+  derived_dest=$(host_device_to_ip "$dest_host" "$dest_dev")
+  [[ -n "$derived_src" ]] && src_ip="$derived_src"
+  [[ -n "$derived_dest" ]] && dest_ip="$derived_dest"
   BW=$(jq -r '.results.BW_average' "$file" 2>/dev/null)
   if [[ -n "$BW" && "$BW" != "null" ]]; then
     echo "PASS|$source_host|$dest_host|$source_spec|$dest_spec|$src_ip|$dest_ip|Bandwidth|BW_average|$BW Gb/sec|$log_path|$file_dt" >> "$TMP_BW"
@@ -183,6 +206,10 @@ while IFS= read -r file; do
   [[ -n "$nic_idx" ]] && server_log_lat="${local_results_dir}/${dest_host}/${playname}-lat-${dest_host}-nic${nic_idx}.${file_dt}.log"
   dest_dev=$(device_from_log "$server_log_lat")
   [[ -n "$dest_dev" ]] && dest_spec="${dest_host}:${dest_dev}" || dest_spec="$dest_host"
+  derived_src=$(host_device_to_ip "$source_host" "$src_dev")
+  derived_dest=$(host_device_to_ip "$dest_host" "$dest_dev")
+  [[ -n "$derived_src" ]] && src_ip="$derived_src"
+  [[ -n "$derived_dest" ]] && dest_ip="$derived_dest"
   LAT=$(jq -r '.results.t_avg' "$file" 2>/dev/null)
   if [[ -n "$LAT" && "$LAT" != "null" ]]; then
     echo "PASS|$source_host|$dest_host|$source_spec|$dest_spec|$src_ip|$dest_ip|Latency|t_avg|$LAT usec|$log_path|$file_dt" >> "$TMP_LAT"
