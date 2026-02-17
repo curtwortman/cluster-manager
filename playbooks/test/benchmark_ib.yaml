@@ -189,16 +189,6 @@
       when: rdma_info.stdout == ""
       tags: prechecks
 
-    - name: Display Selected IB Interface
-      debug:
-        msg: "Selected Device: {{ roce_int }}, NetDev: {{ eth_int }}"
-      tags: prechecks
-
-    - name: Display NIC status for all interfaces
-      debug:
-        msg: "{{ nic_status.results | map(attribute='stdout_lines') | list }}"
-      tags: prechecks
-
     - name: Set server_rdma_ip
       set_fact:
         server_rdma_ip: "{{ hostvars[play_hosts[0]]['ansible_' + eth_int]['ipv4']['address'] }}"

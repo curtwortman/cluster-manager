@@ -31,6 +31,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 export RESULTS_DIR="${RESULTS_DIR:-$REPO_ROOT/results}"
 
+# Record run start so aggregation includes all pairs from this run (file_dt >= RUN_START_DATETIME)
+RUN_START_DATETIME=$(date +'%Y%m%d_%H%M%S')
+
 # Iterate pairwise: (0,1), (2,3), ...
 for ((i=0; i<$NUM_HOSTS; i+=2)); do
     SERVER=${HOST_ARRAY[$i]}
@@ -68,8 +71,8 @@ done
 
 echo "All pairs completed."
 
-# Generate aggregated summary (RESULTS_DIR already set above; benchmark_ib subdir)
-RESULTS_DIR="${RESULTS_DIR}/benchmark_ib"
+# Generate aggregated summary: include all results from this run (datetime >= RUN_START_DATETIME)
+RESULTS_BENCH="${RESULTS_DIR}/benchmark_ib"
 DATETIME=$(date +'%Y%m%d_%H%M%S')
-echo "Generating aggregated summary in $RESULTS_DIR..."
-"$SCRIPT_DIR/generate_ib_summary.sh" "$RESULTS_DIR" "benchmark_ib" "$DATETIME" "*"
+echo "Generating aggregated summary in $RESULTS_BENCH (run started $RUN_START_DATETIME)..."
+"$SCRIPT_DIR/generate_ib_summary.sh" "$RESULTS_BENCH" "benchmark_ib" "$DATETIME" "*" "$RUN_START_DATETIME"
