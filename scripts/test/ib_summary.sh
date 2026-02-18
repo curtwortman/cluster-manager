@@ -1,6 +1,6 @@
 #!/bin/bash
-# Generate benchmark_ib summary with SUMMARY STATISTICS, results matrix, and detail log links (like benchmark_rccl).
-# Usage: generate_ib_summary.sh <local_results_dir> <playname> <datetime> [search_pattern] [run_start_datetime]
+# Generate benchmark_ib summary with SUMMARY STATISTICS, results matrix, and detail log links.
+# Usage: ib_summary.sh <local_results_dir> <playname> <datetime> [search_pattern] [run_start_datetime]
 #   When search_pattern is "*": if run_start_datetime is set (from yaml/run launch), include all files with
 #   file_dt >= run_start_datetime (full multi-pair run). Else include only latest single run (max datetime).
 
@@ -19,6 +19,7 @@ TMP_LAT="/tmp/ib_summary_lat.$$"
 total=0
 pass=0
 fail=0
+warn_count=0
 
 # When aggregating (*): include files from this run. Use run_start_datetime (min when yaml launched) if set.
 min_datetime=""
@@ -221,37 +222,82 @@ while IFS= read -r file; do
   (( total++ )) || true
 done < <(find "${local_results_dir}" -name "$FIND_PATTERN_LAT" 2>/dev/null | sort)
 
-# Write summary: header and SUMMARY STATISTICS at top
+# When aggregating with run_start_datetime: add FAIL for expected pairs that have no results
+EXPECTED_PAIRS_FILE="${local_results_dir}/expected_pairs.txt"
+if [[ "$use_run_start_filter" == true && -f "$EXPECTED_PAIRS_FILE" ]]; then
+  missing_dt="${run_start_datetime:-$datetime}"
+  while read -r client server; do
+    [[ -n "$client" && -n "$server" ]] || continue
+    seen_bw=$(awk -F'|' -v c="$client" -v s="$server" '$2==c && $3==s { print; exit }' "$TMP_BW" 2>/dev/null)
+    if [[ -z "$seen_bw" ]]; then
+      source_spec="${client}:gpu1_eth"
+      dest_spec="${server}:gpu1_eth"
+      src_ip=$(host_device_to_ip "$client" "gpu1_eth")
+      dest_ip=$(host_device_to_ip "$server" "gpu1_eth")
+      [[ -z "$src_ip" ]] && src_ip="-"
+      [[ -z "$dest_ip" ]] && dest_ip="-"
+      log_path="${local_results_dir}/${client}/${playname}-bw-${client}.${missing_dt}.log"
+      echo "FAIL|$client|$server|$source_spec|$dest_spec|$src_ip|$dest_ip|Bandwidth|BW_average|Error/Missing|$log_path|$missing_dt" >> "$TMP_BW"
+      (( fail++ )) || true
+      (( total++ )) || true
+    fi
+    seen_lat=$(awk -F'|' -v c="$client" -v s="$server" '$2==c && $3==s { print; exit }' "$TMP_LAT" 2>/dev/null)
+    if [[ -z "$seen_lat" ]]; then
+      source_spec="${client}:gpu1_eth"
+      dest_spec="${server}:gpu1_eth"
+      src_ip=$(host_device_to_ip "$client" "gpu1_eth")
+      dest_ip=$(host_device_to_ip "$server" "gpu1_eth")
+      [[ -z "$src_ip" ]] && src_ip="-"
+      [[ -z "$dest_ip" ]] && dest_ip="-"
+      log_path="${local_results_dir}/${client}/${playname}-lat-${client}.${missing_dt}.log"
+      echo "FAIL|$client|$server|$source_spec|$dest_spec|$src_ip|$dest_ip|Latency|t_avg|Error/Missing|$log_path|$missing_dt" >> "$TMP_LAT"
+      (( fail++ )) || true
+      (( total++ )) || true
+    fi
+  done < "$EXPECTED_PAIRS_FILE"
+fi
+
+# Write summary: header (CPU-debug style) and SUMMARY STATISTICS at top
+# Generated timestamp: YYYYMMDD_HHMMSS -> YYYY-MM-DD HH:MM:SS
+gen_ts="${datetime:0:4}-${datetime:4:2}-${datetime:6:2} ${datetime:9:2}:${datetime:11:2}:${datetime:13:2}"
 {
-  echo "========== InfiniBand Benchmark Summary (${datetime}) =========="
+  echo "===================================================================================================="
+  echo "INFINIBAND BENCHMARK REPORT"
+  echo "Generated: ${gen_ts}"
+  echo "Run ID: ${datetime}"
+  echo "===================================================================================================="
   echo ""
-  echo "---------- SUMMARY STATISTICS ----------"
-  echo "  Total tests:  $total"
-  echo "  ✅ Pass:      $pass"
-  echo "  ❌ Fail:      $fail"
-  echo "  ⚠️  Warn/Skip: 0"
+  echo "SUMMARY STATISTICS:"
+  echo "----------------------------------------"
+  echo "Total tests:  $total"
+  echo "  ✅ PASS:    $pass"
+  echo "  ❌ FAIL:    $fail"
+  echo "  ⚠️ WARN:    $warn_count"
+  echo "----------------------------------------"
   echo ""
-  echo "---------- RESULTS MATRIX ----------"
-  printf "  %-10s | %-16s | %-16s | %-15s | %-15s | %-10s | %-12s | %-12s | %-20s\n" "STATUS" "SOURCE" "DESTINATION" "SRC IP" "DST IP" "TYPE" "METRIC" "VALUE" "DATETIME"
-  printf "  %-10s-+-%-16s-+-%-16s-+-%-15s-+-%-15s-+-%-10s-+-%-12s-+-%-12s-+-%-20s\n" "----------" "----------------" "----------------" "---------------" "---------------" "----------" "------------" "------------" "--------------------"
+  echo "RESULTS MATRIX:"
+  echo "----------------------------------------"
+  printf "%-8s | %-16s | %-16s | %-15s | %-15s | %-10s | %-12s | %-16s | %-16s\n" "STATUS" "SOURCE" "DESTINATION" "SRC IP" "DST IP" "TYPE" "METRIC" "VALUE" "DATETIME"
+  printf "%-8s-+-%-16s-+-%-16s-+-%-15s-+-%-15s-+-%-10s-+-%-12s-+-%-16s-+-%-16s\n" "--------" "----------------" "----------------" "---------------" "---------------" "----------" "------------" "----------------" "----------------"
 } > "$SUMMARY_LOG"
 
-# Append matrix rows: STATUS first, SOURCE/DEST 16 chars (host:device), SRC IP, DST IP, TYPE, METRIC, VALUE, DATETIME last
+# Append matrix rows: STATUS first (no leading space), SOURCE/DEST 16 chars, SRC IP, DST IP, TYPE, METRIC, VALUE, DATETIME last
 while IFS='|' read -r status source_host dest_host source_spec dest_spec src_ip dest_ip typ metric value log_path file_dt; do
   [[ -z "$status" ]] && continue
   [[ -z "$file_dt" ]] && file_dt="$datetime"
   if [[ "$status" == "PASS" ]]; then icon="✅ PASS"; else icon="❌ FAIL"; fi
-  printf "  %-10s | %-16.16s | %-16.16s | %-15s | %-15s | %-10s | %-12s | %-12s | %-20s\n" "$icon" "$source_spec" "$dest_spec" "$src_ip" "$dest_ip" "$typ" "$metric" "$value" "$file_dt" >> "$SUMMARY_LOG"
+  printf "%-8s | %-16.16s | %-16.16s | %-15s | %-15s | %-10s | %-12s | %-16s | %-16s\n" "$icon" "$source_spec" "$dest_spec" "$src_ip" "$dest_ip" "$typ" "$metric" "$value" "$file_dt" >> "$SUMMARY_LOG"
 done < <(cat "$TMP_BW" "$TMP_LAT" 2>/dev/null)
 
 {
   echo ""
-  echo "---------- DETAIL LOGS (for deeper dive) ----------"
+  echo "DETAIL LOGS:"
+  echo "----------------------------------------"
 } >> "$SUMMARY_LOG"
 while IFS='|' read -r status source_host dest_host source_spec dest_spec src_ip dest_ip typ _ value log_path file_dt; do
   [[ -z "$status" ]] && continue
   if [[ "$status" == "PASS" ]]; then icon="✅"; else icon="❌"; fi
-  echo "  $icon $source_spec -> $dest_spec ($typ): $log_path" >> "$SUMMARY_LOG"
+  echo "$icon $source_spec -> $dest_spec ($typ): $log_path" >> "$SUMMARY_LOG"
 done < <(cat "$TMP_BW" "$TMP_LAT" 2>/dev/null)
 
 rm -f "$TMP_BW" "$TMP_LAT"

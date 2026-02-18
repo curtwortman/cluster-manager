@@ -65,16 +65,16 @@
     development_packages:
       - automake
       - autoconf
-      - make
       - build-essential
       - gcc-12
       - g++-12
       - ninja-build
       - pkg-config
-      - dpkg-dev
       - libtool
       - libgtest-dev
-      #- make-guile
+      - libboost-all-dev
+      - libfmt-dev
+      - libpci-dev
     system_packages:
       - lm-sensors
       - smartmontools
@@ -117,16 +117,18 @@
       - policycoreutils
       - ucx-utils
       - rdmacm-utils
-      - libnl-3-dev
-      - libnl-route-3-dev
       - traceroute
       - iproute2
       - ethtool
       - lldpd
-      - nmap
       - samba-common-bin
       - ibverbs-utils
       - infiniband-diags
+      - librdmacm-dev
+      - libibumad-dev
+      - libopenmpi-dev
+      - libnl-3-dev
+      - libnl-route-3-dev
 
   handlers:
     - name: update apt cache

@@ -137,28 +137,31 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
 
     # Generate report
     with open(report_file, 'w') as f:
-        # Header
-        f.write("=" * 100 + "\n")
-        f.write(f"   {title} REPORT\n")
-        f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
-        f.write(f"   Run ID: {timestamp}\n")
-        f.write("=" * 100 + "\n\n")
+        # Header (match cpu_debug_summary style: 80 =, 3-space indent)
+        f.write("=" * 80 + "\n")
+        f.write(f"{title} REPORT\n")
+        f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
+        f.write(f"Run ID: {timestamp}\n")
+        f.write("=" * 80 + "\n\n")
 
         # Summary statistics
         f.write("SUMMARY STATISTICS:\n")
+        f.write("----------------------------------------\n")
         f.write(f"  Total Switches Checked: {total_switches}\n")
         f.write(f"  Switches with FAILURES: {failed_switches}\n")
         f.write(f"  Switches with WARNINGS: {warning_switches}\n")
-        f.write(f"  Switches PASSING: {passing_switches}\n\n")
+        f.write(f"  Switches PASSING: {passing_switches}\n")
+        f.write("----------------------------------------\n")
+        f.write("\n")
 
         # Add link to matrix report
-        f.write(f"  INTERFACE MATRIX REPORT: {matrix_file}\n\n")
+        f.write(f"INTERFACE MATRIX REPORT: {matrix_file}\n\n")
 
-        f.write("=" * 100 + "\n\n")
+        f.write("=" * 80 + "\n\n")
 
         # Unified switch table
         f.write("ALL SWITCHES:\n")
-        f.write("=" * 100 + "\n\n")
+        f.write("=" * 80 + "\n\n")
 
         for i, report in enumerate(reports, 1):
             status_code, status_icon, status_summary = get_status_summary(report)
@@ -184,9 +187,9 @@ def generate_report(results_dir, timestamp, report_type='switch_debug'):
                 f.write("\n" + "-" * 100 + "\n\n")
 
         # Footer
-        f.write("\n" + "=" * 100 + "\n")
+        f.write("\n" + "=" * 80 + "\n")
         f.write("END OF SUMMARY REPORT\n")
-        f.write("=" * 100 + "\n")
+        f.write("=" * 80 + "\n")
 
     return report_file, matrix_file
 

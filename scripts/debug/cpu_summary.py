@@ -96,24 +96,27 @@ def generate_report(results_dir, timestamp, report_type='cpu_debug'):
 
     # Generate report
     with open(report_file, 'w') as f:
-        # Header
-        f.write("=" * 100 + "\n")
-        f.write(f"   {title} REPORT\n")
-        f.write(f"   Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
-        f.write(f"   Run ID: {timestamp}\n")
-        f.write("=" * 100 + "\n\n")
+        # Header (match cpu_debug_summary style: 80 =, 3-space indent)
+        f.write("=" * 80 + "\n")
+        f.write(f"{title} REPORT\n")
+        f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
+        f.write(f"Run ID: {timestamp}\n")
+        f.write("=" * 80 + "\n\n")
 
         # Summary statistics
         f.write("SUMMARY STATISTICS:\n")
+        f.write("----------------------------------------\n")
         f.write(f"  Total Nodes Checked: {total_nodes}\n")
         f.write(f"  Nodes with FAILURES: {failed_nodes}\n")
         f.write(f"  Nodes with WARNINGS: {warning_nodes}\n")
-        f.write(f"  Nodes PASSING: {passing_nodes}\n\n")
-        f.write("=" * 100 + "\n\n")
+        f.write(f"  Nodes PASSING: {passing_nodes}\n")
+        f.write("----------------------------------------\n")
+        f.write("\n")
+        f.write("=" * 80 + "\n\n")
 
         # Unified node table
         f.write("ALL NODES:\n")
-        f.write("=" * 100 + "\n\n")
+        f.write("=" * 80 + "\n\n")
 
         for i, report in enumerate(reports, 1):
             status_code, status_icon, status_summary = get_status_summary(report)

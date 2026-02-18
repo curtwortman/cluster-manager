@@ -25,7 +25,7 @@
   gather_facts: yes
 
   vars:
-    one_shot: true   # run only on first node (set false to run on all node_servers with serial: 1)
+    one_shot: true # run only on first node (set false to run on all node_servers with serial: 1)
     playname: "benchmark_rccl"
     local_results_dir: "{{ lookup('env', 'RESULTS_DIR') | default(playbook_dir ~ '/../../results', true) }}/{{ playname }}"
     remote_results_dir: "/data/results/{{ playname }}"
@@ -85,7 +85,7 @@
   pre_tasks:
     - name: Set deterministic timestamp for filenames
       set_fact:
-        datetime: "{{ lookup('pipe', 'date +%Y%m%d-%H%M%S') }}"
+        datetime: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
       run_once: true
       tags: [always]
 
@@ -248,95 +248,29 @@
 
     - name: Build summary (stats, matrix, detail links) and aggregate JSON
       block:
+        - name: Copy rccl_summary.sh to remote
+          copy:
+            src: "{{ playbook_dir }}/../../scripts/test/rccl_summary.sh"
+            dest: "{{ remote_results_dir }}/rccl_summary.sh"
+            mode: "0755"
+          run_once: true
+          tags: aggregate
+
         - name: Build benchmark_rccl_summary with SUMMARY STATISTICS and results matrix
-          shell: |
-            set -e
-            LOG_DIR={{ remote_results_dir }}/rcclperf
-            SUMMARY_LOG={{ remote_results_dir }}/benchmark_rccl_summary.{{ datetime }}.log
-            CRIT_SIZE={{ pass_criteria_size }}
-            MIN_BW={{ min_bus_bw_256mb }}
-            LOCAL_DETAILS_DIR="{{ local_details_dir }}"
-            REMOTE_DETAILS_DIR="{{ remote_details_dir }}"
-            COL="{{ collectives[0] }}"
-            DT="{{ datetime }}"
-            SCALE_SIZES="{{ scale_sizes | join(' ') }}"
-            N_NODES={{ num_benchmark_nodes }}
-
-            mkdir -p "$REMOTE_DETAILS_DIR"
-            # Temp file: one line per run "scale start STATUS busbw"
-            TMP=/tmp/rccl_scale_results.$$
-            : > "$TMP"
-            total=0 pass=0 fail=0 warn_count=0
-
-            for n in $SCALE_SIZES; do
-              for start in $(seq 0 $(( N_NODES - n ))); do
-                np=$(( n * 8 ))
-                JSON_F="${LOG_DIR}/rccl-test-${COL}-np${np}.n${n}_s${start}.${DT}.json"
-                LOG_F="${LOG_DIR}/rccl-test-${COL}-np${np}.n${n}_s${start}.${DT}.log"
-                DETAIL_LOG="${REMOTE_DETAILS_DIR}/benchmark_rccl_details.n${n}_s${start}.${DT}.log"
-                DETAIL_JSON="${REMOTE_DETAILS_DIR}/rccl-test-${COL}-np${np}.n${n}_s${start}.${DT}.json"
-
-                if [[ -f "$LOG_F" ]]; then cp "$LOG_F" "$DETAIL_LOG"; fi
-                if [[ -f "$JSON_F" ]]; then cp "$JSON_F" "$DETAIL_JSON"; fi
-
-                if [[ -f "$JSON_F" ]]; then
-                  BUS_BW=$(jq -r --argjson sz "$CRIT_SIZE" '[.[] | select(.size==$sz) | .busBw] | max // empty' "$JSON_F" 2>/dev/null || true)
-                  if [[ -n "$BUS_BW" ]]; then
-                    BUS_BW_INT=${BUS_BW%%.*}
-                    if [[ "${BUS_BW_INT:-0}" -ge "$MIN_BW" ]]; then
-                      echo "$n $start PASS $BUS_BW" >> "$TMP"
-                      (( pass++ )) || true
-                    else
-                      echo "$n $start FAIL $BUS_BW" >> "$TMP"
-                      (( fail++ )) || true
-                    fi
-                  else
-                    echo "$n $start WARN -" >> "$TMP"
-                    (( warn_count++ )) || true
-                  fi
-                else
-                  echo "$n $start WARN -" >> "$TMP"
-                  (( warn_count++ )) || true
-                fi
-                (( total++ )) || true
-              done
-            done
-
-            # Write summary: header then SUMMARY STATISTICS at top
-            {
-              echo "========== RCCL Benchmark Summary (${DT}) =========="
-              echo ""
-              echo "---------- SUMMARY STATISTICS ----------"
-              echo "  Total tests:  $total"
-              echo "  ✅ Pass:      $pass"
-              echo "  ❌ Fail:      $fail"
-              echo "  ⚠️  Warn/Skip: $warn_count"
-              echo "  (PASS = {{ pass_criteria_size_label }} busBW >= $MIN_BW GB/s)"
-              echo ""
-              echo "---------- RESULTS MATRIX ({{ pass_criteria_size_label }} busBW GB/s) ----------"
-              printf "  %-18s | %-14s | %-10s | Detail Log\n" "Scale (start)" "256MB busBW" "Status"
-              printf "  %-18s-+-%-14s-+-%-10s-+------------\n" "------------------" "--------------" "----------"
-            } > "$SUMMARY_LOG"
-
-            while read -r n start status busbw; do
-              if [[ "$status" == "PASS" ]]; then icon="✅ PASS"; else
-                if [[ "$status" == "FAIL" ]]; then icon="❌ FAIL"; else icon="⚠️  WARN"; fi
-              fi
-              detail_path="${LOCAL_DETAILS_DIR}/benchmark_rccl_details.n${n}_s${start}.${DT}.log"
-              printf "  %-18s | %-14s | %-10s | %s\n" "${n}_s${start}" "$busbw" "$icon" "$detail_path" >> "$SUMMARY_LOG"
-            done < "$TMP"
-
-            {
-              echo ""
-              echo "---------- DETAIL LOGS (for deeper dive) ----------"
-            } >> "$SUMMARY_LOG"
-            while read -r n start status busbw; do
-              if [[ "$status" == "PASS" ]]; then icon="✅"; elif [[ "$status" == "FAIL" ]]; then icon="❌"; else icon="⚠️ "; fi
-              echo "  $icon n=$n s=$start (nodes ${start}-$(( start + n - 1 ))): ${LOCAL_DETAILS_DIR}/benchmark_rccl_details.n${n}_s${start}.${DT}.log" >> "$SUMMARY_LOG"
-            done < "$TMP"
-            rm -f "$TMP"
-          args:
-            executable: /bin/bash
+          command:
+            - "{{ remote_results_dir }}/rccl_summary.sh"
+            - "{{ remote_results_dir }}"
+            - "{{ datetime }}"
+            - "{{ remote_details_dir }}"
+            - "{{ local_details_dir }}"
+            - "{{ min_bus_bw_256mb }}"
+            - "{{ pass_criteria_size }}"
+            - "{{ scale_sizes | join(' ') }}"
+            - "{{ num_benchmark_nodes }}"
+            - "{{ collectives[0] }}"
+            - "{{ pass_criteria_size_label }}"
+          register: rccl_summary_out
+          changed_when: false
           run_once: true
           tags: aggregate
 
