@@ -94,7 +94,7 @@ EOF
 fi
 
 if [ ! -L config/inventory.ini ]; then
-    ln -s config/local-inventory.ini config/inventory.ini
+    ln -s config/local-inventory.ini inventory.ini
 fi
 
 echo "Inventory generated at config/inventory.ini"

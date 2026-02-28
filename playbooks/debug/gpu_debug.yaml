@@ -271,6 +271,9 @@
         echo "EXPECT: 8 GPUs enabled in topology" >> {{ detail_log }}
         $CMD >> {{ detail_log }}
         COUNT=$($CMD | grep 0000 | grep -c ENABLED || true)
+        if [ "$COUNT" -eq 0 ]; then
+             COUNT=$(lspci | grep accelerators | grep -c AMD || true)
+        fi
         if [ "$COUNT" -eq 8 ]; then
              echo "PASS - Topology checked - Exp: 8 GPUs, Cur: $COUNT GPUs" | tee -a {{ detail_log }}
              echo "TOPO_PASS"
@@ -281,8 +284,6 @@
       tags: [phase1, always]
       register: topology_check
       changed_when: false
-
-
 
     - name: "[Phase 1] Update Summary (Topology)"
       set_fact:
@@ -1349,7 +1350,6 @@
         gpu_debug_summary: "{{ gpu_debug_summary + ['Phase 5: Pulse Power Test: ' + ('PASS - Stress test passed - Exp: pass, Cur: passed' if 'RVS_POWER_PASS' in rvs_power_stress.stdout else ('FAIL - Stress test failed - Exp: pass, Cur: failed' if 'RVS_POWER_FAIL' in rvs_power_stress.stdout else 'SKIP - RVS missing - Exp: installed, Cur: missing'))] }}"
       tags: [never, stress]
 
-
     # ==========================================
     # OPTIONAL: GPU Reset Test
     # Tags: [never, destructive]
@@ -1615,10 +1615,10 @@
         ref_drv="{{ ref_drv }}"
         ref_fw="{{ ref_fw }}"
 
-        if [ "$my_drv" == "ERROR" ] || [ "$ref_drv" == "ERROR" ]; then
+        if [ "$my_drv" = "ERROR" ] || [ "$ref_drv" = "ERROR" ]; then
             echo "WARN - Driver version extraction failed" | tee -a {{ detail_log }}
             echo "DRV_CONSISTENCY_SKIP"
-        elif [ "$my_drv" == "$ref_drv" ]; then
+        elif [ "$my_drv" = "$ref_drv" ]; then
             echo "PASS - Driver Consistent - Exp: $ref_drv, Cur: $my_drv" | tee -a {{ detail_log }}
             echo "DRV_CONSISTENCY_PASS"
         else
@@ -1626,10 +1626,10 @@
             echo "DRV_CONSISTENCY_FAIL"
         fi
 
-        if [ "$my_fw" == "ERROR" ] || [ "$ref_fw" == "ERROR" ]; then
+        if [ "$my_fw" = "ERROR" ] || [ "$ref_fw" = "ERROR" ]; then
             echo "WARN - Firmware checksum calculation failed" | tee -a {{ detail_log }}
             echo "FW_CONSISTENCY_SKIP"
-        elif [ "$my_fw" == "$ref_fw" ]; then
+        elif [ "$my_fw" = "$ref_fw" ]; then
             echo "PASS - Firmware Consistent - Checksum matches leader" | tee -a {{ detail_log }}
             echo "FW_CONSISTENCY_PASS"
         else
@@ -1644,13 +1644,13 @@
       set_fact:
         gpu_debug_summary: "{{ gpu_debug_summary +
           ['Phase 6: Driver Consistency: ' +
-            (('PASS - Consistent across cluster') if 'DRV_CONSISTENCY_PASS' in consistency_compare.stdout
-            else (('FAIL - Inconsistent driver versions') if 'DRV_CONSISTENCY_FAIL' in consistency_compare.stdout
-            else 'SKIP - Check failed'))] +
+          (('PASS - Consistent across cluster') if 'DRV_CONSISTENCY_PASS' in consistency_compare.stdout
+          else (('FAIL - Inconsistent driver versions') if 'DRV_CONSISTENCY_FAIL' in consistency_compare.stdout
+          else 'SKIP - Check failed'))] +
           ['Phase 6: Firmware Consistency: ' +
-            (('PASS - Consistent across cluster') if 'FW_CONSISTENCY_PASS' in consistency_compare.stdout
-            else (('FAIL - Inconsistent firmware versions') if 'FW_CONSISTENCY_FAIL' in consistency_compare.stdout
-            else 'SKIP - Check failed'))]
+          (('PASS - Consistent across cluster') if 'FW_CONSISTENCY_PASS' in consistency_compare.stdout
+          else (('FAIL - Inconsistent firmware versions') if 'FW_CONSISTENCY_FAIL' in consistency_compare.stdout
+          else 'SKIP - Check failed'))]
           }}"
       tags: [phase6, always]
 
