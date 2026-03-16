@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Debug — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1200px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; }
+    .section-title { font-size:13px; font-weight:700; margin:18px 0 8px; display:flex; align-items:center; gap:6px; }
+    .toolbar { display:flex; gap:8px; }
+    .run-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .run-btn:hover { opacity:0.85; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:10px; margin-bottom:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; transition:border-color 0.2s; }
+    .card:hover { border-color:var(--accent); }
+    .card-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+    .card-title { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; }
+    .card-desc { color:var(--muted); font-size:11px; line-height:1.4; margin-bottom:6px; }
+    .card-playbook { font-family:monospace; font-size:10px; color:var(--muted); opacity:0.7; }
+    .card-scripts { margin-top:8px; display:flex; flex-wrap:wrap; gap:4px; }
+    .script-tag { background:var(--card); border:1px solid var(--border); border-radius:4px; padding:2px 6px; font-family:monospace; font-size:9px; color:var(--muted); }
+    .small-btn { background:transparent; border:1px solid var(--border); color:var(--text); border-radius:6px; padding:4px 8px; font-size:10px; font-weight:600; cursor:pointer; }
+    .small-btn:hover { border-color:var(--accent); }
+    .status-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; display:inline-block; }
+    .status-dot.idle { background:var(--muted); opacity:0.3; }
+    .status-dot.running { background:var(--warn); animation:pulse 1s infinite; }
+    .status-dot.done { background:var(--ok); }
+    .status-dot.error { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .log-panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:11px; line-height:1.6; max-height:300px; overflow-y:auto; white-space:pre-wrap; color:var(--muted); }
+    .log-panel:empty::before { content:'Run a debug domain to see diagnostics.'; opacity:0.4; }
+
+    .summary-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:18px; }
+    .summary-card {
+      background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px;
+      transition:border-color 0.2s; cursor:pointer;
+    }
+    .summary-card:hover { border-color:var(--accent); }
+    .summary-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+    .summary-name { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; }
+    .rollup-badge {
+      display:inline-flex; align-items:center; gap:3px;
+      padding:3px 10px; border-radius:999px; font-size:10px; font-weight:700; text-transform:uppercase;
+    }
+    .rollup-badge.pass { background:rgba(34,197,94,0.15); color:var(--ok); border:1px solid rgba(34,197,94,0.3); }
+    .rollup-badge.warn { background:rgba(245,158,11,0.15); color:var(--warn); border:1px solid rgba(245,158,11,0.3); }
+    .rollup-badge.fail { background:rgba(239,68,68,0.15); color:var(--err); border:1px solid rgba(239,68,68,0.3); }
+    .rollup-badge.skip { background:rgba(148,163,184,0.15); color:var(--muted); border:1px solid rgba(148,163,184,0.3); }
+    .rollup-badge.none { background:rgba(148,163,184,0.08); color:var(--muted); border:1px solid rgba(148,163,184,0.15); }
+    .summary-counts { display:flex; gap:10px; font-size:11px; margin:6px 0; }
+    .summary-counts .cnt { display:flex; align-items:center; gap:3px; }
+    .summary-counts .cnt.pass { color:var(--ok); }
+    .summary-counts .cnt.warn { color:var(--warn); }
+    .summary-counts .cnt.fail { color:var(--err); }
+    .summary-ts { font-size:10px; color:var(--muted); opacity:0.6; }
+    .summary-details {
+      max-height:0; overflow:hidden; transition:max-height 0.3s ease;
+      margin-top:8px; border-top:1px solid transparent;
+    }
+    .summary-card.expanded .summary-details {
+      max-height:500px; border-top-color:var(--border); padding-top:8px;
+    }
+    .check-line { font-family:monospace; font-size:10px; padding:2px 0; line-height:1.5; }
+    .check-line.pass { color:var(--ok); }
+    .check-line.warn { color:var(--warn); }
+    .check-line.fail { color:var(--err); }
+    .check-line.skip { color:var(--muted); }
+    .expand-hint { font-size:10px; color:var(--muted); opacity:0.5; text-align:center; margin-top:4px; }
+    .summary-card.loading .summary-head,
+    .summary-card.loading .summary-counts,
+    .summary-card.loading .expand-hint { opacity:0.4; }
+    .summary-card.loading { position:relative; overflow:hidden; }
+    .summary-card.loading::after {
+      content:''; position:absolute; top:0; left:-50%; width:50%; height:100%;
+      background:linear-gradient(90deg,transparent,rgba(255,255,255,0.04),transparent);
+      animation:shimmer 1.5s infinite;
+    }
+    @keyframes shimmer { 0%{left:-50%} 100%{left:150%} }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Debug Console</div>
+      <div class="sub">Deep-dive diagnostics for CPU, GPU, NIC, switch, and fabric</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runAll()">
+        <span class="material-symbols-outlined" style="font-size:14px">play_arrow</span> Run All
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()" style="background:transparent;border:1px solid var(--border);color:var(--text)">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">dashboard</span> Diagnostic Summary
+    </div>
+    <div class="summary-grid" id="summaryGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">bug_report</span> Diagnostic Domains
+    </div>
+    <div class="grid" id="debugGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Diagnostic Output
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+  </div>
+
+  <script>
+    var SUMMARY_SECTIONS = [
+      { id:"cpu", name:"CPU", icon:"memory" },
+      { id:"gpu", name:"GPU", icon:"developer_board" },
+      { id:"nic", name:"NIC", icon:"router" },
+      { id:"switch", name:"Switch", icon:"switch" }
+    ];
+
+    var DOMAINS = [
+      {
+        id:"cpu", name:"CPU Diagnostics", icon:"memory",
+        desc:"Topology, C-states, frequency scaling, NUMA health, governor validation, core isolation check",
+        playbook:"playbooks/debug/cpu_debug.yaml",
+        scripts:["cpu_summary.py","check_numa_health.sh","cstate_control.sh"]
+      },
+      {
+        id:"gpu", name:"GPU Diagnostics", icon:"developer_board",
+        desc:"PCIe link width/speed, VRAM errors, RAS counters, interconnect topology, thermal throttling, driver status",
+        playbook:"playbooks/debug/gpu_debug.yaml",
+        scripts:["gpu_summary.py","check_pcie_carrier.sh"]
+      },
+      {
+        id:"nic", name:"NIC Diagnostics", icon:"router",
+        desc:"Driver state, firmware version, RDMA counters, link flap history, carrier check, AI-NIC specific tests",
+        playbook:"playbooks/debug/nic_debug.yaml",
+        scripts:["nic_summary.py","ainic_debug.sh","rdma_client_debug.sh","rdma_server_debug.sh"]
+      },
+      {
+        id:"switch", name:"Switch Diagnostics", icon:"switch",
+        desc:"SONiC and Cisco CLI — port errors, BGP state, route tables, LLDP, FEC counters, optic temperature",
+        playbook:"playbooks/debug/switch_debug.yaml",
+        scripts:["switch_summary.py"]
+      },
+      {
+        id:"fabric", name:"Fabric Diagnostics", icon:"hub",
+        desc:"End-to-end path validation — fabric discovery re-run, consistency checks, topology drift detection",
+        playbook:"playbooks/network/fabric_discovery.yaml",
+        scripts:["fabric_discovery.py","fabric_check.py"]
+      },
+      {
+        id:"rccl", name:"RCCL Diagnostics", icon:"sync",
+        desc:"RCCL environment validation, topology detection, hang analysis, minimal collective test",
+        playbook:"—",
+        scripts:["rccl_diag.sh","rccl_minimal.sh"]
+      }
+    ];
+
+    var domainStatus = {};
+    DOMAINS.forEach(function(d) { domainStatus[d.id] = "idle"; });
+
+    var summaryData = {};
+    var expandedSections = {};
+    var summaryLoading = false;
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function computeRollup(section) {
+      if (!section) return "none";
+      if (section.has_failures) return "fail";
+      if (section.has_warnings) return "warn";
+      var checks = section.all_checks || [];
+      if (checks.length === 0) return "none";
+      var allSkip = checks.every(function(c) { return c.indexOf("SKIP") === 0; });
+      if (allSkip) return "skip";
+      return "pass";
+    }
+
+    function countChecks(section) {
+      if (!section) return { pass:0, warn:0, fail:0, skip:0, total:0 };
+      var checks = section.all_checks || [];
+      var c = { pass:0, warn:0, fail:0, skip:0, total:checks.length };
+      checks.forEach(function(line) {
+        if (line.indexOf("PASS") === 0) c.pass++;
+        else if (line.indexOf("WARN") === 0) c.warn++;
+        else if (line.indexOf("FAIL") === 0) c.fail++;
+        else if (line.indexOf("SKIP") === 0) c.skip++;
+      });
+      return c;
+    }
+
+    function renderSummary() {
+      document.getElementById("summaryGrid").innerHTML = SUMMARY_SECTIONS.map(function(s) {
+        var data = summaryData[s.id];
+        var rollup = computeRollup(data);
+        var counts = countChecks(data);
+        var expanded = expandedSections[s.id];
+        var timestamp = data && data.timestamp ? data.timestamp : "";
+
+        var detailsHtml = "";
+        if (data && data.all_checks && data.all_checks.length > 0) {
+          detailsHtml = data.all_checks.map(function(line) {
+            var cls = "check-line";
+            if (line.indexOf("PASS") === 0) cls += " pass";
+            else if (line.indexOf("WARN") === 0) cls += " warn";
+            else if (line.indexOf("FAIL") === 0) cls += " fail";
+            else if (line.indexOf("SKIP") === 0) cls += " skip";
+            return '<div class="' + cls + '">' + escHtml(line) + '</div>';
+          }).join("");
+        } else {
+          detailsHtml = '<div style="color:var(--muted);font-size:10px;opacity:0.5">No data — run diagnostics to populate</div>';
+        }
+
+        var loadingCls = summaryLoading && !data ? ' loading' : '';
+        return '<div class="summary-card' + (expanded ? ' expanded' : '') + loadingCls + '" onclick="toggleSummary(\'' + s.id + '\')">' +
+          '<div class="summary-head">' +
+            '<div class="summary-name"><span class="material-symbols-outlined" style="font-size:18px">' + s.icon + '</span> ' + s.name + '</div>' +
+            '<span class="rollup-badge ' + rollup + '">' + rollup.toUpperCase() + '</span>' +
+          '</div>' +
+          (counts.total > 0 ?
+            '<div class="summary-counts">' +
+              (counts.pass > 0 ? '<span class="cnt pass">✓ ' + counts.pass + '</span>' : '') +
+              (counts.warn > 0 ? '<span class="cnt warn">⚠ ' + counts.warn + '</span>' : '') +
+              (counts.fail > 0 ? '<span class="cnt fail">✗ ' + counts.fail + '</span>' : '') +
+            '</div>' : ''
+          ) +
+          (timestamp ? '<div class="summary-ts">Last run: ' + timestamp + '</div>' : '') +
+          '<div class="summary-details">' + detailsHtml + '</div>' +
+          '<div class="expand-hint">' + (expanded ? '▲ collapse' : '▼ expand details') + '</div>' +
+        '</div>';
+      }).join("");
+    }
+
+    function escHtml(s) {
+      return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    }
+
+    function toggleSummary(id) {
+      expandedSections[id] = !expandedSections[id];
+      renderSummary();
+    }
+
+    function renderDomains() {
+      document.getElementById("debugGrid").innerHTML = DOMAINS.map(function(d) {
+        var st = domainStatus[d.id] || "idle";
+        var tags = d.scripts.map(function(s){ return '<span class="script-tag">'+s+'</span>'; }).join("");
+        return '<div class="card" id="debug-card-' + d.id + '">' +
+          '<div class="card-head">' +
+            '<div class="card-title"><span class="material-symbols-outlined" style="font-size:16px">'+d.icon+'</span> '+d.name+'</div>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<div class="status-dot ' + st + '"></div>' +
+              '<button class="small-btn" onclick="runDebug(\''+d.id+'\')">Run</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card-desc">'+d.desc+'</div>' +
+          '<div class="card-playbook">'+d.playbook+'</div>' +
+          '<div class="card-scripts">'+tags+'</div>' +
+        '</div>';
+      }).join("");
+    }
+
+    function runDebug(id) {
+      var dom = DOMAINS.find(function(d) { return d.id === id; });
+      if (!dom) return;
+      domainStatus[id] = "running";
+      renderDomains();
+      appendLog("[" + ts() + "] Running " + dom.name);
+      appendLog("CLI: ./debug.sh " + id);
+
+      api("/api/debug/run", "POST", { mode: id })
+        .then(function(d) {
+          appendLog("[" + ts() + "] " + dom.name + ": Started (" + (d.cli || "./debug.sh " + id) + ")");
+          pollDebugJob(id, dom.name);
+        })
+        .catch(function() {
+          domainStatus[id] = "idle";
+          renderDomains();
+          appendLog("[" + ts() + "] " + dom.name + ": API not available — run via CLI: ./debug.sh " + id);
+        });
+    }
+
+    function pollDebugJob(id, name) {
+      var key = "debug:" + id;
+      var iv = setInterval(function() {
+        api("/api/status").then(function(d) {
+          var job = d.jobs && d.jobs[key];
+          if (!job) return;
+          if (job.status === "done") {
+            clearInterval(iv);
+            if (id === "all") {
+              DOMAINS.forEach(function(dom) { if (domainStatus[dom.id] === "running") domainStatus[dom.id] = "done"; });
+            } else {
+              domainStatus[id] = "done";
+            }
+            renderDomains();
+            appendLog("[" + ts() + "] " + name + ": DONE (exit " + job.exit_code + ")");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            loadSummary();
+          } else if (job.status === "error") {
+            clearInterval(iv);
+            if (id === "all") {
+              DOMAINS.forEach(function(dom) { if (domainStatus[dom.id] === "running") domainStatus[dom.id] = "error"; });
+            } else {
+              domainStatus[id] = "error";
+            }
+            renderDomains();
+            appendLog("[" + ts() + "] " + name + ": ERROR (exit " + job.exit_code + ")");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            loadSummary();
+          }
+        }).catch(function() {});
+      }, 3000);
+    }
+
+    function runAll() {
+      appendLog("[" + ts() + "] Running all diagnostics (" + DOMAINS.length + " domains)...");
+      appendLog("CLI: ./debug.sh all");
+      DOMAINS.forEach(function(dom) { domainStatus[dom.id] = "running"; });
+      renderDomains();
+      api("/api/debug/run", "POST", { mode: "all" })
+        .then(function(d) {
+          appendLog("[" + ts() + "] All diagnostics started (" + (d.cli || "./debug.sh all") + ")");
+          pollDebugJob("all", "All Diagnostics");
+        })
+        .catch(function() {
+          DOMAINS.forEach(function(dom) { domainStatus[dom.id] = "idle"; });
+          renderDomains();
+          appendLog("[" + ts() + "] API not available — run via CLI: ./debug.sh all");
+        });
+    }
+
+    function loadSummary() {
+      summaryLoading = true;
+      renderSummary();
+      api("/api/debug/summary").then(function(d) {
+        summaryLoading = false;
+        if (d.sections) {
+          summaryData = d.sections;
+        }
+        renderSummary();
+      }).catch(function() {
+        summaryLoading = false;
+        renderSummary();
+      });
+    }
+
+    renderSummary();
+    renderDomains();
+    loadSummary();
+    setInterval(function() {
+      var anyRunning = DOMAINS.some(function(d) { return domainStatus[d.id] === "running"; });
+      if (!anyRunning) loadSummary();
+    }, 30000);
+  </script>
+</body>
+</html>

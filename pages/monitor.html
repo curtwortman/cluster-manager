@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Monitor — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1200px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; }
+    .section-title { font-size:13px; font-weight:700; margin:18px 0 8px; display:flex; align-items:center; gap:6px; }
+    .toolbar { display:flex; gap:8px; }
+    .run-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .run-btn:hover { opacity:0.85; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px; margin-bottom:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; transition:border-color 0.2s; cursor:pointer; }
+    .card:hover { border-color:var(--accent); }
+    .card-title { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+    .card-desc { color:var(--muted); font-size:11px; line-height:1.4; }
+    .card-playbook { font-family:monospace; font-size:10px; color:var(--muted); opacity:0.7; margin-top:6px; }
+    .stats { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:14px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; text-align:center; }
+    .stat .label { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; }
+    .stat .value { font-size:18px; font-weight:700; margin-top:2px; }
+    .stat .icon { font-size:22px; color:var(--accent); margin-bottom:4px; }
+    .status-dot { display:inline-block; flex-shrink:0; }
+    .status-dot.idle { background:var(--muted); opacity:0.3; }
+    .status-dot.running { background:var(--warn); animation:pulse 1s infinite; }
+    .status-dot.done { background:var(--ok); }
+    .status-dot.error { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .log-panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:11px; line-height:1.6; max-height:250px; overflow-y:auto; white-space:pre-wrap; color:var(--muted); }
+    .log-panel:empty::before { content:'Click a monitor card to collect data.'; opacity:0.4; }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Cluster Monitor</div>
+      <div class="sub">Health monitoring, inventory, GPU status, IPMI sensors, and out-of-band telemetry</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runAll()">
+        <span class="material-symbols-outlined" style="font-size:14px">refresh</span> Refresh All
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()" style="background:transparent;border:1px solid var(--border);color:var(--text)">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+      <span id="lastUpdated" style="color:var(--muted);font-size:10px"></span>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="stats">
+      <div class="stat">
+        <div class="icon"><span class="material-symbols-outlined">dns</span></div>
+        <div class="label">Nodes Online</div><div class="value" id="statNodes">—</div>
+      </div>
+      <div class="stat">
+        <div class="icon"><span class="material-symbols-outlined">developer_board</span></div>
+        <div class="label">GPUs Detected</div><div class="value" id="statGPUs">—</div>
+      </div>
+      <div class="stat">
+        <div class="icon"><span class="material-symbols-outlined">thermostat</span></div>
+        <div class="label">Avg GPU Temp</div><div class="value" id="statTemp">—</div>
+      </div>
+      <div class="stat">
+        <div class="icon"><span class="material-symbols-outlined">router</span></div>
+        <div class="label">NICs Up</div><div class="value" id="statNICs">—</div>
+      </div>
+      <div class="stat">
+        <div class="icon"><span class="material-symbols-outlined">bolt</span></div>
+        <div class="label">Total Power</div><div class="value" id="statPower">—</div>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">monitoring</span> Monitor Sources
+    </div>
+    <div class="grid" id="monitorGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Collection Output
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+  </div>
+
+  <script>
+    var MONITORS = [
+      { id:"sys",    name:"System Inventory",  icon:"dns",              desc:"Hostname, OS, kernel, CPU, memory, disk usage across all nodes",       playbook:"playbooks/monitor/sys_info.yaml" },
+      { id:"gpu",    name:"GPU Status",        icon:"developer_board",  desc:"GPU device list, utilization, temperature, VRAM, PCIe bandwidth",     playbook:"playbooks/monitor/gpu_info.yaml" },
+      { id:"ipmi",   name:"IPMI Sensors",      icon:"thermostat",       desc:"Hardware sensors — temperatures, voltages, fan speeds via IPMI",       playbook:"playbooks/monitor/ipmi_info.yaml" },
+      { id:"net",    name:"NIC Status",        icon:"router",           desc:"NIC link state, speed, firmware, RDMA readiness per node",             playbook:"playbooks/network/nic_info.yaml" },
+      { id:"switch", name:"Switch Status",     icon:"switch",           desc:"Switch port health, BGP state, LLDP neighbors, error counters",       playbook:"playbooks/network/switch_info.yaml" },
+      { id:"redfish",name:"Redfish / BMC",     icon:"cloud",            desc:"Out-of-band data — power consumption, fan mode, event logs via Redfish", playbook:"playbooks/monitor/redfish_info.yaml" },
+      { id:"bios",   name:"BIOS Compare",      icon:"settings",         desc:"Compare BIOS settings across nodes against golden reference",          playbook:"scripts/monitor/compare_bios.py" },
+      { id:"logs",   name:"Event Logs",        icon:"description",      desc:"Collect and aggregate system, BMC, and Redfish event logs",            playbook:"playbooks/monitor/redfish_all_logs.yaml" }
+    ];
+
+    var monitorStatus = {};
+    var monitorResults = {};
+    MONITORS.forEach(function(m) { monitorStatus[m.id] = "idle"; });
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function setLastUpdated() {
+      document.getElementById("lastUpdated").textContent = "Updated " + ts();
+    }
+
+    function renderMonitors() {
+      document.getElementById("monitorGrid").innerHTML = MONITORS.map(function(m) {
+        var st = monitorStatus[m.id] || "idle";
+        var result = monitorResults[m.id] || "";
+        return '<div class="card" id="mon-card-' + m.id + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+            '<div class="card-title"><span class="material-symbols-outlined" style="font-size:16px">'+m.icon+'</span> '+m.name+'</div>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<div class="status-dot ' + st + '" style="width:8px;height:8px;border-radius:50%"></div>' +
+              '<button class="small-btn" onclick="runMonitor(\''+m.id+'\')" '+(st==="running"?"disabled":"")+'>' +
+                '<span class="material-symbols-outlined" style="font-size:12px">refresh</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card-desc">'+m.desc+'</div>' +
+          '<div class="card-playbook">'+m.playbook+'</div>' +
+          (result ? '<div style="margin-top:8px;font-size:10px;color:var(--ok);border-top:1px solid var(--border);padding-top:6px">' + result + '</div>' : '') +
+        '</div>';
+      }).join("");
+    }
+
+    function runMonitor(id) {
+      var mon = MONITORS.find(function(m) { return m.id === id; });
+      if (!mon || monitorStatus[id] === "running") return;
+      monitorStatus[id] = "running";
+      renderMonitors();
+      appendLog("[" + ts() + "] Collecting " + mon.name + " → " + mon.playbook);
+
+      api("/api/monitor/run", "POST", { mode: id })
+        .then(function(d) {
+          appendLog("[" + ts() + "] " + mon.name + ": Started (" + (d.cli || "./monitor.sh " + id) + ")");
+          pollMonitorJob(id, mon.name);
+        })
+        .catch(function() {
+          monitorStatus[id] = "idle";
+          renderMonitors();
+          appendLog("[" + ts() + "] " + mon.name + ": API not available — run via CLI: ./monitor.sh " + id);
+        });
+    }
+
+    function pollMonitorJob(id, name) {
+      var key = "monitor:" + id;
+      var iv = setInterval(function() {
+        api("/api/status").then(function(d) {
+          var job = d.jobs && d.jobs[key];
+          if (!job) return;
+          if (job.status === "done") {
+            clearInterval(iv);
+            if (id === "all") {
+              MONITORS.forEach(function(m) {
+                if (monitorStatus[m.id] === "running") {
+                  monitorStatus[m.id] = "done";
+                  monitorResults[m.id] = "✓ Collected at " + ts();
+                }
+              });
+            } else {
+              monitorStatus[id] = "done";
+              monitorResults[id] = "✓ Collected at " + ts();
+            }
+            renderMonitors();
+            appendLog("[" + ts() + "] " + name + ": DONE");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            refreshStats();
+            setLastUpdated();
+          } else if (job.status === "error") {
+            clearInterval(iv);
+            if (id === "all") {
+              MONITORS.forEach(function(m) {
+                if (monitorStatus[m.id] === "running") {
+                  monitorStatus[m.id] = "error";
+                  monitorResults[m.id] = "✗ Failed at " + ts();
+                }
+              });
+            } else {
+              monitorStatus[id] = "error";
+              monitorResults[id] = "✗ Failed at " + ts();
+            }
+            renderMonitors();
+            appendLog("[" + ts() + "] " + name + ": ERROR");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+          }
+        }).catch(function() {});
+      }, 3000);
+    }
+
+    function runAll() {
+      appendLog("[" + ts() + "] Refreshing all monitors (" + MONITORS.length + " sources)...");
+      appendLog("CLI: ./monitor.sh all");
+      MONITORS.forEach(function(m) { monitorStatus[m.id] = "running"; });
+      renderMonitors();
+      api("/api/monitor/run", "POST", { mode: "all" })
+        .then(function(d) {
+          appendLog("[" + ts() + "] All monitors started (" + (d.cli || "./monitor.sh all") + ")");
+          pollMonitorJob("all", "All Monitors");
+        })
+        .catch(function() {
+          MONITORS.forEach(function(m) { monitorStatus[m.id] = "idle"; });
+          renderMonitors();
+          appendLog("[" + ts() + "] API not available — run via CLI: ./monitor.sh all");
+        });
+    }
+
+    function refreshStats() {
+      api("/api/inventory").then(function(d) {
+        document.getElementById("statNodes").textContent = d.node_servers ? d.node_servers.length : "—";
+        document.getElementById("statNICs").textContent = d.node_servers ? (d.node_servers.length * 8) : "—";
+      }).catch(function() {});
+
+      api("/api/results/monitor").then(function(d) {
+        if (d.data) {
+          if (d.data.gpu_count) document.getElementById("statGPUs").textContent = d.data.gpu_count;
+          if (d.data.avg_temp) document.getElementById("statTemp").textContent = d.data.avg_temp + "°C";
+          if (d.data.total_power) document.getElementById("statPower").textContent = d.data.total_power + " W";
+        }
+        if (d.files && d.files.length > 0) {
+          var done = MONITORS.filter(function(m) { return monitorStatus[m.id] === "done"; }).length;
+          if (done === 0) {
+            document.getElementById("statGPUs").textContent = d.files.length + " files";
+          }
+        }
+      }).catch(function() {});
+    }
+
+    renderMonitors();
+    refreshStats();
+  </script>
+</body>
+</html>

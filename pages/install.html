@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Install — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14);
+      --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231);
+      --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb);
+      --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244);
+      --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1200px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; margin-top:2px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:10px; margin-bottom:14px; }
+    .phase-card {
+      background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px;
+      display:flex; flex-direction:column; gap:8px; transition:border-color 0.2s;
+    }
+    .phase-card:hover { border-color:var(--accent); }
+    .phase-head { display:flex; justify-content:space-between; align-items:center; }
+    .phase-name { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; }
+    .phase-desc { color:var(--muted); font-size:11px; line-height:1.4; }
+    .phase-playbook { font-family:monospace; font-size:10px; color:var(--muted); opacity:0.7; }
+    .status-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+    .status-dot.idle { background:var(--muted); opacity:0.3; }
+    .status-dot.running { background:var(--warn); animation:pulse 1s infinite; }
+    .status-dot.done { background:var(--ok); }
+    .status-dot.error { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .run-btn {
+      background:var(--accent); color:#000; border:none; border-radius:6px;
+      padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer;
+      display:inline-flex; align-items:center; gap:4px;
+    }
+    .run-btn:hover { opacity:0.85; }
+    .run-btn.secondary { background:transparent; border:1px solid var(--border); color:var(--text); }
+    .run-btn.secondary:hover { border-color:var(--accent); }
+    .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .log-panel {
+      background:var(--card); border:1px solid var(--border); border-radius:10px;
+      padding:12px; font-family:monospace; font-size:11px; line-height:1.6;
+      max-height:300px; overflow-y:auto; white-space:pre-wrap; color:var(--muted);
+    }
+    .log-panel:empty::before { content:'No output yet. Run a phase to see logs here.'; opacity:0.4; }
+    .section-title { font-size:13px; font-weight:700; margin:14px 0 8px; display:flex; align-items:center; gap:6px; }
+    .inventory-bar {
+      background:var(--panel); border:1px solid var(--border); border-radius:10px;
+      padding:10px 14px; display:flex; gap:20px; align-items:center; margin-bottom:14px;
+    }
+    .inv-item { display:flex; align-items:center; gap:6px; }
+    .inv-label { color:var(--muted); font-size:11px; }
+    .inv-value { font-weight:700; font-size:13px; }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Install Manager</div>
+      <div class="sub">Full-stack deployment — BIOS, OS, ROCm, AI-NIC, networking, tuning</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runAll()">
+        <span class="material-symbols-outlined" style="font-size:14px">play_arrow</span> Run All
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+      <span id="phaseCounter" style="color:var(--muted);font-size:11px"></span>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="inventory-bar">
+      <div class="inv-item">
+        <span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">dns</span>
+        <div><div class="inv-label">Inventory</div><div class="inv-value" id="invTarget">config/inventory.ini</div></div>
+      </div>
+      <div class="inv-item">
+        <span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">memory</span>
+        <div><div class="inv-label">Nodes</div><div class="inv-value" id="invNodes">—</div></div>
+      </div>
+      <div class="inv-item">
+        <span class="material-symbols-outlined" style="font-size:16px;color:var(--accent)">router</span>
+        <div><div class="inv-label">Switches</div><div class="inv-value" id="invSwitches">—</div></div>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">build</span> Deployment Phases
+    </div>
+    <div class="grid" id="phaseGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Output Log
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+  </div>
+
+  <script>
+    var PHASES = [
+      { id:"update",     name:"System Update",    icon:"system_update",     desc:"apt update/upgrade across all nodes",                playbook:"playbooks/install/update_upgrade.yaml" },
+      { id:"grub",       name:"GRUB Config",      icon:"settings",          desc:"IOMMU, hugepages, PCIe tuning in GRUB",             playbook:"playbooks/install/grub_update.yaml" },
+      { id:"packages",   name:"Packages",         icon:"inventory_2",       desc:"Essential system packages and dependencies",         playbook:"playbooks/install/packages_install.yaml" },
+      { id:"server",     name:"Server Setup",     icon:"dns",               desc:"Hostname, DNS, NTP, and system-level config",        playbook:"playbooks/install/server_setup.yaml" },
+      { id:"nvme",       name:"NVMe Config",      icon:"storage",           desc:"NVMe RAID and filesystem configuration",             playbook:"playbooks/install/nvme_config.yaml" },
+      { id:"user",       name:"User Setup",       icon:"person_add",        desc:"User accounts, SSH keys, and sudoers",               playbook:"playbooks/install/user_setup.yaml" },
+      { id:"rocm",       name:"ROCm Stack",       icon:"memory",            desc:"AMD ROCm driver and runtime installation",           playbook:"playbooks/install/rocm_install.yaml" },
+      { id:"networking", name:"Networking Stack",  icon:"cable",             desc:"Build UCX, OpenMPI, and RCCL from source",           playbook:"playbooks/network/networking_install.yaml" },
+      { id:"ainic",      name:"AI-NIC Drivers",   icon:"router",            desc:"Pollara AI-NIC driver and firmware upgrade",         playbook:"playbooks/install/ainic_upgrade.yaml" },
+      { id:"metrics",    name:"Metrics Exporters", icon:"monitoring",       desc:"Prometheus exporters for GPU, NIC, and node",        playbook:"playbooks/install/metrics_install.yaml" },
+      { id:"perf",       name:"Performance Tuning",icon:"speed",            desc:"CPU governor, NUMA, IRQ affinity tuning",            playbook:"playbooks/install/perf_config.yaml" },
+      { id:"rap",        name:"RAP Service",       icon:"shield",           desc:"RDMA Auto-Provisioning: ACS, QoS, PFC, DCQCN",      playbook:"playbooks/install/rap_install.yaml" }
+    ];
+
+    var phaseStatus = {};
+    PHASES.forEach(function(p){ phaseStatus[p.id] = "idle"; });
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function renderPhases() {
+      var grid = document.getElementById("phaseGrid");
+      grid.innerHTML = PHASES.map(function(p) {
+        var st = phaseStatus[p.id];
+        return '<div class="phase-card" id="card-'+p.id+'">' +
+          '<div class="phase-head">' +
+            '<div class="phase-name"><span class="material-symbols-outlined" style="font-size:16px">'+p.icon+'</span> '+p.name+'</div>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<div class="status-dot '+st+'"></div>' +
+              '<button class="run-btn" onclick="runPhase(\''+p.id+'\')" '+(st==="running"?"disabled":"")+
+              '><span class="material-symbols-outlined" style="font-size:12px">play_arrow</span></button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="phase-desc">'+p.desc+'</div>' +
+          '<div class="phase-playbook">'+p.playbook+'</div>' +
+        '</div>';
+      }).join("");
+      updateCounter();
+    }
+
+    function updateCounter() {
+      var done = PHASES.filter(function(p){ return phaseStatus[p.id] === "done"; }).length;
+      var errs = PHASES.filter(function(p){ return phaseStatus[p.id] === "error"; }).length;
+      var running = PHASES.filter(function(p){ return phaseStatus[p.id] === "running"; }).length;
+      var parts = [];
+      if (done > 0) parts.push(done + " done");
+      if (running > 0) parts.push(running + " running");
+      if (errs > 0) parts.push(errs + " failed");
+      document.getElementById("phaseCounter").textContent = parts.length ? parts.join(" · ") + " / " + PHASES.length + " phases" : "";
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function runPhase(id) {
+      var phase = PHASES.find(function(p){ return p.id === id; });
+      if (!phase || phaseStatus[id] === "running") return;
+      phaseStatus[id] = "running";
+      renderPhases();
+      appendLog("[" + ts() + "] Running " + phase.name + " → ansible-playbook " + phase.playbook);
+
+      return api("/api/install/run", "POST", { phase: id })
+        .then(function(d) {
+          appendLog("[" + ts() + "] " + phase.name + ": Started (" + (d.cli || "./install.sh " + id) + ")");
+          return pollPhaseJob(id, phase.name);
+        })
+        .catch(function() {
+          phaseStatus[id] = "idle";
+          appendLog("[" + ts() + "] " + phase.name + ": API not available — run via CLI: ./install.sh " + id);
+          renderPhases();
+        });
+    }
+
+    function pollPhaseJob(id, name) {
+      return new Promise(function(resolve) {
+        var key = "install:" + id;
+        var iv = setInterval(function() {
+          api("/api/status").then(function(d) {
+            var job = d.jobs && d.jobs[key];
+            if (!job) return;
+            if (job.status === "done") {
+              clearInterval(iv);
+              phaseStatus[id] = "done";
+              appendLog("[" + ts() + "] " + name + ": DONE (exit " + job.exit_code + ")");
+              if (job.output) appendLog(job.output.substring(0, 1500));
+              renderPhases();
+              resolve("done");
+            } else if (job.status === "error") {
+              clearInterval(iv);
+              phaseStatus[id] = "error";
+              appendLog("[" + ts() + "] " + name + ": ERROR (exit " + job.exit_code + ")");
+              if (job.output) appendLog(job.output.substring(0, 1500));
+              renderPhases();
+              resolve("error");
+            }
+          }).catch(function() {});
+        }, 3000);
+      });
+    }
+
+    function runAll() {
+      appendLog("[" + ts() + "] Starting full install sequence (" + PHASES.length + " phases)...");
+      appendLog("CLI equivalent: ./install.sh all");
+      var ids = PHASES.map(function(p){ return p.id; });
+      var chain = Promise.resolve();
+      ids.forEach(function(id) {
+        chain = chain.then(function() { return runPhase(id); });
+      });
+      chain.then(function() {
+        var failed = PHASES.filter(function(p){ return phaseStatus[p.id] === "error"; }).length;
+        if (failed > 0) {
+          appendLog("[" + ts() + "] Install sequence complete with " + failed + " failure(s).");
+        } else {
+          appendLog("[" + ts() + "] Full install sequence complete — all phases passed.");
+        }
+      });
+    }
+
+    function loadInventory() {
+      api("/api/inventory").then(function(d) {
+        document.getElementById("invNodes").textContent = d.node_servers ? d.node_servers.length : "—";
+        document.getElementById("invSwitches").textContent = d.switch_servers ? d.switch_servers.length : "—";
+        if (d.file) document.getElementById("invTarget").textContent = d.file;
+      }).catch(function() {});
+    }
+
+    function pollStatus() {
+      api("/api/install/status").then(function(d) {
+        if (!d.phases) return;
+        var changed = false;
+        Object.keys(d.phases).forEach(function(key) {
+          var id = key.split(":")[1];
+          if (id && d.phases[key].status) {
+            var st = d.phases[key].status;
+            if ((st === "done" || st === "error" || st === "running") && phaseStatus[id] !== st) {
+              phaseStatus[id] = st;
+              changed = true;
+            }
+          }
+        });
+        if (changed) renderPhases();
+      }).catch(function() {});
+    }
+
+    renderPhases();
+    appendLog("Install Manager ready. Select a phase or click Run All.");
+    appendLog("CLI equivalent: ./install.sh [update|grub|packages|server|nvme|user|rocm|networking|ainic|metrics|perf|rap|all]");
+    loadInventory();
+    setInterval(pollStatus, 5000);
+  </script>
+</body>
+</html>

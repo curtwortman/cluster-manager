@@ -74,3 +74,76 @@ Performs deep-dive logic to validate configuration against golden rules.
   - **PCIe Link Degradation**: Check `nic_debug.yaml` logs for link width/speed downgrades (e.g., x8 instead of x16).
   - **RDMA Connection Issues**: Check `ainic_debug.yaml` output for `GID` table errors or QP state issues.
   - **Packet Loss**: Correlate `switch_metrics.yaml` drop counters with application performance drops.
+
+---
+
+## GUI Requirements — Debug Summary Status
+
+The Debug tab (`pages/debug.html`) SHALL provide an **elegant summary status view** for the four core diagnostic sections (CPU, GPU, NIC, Switch), surfacing test outcomes and details derived from the summary report logs produced by the debug playbooks.
+
+### Purpose
+
+- Give operators a single-pane view of diagnostic health across CPU, GPU, NIC, and Switch without opening logs.
+- Display rollup status (PASS / WARN / FAIL / SKIP) per section and, on demand, the **test details** from the summary report (the same lines that appear in consolidated summary logs).
+
+### Four-Section Summary
+
+| Section | Playbook / Source | Summary Data |
+| :--- | :--- | :--- |
+| **CPU** | `playbooks/debug/cpu_debug.yaml` | `cpu_debug_summary` (or equivalent) — list of lines like `Phase N: <check>: PASS/WARN/FAIL - ...` |
+| **GPU** | `playbooks/debug/gpu_debug.yaml` | `gpu_debug_summary` — phase/check lines with PASS/WARN/FAIL |
+| **NIC** | `playbooks/debug/nic_debug.yaml` | `nic_debug_summary` — phase/check lines with PASS/WARN/FAIL |
+| **Switch** | `playbooks/debug/switch_debug.yaml` | Per-host JSON: `results/switch_debug/<host>/switch_debug_summary.<timestamp>.json` with `all_checks`, `failed_checks`, `warning_checks`, `has_failures`, `has_warnings` |
+
+Where playbooks do not yet write a summary JSON file, the GUI MAY consume the **detail log** (e.g. `*_debug_details.<timestamp>.log`) and parse lines matching `^(PASS|WARN|FAIL|SKIP) - .*` to build the list of test details.
+
+### Status Display Requirements
+
+1. **Section cards (4)**  
+   One card per section: CPU, GPU, NIC, Switch. Each card SHALL show:
+   - **Rollup status**: One of `PASS` (green), `WARN` (amber), `FAIL` (red), `SKIP` (muted), or `Not run` (neutral), derived from the presence of FAIL/WARN in that section’s summary.
+   - **Counts** (when available): e.g. `PASS: n | WARN: n | FAIL: n`.
+   - **Last run** (optional): Timestamp of the summary/log used (e.g. from JSON `timestamp` or log filename).
+
+2. **Test details from summary report**  
+   Each section card SHALL expose the **test details** from the summary report:
+   - Either inline (expandable list under the card) or in a side panel/modal.
+   - Each line SHALL be displayed as written in the summary (e.g. `Phase 1: Optical Health: PASS`, `Phase 2: BGP Sessions: WARN - ...`).
+   - **Visual encoding**: Prefix or badge by outcome — green for PASS, amber for WARN, red for FAIL, muted for SKIP — so the list is scannable.
+
+3. **Elegance and consistency**  
+   - Use the existing dashboard theming (e.g. `--ui-*` / skin variables, Material Symbols where applicable).
+   - Typography and spacing consistent with other tabs (e.g. Test tab status badges, Monitor grid).
+   - No clutter: default to rollup + counts; details on expand or “View details” action.
+
+4. **Data source and API**  
+   - Summary data SHALL be read from the **results** directory (or from an API that serves the same). Path pattern: `results/<section>_debug/` (e.g. `results/switch_debug/<host>/switch_debug_summary.<timestamp>.json`).
+   - If the dashboard is served with an API, a single endpoint (e.g. `GET /api/debug/summary`) MAY aggregate the latest summary JSONs for CPU, GPU, NIC, and Switch and return a unified payload for the four sections; the GUI then consumes this endpoint for the status view and test details.
+
+### Example Payload (for Switch, from existing playbook)
+
+The switch playbook already writes per-host JSON in this form; the GUI (or API) can use it as a reference for structure and naming:
+
+```json
+{
+  "hostname": "switch01",
+  "timestamp": "20260315_143022",
+  "detail_log": "/path/to/results/switch_debug/switch01/switch_debug_details.20260315_143022.log",
+  "has_failures": false,
+  "has_warnings": true,
+  "all_checks": [
+    "Phase 1: Reload Reason: ...",
+    "Phase 1: Optical Health: PASS",
+    "Phase 2: BGP Sessions: WARN - ..."
+  ],
+  "failed_checks": [],
+  "warning_checks": ["Phase 2: BGP Sessions: WARN - ..."]
+}
+```
+
+CPU, GPU, and NIC summaries SHALL follow the same conceptual shape (list of check strings, PASS/WARN/FAIL/SKIP derivable from each line) so the GUI can render all four sections with one consistent component.
+
+### Out of Scope (for this requirement)
+
+- Fabric and RCCL diagnostics may remain as separate actions/cards without mandatory inclusion in the four-section summary status.
+- Actual implementation of the API or file reader is left to the codebase; this section defines only the GUI requirements and the data semantics from summary report logs.

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Network — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1200px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; }
+    .section-title { font-size:13px; font-weight:700; margin:14px 0 8px; display:flex; align-items:center; gap:6px; }
+    .toolbar { display:flex; gap:8px; }
+    .run-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .run-btn:hover { opacity:0.85; }
+    .run-btn.secondary { background:transparent; border:1px solid var(--border); color:var(--text); }
+    .run-btn.secondary:hover { border-color:var(--accent); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px; margin-bottom:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }
+    .card-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+    .card-title { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; }
+    .card-desc { color:var(--muted); font-size:11px; line-height:1.4; }
+    .card-playbook { font-family:monospace; font-size:10px; color:var(--muted); opacity:0.7; margin-top:6px; }
+    .mode-tabs { display:flex; gap:4px; margin-bottom:14px; }
+    .mode-tab { background:var(--card); border:1px solid var(--border); border-radius:6px; padding:6px 12px; font-size:11px; cursor:pointer; color:var(--muted); font-weight:600; }
+    .mode-tab:hover { border-color:var(--accent); color:var(--text); }
+    .mode-tab.active { background:var(--accent); color:#000; border-color:var(--accent); }
+    .mode-content { display:none; }
+    .mode-content.active { display:block; }
+    .status-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; display:inline-block; }
+    .status-dot.idle { background:var(--muted); opacity:0.3; }
+    .status-dot.running { background:var(--warn); animation:pulse 1s infinite; }
+    .status-dot.done { background:var(--ok); }
+    .status-dot.error { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .small-btn { background:transparent; border:1px solid var(--border); color:var(--text); border-radius:6px; padding:4px 8px; font-size:10px; font-weight:600; cursor:pointer; }
+    .small-btn:hover { border-color:var(--accent); }
+    .log-panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:11px; line-height:1.6; max-height:250px; overflow-y:auto; white-space:pre-wrap; color:var(--muted); }
+    .log-panel:empty::before { content:'Run a mode to see output.'; opacity:0.4; }
+    .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:14px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; }
+    .stat .label { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; }
+    .stat .value { font-size:18px; font-weight:700; margin-top:2px; }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Network Manager</div>
+      <div class="sub">Fabric management, switch configuration, RDMA tuning</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runMode(activeMode)">
+        <span class="material-symbols-outlined" style="font-size:14px">play_arrow</span> Run Mode
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="stats">
+      <div class="stat"><div class="label">NICs Detected</div><div class="value" id="statNics">—</div></div>
+      <div class="stat"><div class="label">Switches</div><div class="value" id="statSwitches">—</div></div>
+      <div class="stat"><div class="label">RDMA Status</div><div class="value" id="statRdma">—</div></div>
+      <div class="stat"><div class="label">Fabric Health</div><div class="value" id="statFabric">—</div></div>
+    </div>
+
+    <div class="mode-tabs">
+      <button class="mode-tab active" data-mode="info" onclick="switchMode('info')">Info</button>
+      <button class="mode-tab" data-mode="discovery" onclick="switchMode('discovery')">Discovery</button>
+      <button class="mode-tab" data-mode="config" onclick="switchMode('config')">Config</button>
+      <button class="mode-tab" data-mode="metrics" onclick="switchMode('metrics')">Metrics</button>
+      <button class="mode-tab" data-mode="debug" onclick="switchMode('debug')">Debug</button>
+    </div>
+
+    <div id="modeContent"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Output
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+  </div>
+
+  <script>
+    var MODES = {
+      info: {
+        label: "Info",
+        cards: [
+          { id:"nic_info",    icon:"router",  name:"NIC Information",    desc:"Gather NIC details, firmware versions, link state, and MAC addresses across all nodes.", playbook:"playbooks/network/nic_info.yaml" },
+          { id:"switch_info", icon:"switch",   name:"Switch Information", desc:"Collect switch model, firmware, port status, and LLDP neighbor data.",                   playbook:"playbooks/network/switch_info.yaml" }
+        ]
+      },
+      discovery: {
+        label: "Discovery",
+        cards: [
+          { id:"fabric_disc", icon:"hub", name:"Fabric Discovery", desc:"Automated fabric topology detection — discovers LLDP neighbors, maps host-to-switch and switch-to-switch connections, identifies multi-rail topology.", playbook:"playbooks/network/fabric_discovery.yaml → scripts/network/fabric_discovery.py" }
+        ]
+      },
+      config: {
+        label: "Config",
+        cards: [
+          { id:"switch_config",  icon:"tune",    name:"Switch Configuration", desc:"Generate and apply SONiC switch configurations from YAML spec. Includes VLANs, BGP, QoS, and PFC settings.", playbook:"playbooks/network/switch_config.yaml → scripts/network/switch_config.py" },
+          { id:"config_compare", icon:"compare", name:"Config Compare",       desc:"Compare running switch configuration against golden reference to detect drift.",                              playbook:"scripts/network/switch_compare.py" }
+        ]
+      },
+      metrics: {
+        label: "Metrics",
+        cards: [
+          { id:"switch_metrics", icon:"monitoring", name:"Switch Metrics", desc:"Collect port counters, error rates, throughput, and transceiver telemetry from all switches.", playbook:"playbooks/network/switch_metrics.yaml" }
+        ]
+      },
+      debug: {
+        label: "Debug",
+        cards: [
+          { id:"nic_debug",    icon:"bug_report", name:"NIC Debug",    desc:"Deep NIC diagnostics — driver state, RDMA counters, PCIe link, carrier check.",      playbook:"playbooks/debug/nic_debug.yaml" },
+          { id:"switch_debug", icon:"bug_report", name:"Switch Debug", desc:"Switch-level diagnostics — port errors, BGP state, route tables.", playbook:"playbooks/debug/switch_debug.yaml" }
+        ]
+      }
+    };
+
+    var activeMode = "info";
+    var modeStatus = { info:"idle", discovery:"idle", config:"idle", metrics:"idle", debug:"idle" };
+    var cardStatus = {};
+    Object.keys(MODES).forEach(function(m) {
+      MODES[m].cards.forEach(function(c) { cardStatus[c.id] = "idle"; });
+    });
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function renderModeContent() {
+      var mode = MODES[activeMode];
+      if (!mode) return;
+      document.getElementById("modeContent").innerHTML =
+        '<div class="grid">' +
+        mode.cards.map(function(c) {
+          var st = cardStatus[c.id] || "idle";
+          return '<div class="card">' +
+            '<div class="card-head">' +
+              '<div class="card-title"><span class="material-symbols-outlined" style="font-size:16px">' + c.icon + '</span> ' + c.name + '</div>' +
+              '<div style="display:flex;align-items:center;gap:6px">' +
+                '<div class="status-dot ' + st + '"></div>' +
+                '<button class="small-btn" onclick="runCard(\'' + c.id + '\')" ' + (st==="running"?"disabled":"") + '>Run</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="card-desc">' + c.desc + '</div>' +
+            '<div class="card-playbook">' + c.playbook + '</div>' +
+          '</div>';
+        }).join("") +
+        '</div>';
+    }
+
+    function switchMode(mode) {
+      activeMode = mode;
+      document.querySelectorAll(".mode-tab").forEach(function(t) {
+        t.classList.toggle("active", t.getAttribute("data-mode") === mode);
+      });
+      renderModeContent();
+    }
+
+    function runCard(cardId) {
+      if (cardStatus[cardId] === "running") return;
+      cardStatus[cardId] = "running";
+      renderModeContent();
+      appendLog("[" + ts() + "] Running " + cardId + " via network.sh " + activeMode);
+      runMode(activeMode);
+    }
+
+    function runMode(mode) {
+      modeStatus[mode] = "running";
+      updateModeIndicators();
+      appendLog("[" + ts() + "] Running network.sh " + mode + " ...");
+      appendLog("CLI: ./network.sh " + mode);
+
+      api("/api/network/run", "POST", { mode: mode })
+        .then(function(d) {
+          appendLog("[" + ts() + "] " + mode + ": Started (" + (d.cli || "./network.sh " + mode) + ")");
+          pollJob("network", mode);
+        })
+        .catch(function() {
+          modeStatus[mode] = "idle";
+          MODES[mode].cards.forEach(function(c) { cardStatus[c.id] = "idle"; });
+          updateModeIndicators();
+          renderModeContent();
+          appendLog("[" + ts() + "] " + mode + ": API not available — run via CLI: ./network.sh " + mode);
+        });
+    }
+
+    function pollJob(domain, mode) {
+      var key = domain + ":" + mode;
+      var iv = setInterval(function() {
+        api("/api/status").then(function(d) {
+          var job = d.jobs && d.jobs[key];
+          if (!job) return;
+          if (job.status === "done") {
+            clearInterval(iv);
+            modeStatus[mode] = "done";
+            MODES[mode].cards.forEach(function(c) { cardStatus[c.id] = "done"; });
+            updateModeIndicators();
+            renderModeContent();
+            appendLog("[" + ts() + "] " + mode + ": DONE (exit " + job.exit_code + ")");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            refreshStats();
+          } else if (job.status === "error") {
+            clearInterval(iv);
+            modeStatus[mode] = "error";
+            MODES[mode].cards.forEach(function(c) { cardStatus[c.id] = "error"; });
+            updateModeIndicators();
+            renderModeContent();
+            appendLog("[" + ts() + "] " + mode + ": ERROR (exit " + job.exit_code + ")");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+          }
+        }).catch(function() {});
+      }, 3000);
+    }
+
+    function updateModeIndicators() {
+      document.querySelectorAll(".mode-tab").forEach(function(t) {
+        var m = t.getAttribute("data-mode");
+        var dot = t.querySelector(".status-dot");
+        if (!dot) {
+          dot = document.createElement("span");
+          dot.className = "status-dot";
+          dot.style.marginLeft = "4px";
+          t.appendChild(dot);
+        }
+        dot.className = "status-dot " + (modeStatus[m] || "idle");
+      });
+    }
+
+    function refreshStats() {
+      api("/api/inventory").then(function(d) {
+        document.getElementById("statNics").textContent = d.node_servers ? (d.node_servers.length * 8) : "—";
+        document.getElementById("statSwitches").textContent = d.switch_servers ? d.switch_servers.length : "—";
+      }).catch(function() {});
+
+      api("/api/results/networking").then(function(d) {
+        if (d.data) {
+          document.getElementById("statRdma").textContent = "Active";
+          document.getElementById("statFabric").textContent = d.files && d.files.length > 0 ? "Collected" : "—";
+        }
+      }).catch(function() {});
+    }
+
+    updateModeIndicators();
+    renderModeContent();
+    refreshStats();
+  </script>
+</body>
+</html>

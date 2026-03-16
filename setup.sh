@@ -94,15 +94,51 @@ EOF
 fi
 
 if [ ! -L config/inventory.ini ]; then
-    ln -s config/local-inventory.ini inventory.ini
-    ln -s config/local-inventory.ini config/inventory.ini
+    ln -s ${WORKDIR}/config/local-inventory.ini ${WORKDIR}/config/inventory.ini
 fi
 
 echo "Inventory generated at config/inventory.ini"
 
 echo "========================================"
+echo "Start Dashboard Server..."
+DASHBOARD_PORT="${DASHBOARD_PORT:-8686}"
+DASHBOARD_LOG="/tmp/${PROJECT}-dashboard.log"
+
+echo "Stopping any existing server on port ${DASHBOARD_PORT}..."
+fuser -k ${DASHBOARD_PORT}/tcp 2>/dev/null || true
+sleep 1
+pkill -f "scaleout_api" 2>/dev/null || true
+sleep 1
+
+echo "Starting HTTP Server (Port ${DASHBOARD_PORT}) in background..."
+nohup ./${VENV}/bin/python3 scripts/scaleout_api.py \
+  --host 0.0.0.0 \
+  --port "$DASHBOARD_PORT" \
+  --repo-root . \
+  > "$DASHBOARD_LOG" 2>&1 &
+DASHBOARD_PID=$!
+
+echo "Waiting for server to initialize..."
+MAX_RETRIES=10
+COUNT=0
+while [ $COUNT -lt $MAX_RETRIES ]; do
+    if curl -s "http://localhost:${DASHBOARD_PORT}/api/health" > /dev/null 2>&1; then
+        echo -e "\033[92m✔ Dashboard is UP at http://localhost:${DASHBOARD_PORT}/dashboard\033[0m"
+        break
+    fi
+    sleep 1
+    COUNT=$((COUNT + 1))
+done
+
+if [ $COUNT -eq $MAX_RETRIES ]; then
+    echo -e "\033[91m✖ Dashboard failed to start. Check ${DASHBOARD_LOG}\033[0m"
+fi
+
+echo "========================================"
 echo "Checking Installation"
 ansible --version
 python3 -V
+pip check
 
 echo "Environment setup completed."
+echo "========================================"

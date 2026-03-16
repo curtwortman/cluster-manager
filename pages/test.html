@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Test — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1200px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; }
+    .section-title { font-size:13px; font-weight:700; margin:18px 0 8px; display:flex; align-items:center; gap:6px; }
+    .toolbar { display:flex; gap:8px; }
+    .run-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .run-btn:hover { opacity:0.85; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:10px; margin-bottom:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; transition:border-color 0.2s; }
+    .card:hover { border-color:var(--accent); }
+    .card-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+    .card-title { font-weight:700; font-size:13px; display:flex; align-items:center; gap:6px; }
+    .card-desc { color:var(--muted); font-size:11px; line-height:1.4; }
+    .card-playbook { font-family:monospace; font-size:10px; color:var(--muted); opacity:0.7; margin-top:6px; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:10px; font-weight:700; }
+    .badge-health { background:rgba(34,197,94,0.15); color:var(--ok); border:1px solid rgba(34,197,94,0.3); }
+    .badge-bench { background:rgba(56,189,248,0.15); color:var(--accent); border:1px solid rgba(56,189,248,0.3); }
+    .status-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+    .status-dot.idle { background:var(--muted); opacity:0.3; }
+    .status-dot.running { background:var(--warn); animation:pulse 1s infinite; }
+    .status-dot.pass { background:var(--ok); }
+    .status-dot.fail { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .log-panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:11px; line-height:1.6; max-height:250px; overflow-y:auto; white-space:pre-wrap; color:var(--muted); }
+    .log-panel:empty::before { content:'Run a test to see results.'; opacity:0.4; }
+    .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:14px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; }
+    .stat .label { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; }
+    .stat .value { font-size:18px; font-weight:700; margin-top:2px; }
+    .small-btn { background:transparent; border:1px solid var(--border); color:var(--text); border-radius:6px; padding:4px 8px; font-size:10px; font-weight:600; cursor:pointer; }
+    .small-btn:hover { border-color:var(--accent); }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Test & Benchmark</div>
+      <div class="sub">Health checks, AGFHC, IB bandwidth, and RCCL collective communication</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runAll()">
+        <span class="material-symbols-outlined" style="font-size:14px">play_arrow</span> Run All
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()" style="background:transparent;border:1px solid var(--border);color:var(--text)">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+      <span id="testCounter" style="color:var(--muted);font-size:11px"></span>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="stats">
+      <div class="stat"><div class="label">Health Checks</div><div class="value" id="statHealth">—</div></div>
+      <div class="stat"><div class="label">IB Bandwidth</div><div class="value" id="statIB">—</div></div>
+      <div class="stat"><div class="label">RCCL AllReduce</div><div class="value" id="statRCCL">—</div></div>
+      <div class="stat"><div class="label">AGFHC</div><div class="value" id="statAGFHC">—</div></div>
+    </div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">health_and_safety</span> Health Checks
+    </div>
+    <div class="grid" id="healthGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">speed</span> Benchmarks
+    </div>
+    <div class="grid" id="benchGrid"></div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Results
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+  </div>
+
+  <script>
+    var HEALTH = [
+      { id:"cpu", name:"CPU Health",     icon:"memory",   desc:"Core counts, frequencies, governor, C-state validation",       playbook:"playbooks/test/healthcheck_cpu.yaml" },
+      { id:"gpu", name:"GPU Health",     icon:"developer_board", desc:"Device visibility, VRAM, thermals, PCIe link width",    playbook:"playbooks/test/healthcheck_gpu.yaml" },
+      { id:"net", name:"Network Health", icon:"lan",      desc:"NIC status, link state, RDMA readiness, MTU validation",       playbook:"playbooks/test/healthcheck_net.yaml" },
+      { id:"agfhc", name:"AGFHC",       icon:"shield",   desc:"AMD GPU Fabric Health Check — comprehensive GPU interconnect test", playbook:"playbooks/test/agfhc_test.yaml" }
+    ];
+
+    var BENCH = [
+      { id:"ib",     name:"IB Benchmark",    icon:"cable",  desc:"Pairwise InfiniBand bandwidth and latency across all node pairs",       playbook:"scripts/test/run_ib_all.sh" },
+      { id:"rccl",   name:"RCCL Benchmark",  icon:"hub",    desc:"Collective communication — all-reduce, all-gather performance",         playbook:"playbooks/test/benchmark_rccl.yaml" },
+      { id:"primus", name:"Primus Workload",  icon:"bolt",   desc:"Primus AI workload benchmark for end-to-end validation",               playbook:"playbooks/test/benchmark_primus.yaml" },
+      { id:"grok",   name:"Grok Workload",    icon:"smart_toy", desc:"Grok-scale model benchmark for large-cluster validation",           playbook:"playbooks/test/benchmark_grok.yaml" }
+    ];
+
+    var ALL = HEALTH.concat(BENCH);
+    var testStatus = {};
+    ALL.forEach(function(t) { testStatus[t.id] = "idle"; });
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function updateCounter() {
+      var passed = ALL.filter(function(t){ return testStatus[t.id] === "pass"; }).length;
+      var failed = ALL.filter(function(t){ return testStatus[t.id] === "fail"; }).length;
+      var running = ALL.filter(function(t){ return testStatus[t.id] === "running"; }).length;
+      var parts = [];
+      if (passed > 0) parts.push(passed + " pass");
+      if (failed > 0) parts.push(failed + " fail");
+      if (running > 0) parts.push(running + " running");
+      document.getElementById("testCounter").textContent = parts.length ? parts.join(" · ") + " / " + ALL.length : "";
+    }
+
+    function renderCards(items, containerId, badgeClass, badgeLabel) {
+      document.getElementById(containerId).innerHTML = items.map(function(t) {
+        var st = testStatus[t.id] || "idle";
+        return '<div class="card" id="test-card-' + t.id + '">' +
+          '<div class="card-head">' +
+            '<div class="card-title"><span class="material-symbols-outlined" style="font-size:16px">'+t.icon+'</span> '+t.name+'</div>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<div class="status-dot ' + st + '"></div>' +
+              '<span class="badge '+badgeClass+'">'+badgeLabel+'</span>' +
+              '<button class="small-btn" onclick="runTest(\''+t.id+'\')" '+(st==="running"?"disabled":"")+'>Run</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card-desc">'+t.desc+'</div>' +
+          '<div class="card-playbook">'+t.playbook+'</div>' +
+        '</div>';
+      }).join("");
+    }
+
+    function renderAll() {
+      renderCards(HEALTH, "healthGrid", "badge-health", "Health");
+      renderCards(BENCH, "benchGrid", "badge-bench", "Benchmark");
+      updateCounter();
+    }
+
+    function runTest(id) {
+      var item = ALL.find(function(t) { return t.id === id; });
+      if (!item || testStatus[id] === "running") return;
+      testStatus[id] = "running";
+      renderAll();
+      appendLog("[" + ts() + "] Running " + item.name + " → " + item.playbook);
+      appendLog("CLI: ./test.sh " + id);
+
+      api("/api/test/run", "POST", { mode: id })
+        .then(function(d) {
+          appendLog("[" + ts() + "] " + item.name + ": Started (" + (d.cli || "./test.sh " + id) + ")");
+          pollTestJob(id, item.name);
+        })
+        .catch(function() {
+          testStatus[id] = "idle";
+          renderAll();
+          appendLog("[" + ts() + "] " + item.name + ": API not available — run via CLI: ./test.sh " + id);
+        });
+    }
+
+    function pollTestJob(id, name) {
+      var key = "test:" + id;
+      var iv = setInterval(function() {
+        api("/api/status").then(function(d) {
+          var job = d.jobs && d.jobs[key];
+          if (!job) return;
+          if (job.status === "done") {
+            clearInterval(iv);
+            if (id === "all") {
+              ALL.forEach(function(t) { if (testStatus[t.id] === "running") testStatus[t.id] = "pass"; });
+              appendLog("[" + ts() + "] Full suite: DONE (exit " + job.exit_code + ")");
+            } else {
+              testStatus[id] = "pass";
+              appendLog("[" + ts() + "] " + name + ": PASS (exit " + job.exit_code + ")");
+            }
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            renderAll();
+            refreshStats();
+          } else if (job.status === "error") {
+            clearInterval(iv);
+            if (id === "all") {
+              ALL.forEach(function(t) { if (testStatus[t.id] === "running") testStatus[t.id] = "fail"; });
+              appendLog("[" + ts() + "] Full suite: FAIL (exit " + job.exit_code + ")");
+            } else {
+              testStatus[id] = "fail";
+              appendLog("[" + ts() + "] " + name + ": FAIL (exit " + job.exit_code + ")");
+            }
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            renderAll();
+            refreshStats();
+          }
+        }).catch(function() {});
+      }, 3000);
+    }
+
+    function runAll() {
+      appendLog("[" + ts() + "] Running full test suite (" + ALL.length + " tests)...");
+      appendLog("CLI: ./test.sh all");
+      ALL.forEach(function(t) { testStatus[t.id] = "running"; });
+      renderAll();
+      api("/api/test/run", "POST", { mode: "all" })
+        .then(function(d) {
+          appendLog("[" + ts() + "] Full suite started (" + (d.cli || "./test.sh all") + ")");
+          pollTestJob("all", "Full Suite");
+        })
+        .catch(function() {
+          ALL.forEach(function(t) { testStatus[t.id] = "idle"; });
+          renderAll();
+          appendLog("[" + ts() + "] API not available — run via CLI: ./test.sh all");
+        });
+    }
+
+    function refreshStats() {
+      var hPassed = HEALTH.filter(function(t){ return testStatus[t.id] === "pass"; }).length;
+      var hFailed = HEALTH.filter(function(t){ return testStatus[t.id] === "fail"; }).length;
+      var hTotal = hPassed + hFailed;
+      if (hTotal > 0) {
+        document.getElementById("statHealth").textContent = hPassed + "/" + HEALTH.length;
+        document.getElementById("statHealth").style.color = hFailed > 0 ? "var(--err)" : "var(--ok)";
+      }
+
+      document.getElementById("statAGFHC").textContent =
+        testStatus.agfhc === "pass" ? "PASS" : testStatus.agfhc === "fail" ? "FAIL" : "—";
+      document.getElementById("statAGFHC").style.color =
+        testStatus.agfhc === "pass" ? "var(--ok)" : testStatus.agfhc === "fail" ? "var(--err)" : "";
+
+      api("/api/results/test").then(function(d) {
+        if (d.files && d.files.length > 0) {
+          var ibFile = d.files.find(function(f) { return f.name.indexOf("ib") >= 0 && f.name.indexOf(".json") >= 0; });
+          var rcclFile = d.files.find(function(f) { return f.name.indexOf("rccl") >= 0 && f.name.indexOf(".json") >= 0; });
+          if (ibFile) document.getElementById("statIB").textContent = "Collected";
+          if (rcclFile) document.getElementById("statRCCL").textContent = "Collected";
+        }
+      }).catch(function() {});
+    }
+
+    renderAll();
+    refreshStats();
+  </script>
+</body>
+</html>

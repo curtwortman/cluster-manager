@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Present — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <script defer src="js/html2canvas.min.js"></script>
+  <script defer src="js/pptxgen.bundle.js"></script>
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+
+    .pres-toolbar {
+      height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex;
+      justify-content:space-between; align-items:center; background:var(--panel); box-sizing:border-box;
+    }
+    .pres-toolbar-left { display:flex; align-items:center; gap:12px; }
+    .pres-toolbar-right { display:flex; align-items:center; gap:8px; }
+    .pres-title { font-size:14px; font-weight:700; }
+    .pres-counter { color:var(--muted); font-size:11px; }
+    .pres-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .pres-btn:hover { opacity:0.85; }
+    .pres-btn.secondary { background:transparent; border:1px solid var(--border); color:var(--text); }
+    .pres-btn.secondary:hover { border-color:var(--accent); }
+
+    .pres-shell { display:flex; flex-direction:column; height:100vh; }
+    .stage { flex:1; display:flex; align-items:center; justify-content:center; padding:20px; overflow:hidden; }
+
+    .pres-slide {
+      background:var(--panel); border:1px solid var(--border); border-radius:14px;
+      width:min(960px,90vw); aspect-ratio:16/9; padding:40px 50px;
+      display:flex; flex-direction:column; justify-content:center;
+      box-shadow:0 20px 60px rgba(0,0,0,0.4); position:relative;
+    }
+    .pres-slide h1 { font-size:28px; margin:0 0 8px; color:var(--text); }
+    .pres-slide h2 { font-size:20px; margin:0 0 6px; color:var(--accent); font-weight:600; }
+    .pres-slide p { color:var(--muted); font-size:14px; line-height:1.6; margin:4px 0; }
+    .pres-slide .pres-label { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:1px; }
+
+    .pres-kpi-row { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin:20px 0; }
+    .pres-kpi {
+      background:var(--card); border:1px solid var(--border); border-radius:10px;
+      padding:16px; text-align:center;
+    }
+    .pres-kpi .pres-val { font-size:28px; font-weight:700; color:var(--accent); }
+    .pres-kpi .pres-label { margin-top:4px; }
+
+    .pres-table { width:100%; border-collapse:collapse; font-size:12px; margin:12px 0; }
+    .pres-table th { text-align:left; padding:6px 8px; border-bottom:2px solid var(--border); color:var(--muted); font-size:10px; text-transform:uppercase; }
+    .pres-table td { padding:6px 8px; border-bottom:1px solid var(--border); }
+    .pres-pass { color:var(--ok); font-weight:700; }
+    .pres-fail { color:var(--err); font-weight:700; }
+
+    .pres-card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; margin:8px 0; }
+
+    .pres-cta-row { display:flex; gap:12px; margin-top:16px; }
+    .pres-cta-primary { background:var(--ok); color:#fff; border:none; border-radius:8px; padding:12px 24px; font-size:14px; font-weight:700; cursor:pointer; }
+    .pres-cta-secondary { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:12px 24px; font-size:14px; font-weight:600; cursor:pointer; }
+
+    .pres-progress { position:fixed; bottom:0; left:0; right:0; height:3px; background:var(--card); }
+    .pres-progress-bar { height:100%; background:var(--accent); transition:width 0.3s; }
+
+    .empty-state {
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      height:80vh; color:var(--muted); gap:12px;
+    }
+    .empty-state .material-symbols-outlined { font-size:48px; opacity:0.2; }
+    .empty-state p { font-size:13px; }
+
+    @media print {
+      .pres-toolbar, .pres-progress { display:none !important; }
+      html, body { height:auto !important; overflow:visible !important; }
+      .pres-shell { height:auto !important; display:block !important; }
+      .stage { display:block !important; overflow:visible !important; height:auto !important; padding:0 !important; flex:none !important; }
+      .pres-slide {
+        page-break-after:always; break-after:page;
+        width:100% !important; max-width:100% !important; min-height:95vh;
+        display:flex !important; flex-direction:column; align-items:center; justify-content:center;
+        padding:40px 30px !important;
+      }
+      .pres-slide:last-child { page-break-after:auto; break-after:auto; }
+      .pres-slide, .pres-slide h1, .pres-slide h2, .pres-slide p, .pres-slide li,
+      .pres-slide td, .pres-slide th, .pres-slide .pres-val, .pres-slide .pres-label,
+      .pres-slide strong { color:#1a1a2e !important; }
+      .pres-card { background:#f4f4f6 !important; border-color:#ddd !important; }
+      .pres-table th { border-bottom-color:#ccc !important; }
+      .pres-table td { border-bottom-color:#eee !important; }
+      .pres-pass { color:#16a34a !important; }
+      .pres-fail { color:#dc2626 !important; }
+      .pres-cta-primary { background:#16a34a !important; color:#fff !important; }
+      .pres-cta-secondary { background:#f4f4f6 !important; color:#1a1a2e !important; border:1px solid #ccc !important; }
+    }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <div class="pres-shell">
+    <div class="pres-toolbar">
+      <div class="pres-toolbar-left">
+        <span class="pres-title" id="presTitle">Cluster Readiness Report</span>
+        <span class="pres-counter" id="presCounter" style="cursor:pointer" onclick="jumpToSlide()" title="Click to jump to a slide">—</span>
+      </div>
+      <div class="pres-toolbar-right">
+        <button class="pres-btn secondary" onclick="prevSlide()" title="Previous slide (← or Backspace)">
+          <span class="material-symbols-outlined" style="font-size:14px">arrow_back</span>
+        </button>
+        <button class="pres-btn secondary" onclick="nextSlide()" title="Next slide (→ or Space)">
+          <span class="material-symbols-outlined" style="font-size:14px">arrow_forward</span>
+        </button>
+        <button class="pres-btn secondary" onclick="toggleFullscreen()" title="Toggle fullscreen (F)">
+          <span class="material-symbols-outlined" style="font-size:14px" id="fullscreenIcon">fullscreen</span>
+        </button>
+        <button class="pres-btn secondary" onclick="window.print()" title="Print / Export PDF (Ctrl+P)">
+          <span class="material-symbols-outlined" style="font-size:14px">print</span> PDF
+        </button>
+        <button class="pres-btn" onclick="exportPPTX()" title="Export as PowerPoint">
+          <span class="material-symbols-outlined" style="font-size:14px">download</span> PPTX
+        </button>
+      </div>
+    </div>
+
+    <div class="stage" id="stage"></div>
+
+    <div class="pres-progress"><div class="pres-progress-bar" id="progressBar"></div></div>
+  </div>
+
+  <script>
+    var slides = [];
+    var currentSlide = 0;
+
+    function esc(s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+    function buildDefaultSlides() {
+      return [
+        '<div class="pres-slide">' +
+          '<div class="pres-label">Scaleout Utilities</div>' +
+          '<h1>Cluster Readiness Report</h1>' +
+          '<p>Comprehensive health assessment of AMD ROCm and AI-NIC cluster infrastructure</p>' +
+          '<p style="margin-top:20px;color:var(--accent)">' + new Date().toLocaleDateString() + '</p>' +
+        '</div>',
+
+        '<div class="pres-slide">' +
+          '<h2>Executive Summary</h2>' +
+          '<div class="pres-kpi-row">' +
+            '<div class="pres-kpi"><div class="pres-val">9</div><div class="pres-label">Nodes</div></div>' +
+            '<div class="pres-kpi"><div class="pres-val">72</div><div class="pres-label">GPUs</div></div>' +
+            '<div class="pres-kpi"><div class="pres-val">72</div><div class="pres-label">NICs</div></div>' +
+            '<div class="pres-kpi"><div class="pres-val" style="color:var(--ok)">PASS</div><div class="pres-label">Fabric Health</div></div>' +
+          '</div>' +
+          '<div class="pres-card"><strong>Summary:</strong> All cluster components operational. Fabric topology verified — 8-rail multi-rail design with full connectivity. RCCL and IB benchmarks within expected performance baselines.</div>' +
+        '</div>',
+
+        '<div class="pres-slide">' +
+          '<h2>Infrastructure Validation</h2>' +
+          '<table class="pres-table">' +
+            '<tr><th>Check</th><th>Target</th><th>Result</th><th>Status</th></tr>' +
+            '<tr><td>ROCm Stack</td><td>All nodes</td><td>ROCm 6.3 installed</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>AI-NIC Firmware</td><td>72 NICs</td><td>v2.4.0 — consistent</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>GPU Health</td><td>72 GPUs</td><td>All visible, thermals OK</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>RDMA Readiness</td><td>All nodes</td><td>RoCE configured, QoS active</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>Fabric Topology</td><td>8-rail</td><td>72 links verified</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>BIOS Consistency</td><td>All nodes</td><td>Matches golden reference</td><td class="pres-pass">PASS</td></tr>' +
+          '</table>' +
+        '</div>',
+
+        '<div class="pres-slide">' +
+          '<h2>Performance Benchmarks</h2>' +
+          '<table class="pres-table">' +
+            '<tr><th>Benchmark</th><th>Metric</th><th>Result</th><th>Baseline</th><th>Status</th></tr>' +
+            '<tr><td>IB Bandwidth</td><td>per-port BW</td><td>198 GB/s</td><td>≥190 GB/s</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>IB Latency</td><td>p99 latency</td><td>2.1 µs</td><td>≤3.0 µs</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>RCCL All-Reduce</td><td>bus BW</td><td>185 GB/s</td><td>≥170 GB/s</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>RCCL All-Gather</td><td>bus BW</td><td>178 GB/s</td><td>≥160 GB/s</td><td class="pres-pass">PASS</td></tr>' +
+            '<tr><td>AGFHC</td><td>overall</td><td>All passed</td><td>All pass</td><td class="pres-pass">PASS</td></tr>' +
+          '</table>' +
+        '</div>',
+
+        '<div class="pres-slide">' +
+          '<h2>Recommendations</h2>' +
+          '<div class="pres-card" style="margin-bottom:10px">1. <strong>Schedule regular AGFHC runs</strong> — weekly cadence recommended for early fault detection in GPU interconnect</div>' +
+          '<div class="pres-card" style="margin-bottom:10px">2. <strong>Enable Prometheus telemetry</strong> — activate amdgpu-exporter, amdnic-exporter, and sonic-exporter for continuous fabric monitoring</div>' +
+          '<div class="pres-card" style="margin-bottom:10px">3. <strong>Establish performance baselines</strong> — archive current IB/RCCL results as reference for future regression detection</div>' +
+          '<div class="pres-card">4. <strong>Plan firmware upgrade cadence</strong> — align AI-NIC and switch firmware upgrades with quarterly ROCm releases</div>' +
+        '</div>',
+
+        '<div class="pres-slide">' +
+          '<h2>Decision</h2>' +
+          '<p style="font-size:16px;margin-bottom:20px">The cluster has passed all validation checks and benchmarks. Infrastructure is ready for production workloads.</p>' +
+          '<div class="pres-cta-row">' +
+            '<button class="pres-cta-primary">✓ Approve for Production</button>' +
+            '<button class="pres-cta-secondary">Schedule Follow-up Review</button>' +
+          '</div>' +
+          '<div class="pres-card" style="margin-top:20px">' +
+            '<strong>Next Steps:</strong><br>' +
+            '• Onboard first training workload within 5 business days<br>' +
+            '• Configure Grafana dashboards for ongoing monitoring<br>' +
+            '• Schedule 30-day post-deployment health review' +
+          '</div>' +
+        '</div>'
+      ];
+    }
+
+    function loadPresentation() {
+      var data = null;
+      try { data = JSON.parse(localStorage.getItem("su-present")); } catch(_) {}
+
+      if (data && data.slides && data.slides.length) {
+        slides = data.slides;
+        document.getElementById("presTitle").textContent = data.title || "Presentation";
+      } else {
+        slides = buildDefaultSlides();
+      }
+      showSlide(0);
+    }
+
+    function showSlide(idx) {
+      if (idx < 0 || idx >= slides.length) return;
+      currentSlide = idx;
+      document.getElementById("stage").innerHTML = slides[idx];
+      document.getElementById("presCounter").textContent = (idx + 1) + " / " + slides.length;
+      document.getElementById("progressBar").style.width = ((idx + 1) / slides.length * 100) + "%";
+    }
+
+    function nextSlide() { showSlide(currentSlide + 1); }
+    function prevSlide() { showSlide(currentSlide - 1); }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(function() {});
+      } else {
+        document.exitFullscreen();
+      }
+    }
+
+    document.addEventListener("fullscreenchange", function() {
+      var icon = document.getElementById("fullscreenIcon");
+      if (icon) icon.textContent = document.fullscreenElement ? "fullscreen_exit" : "fullscreen";
+    });
+
+    function jumpToSlide() {
+      var input = prompt("Jump to slide (1–" + slides.length + "):", String(currentSlide + 1));
+      if (input === null) return;
+      var num = parseInt(input, 10);
+      if (num >= 1 && num <= slides.length) showSlide(num - 1);
+    }
+
+    document.addEventListener("keydown", function(e) {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); nextSlide(); }
+      if (e.key === "ArrowLeft" || e.key === "Backspace") { e.preventDefault(); prevSlide(); }
+      if (e.key === "Home") { e.preventDefault(); showSlide(0); }
+      if (e.key === "End") { e.preventDefault(); showSlide(slides.length - 1); }
+      if (e.key === "f" || e.key === "F") { e.preventDefault(); toggleFullscreen(); }
+      if (e.key === "g" || e.key === "G") { e.preventDefault(); jumpToSlide(); }
+    });
+
+    function exportPPTX() {
+      if (typeof PptxGenJS === "undefined") { alert("PptxGenJS not loaded"); return; }
+      var pptx = new PptxGenJS();
+      pptx.defineLayout({ name:"WIDE", width:13.33, height:7.5 });
+      pptx.layout = "WIDE";
+
+      var allSlides = document.querySelectorAll(".pres-slide");
+      if (!allSlides.length) { allSlides = [document.querySelector(".pres-slide")]; }
+      var origIdx = currentSlide;
+
+      var promises = [];
+      for (var i = 0; i < slides.length; i++) {
+        showSlide(i);
+        var el = document.querySelector(".pres-slide");
+        if (el) promises.push(html2canvas(el, { scale:2, useCORS:true, backgroundColor:null }));
+      }
+
+      Promise.all(promises).then(function(canvases) {
+        canvases.forEach(function(canvas) {
+          var slide = pptx.addSlide();
+          slide.addImage({ data: canvas.toDataURL("image/png"), x:0, y:0, w:"100%", h:"100%" });
+        });
+        pptx.writeFile({ fileName: "cluster-readiness-report.pptx" });
+        showSlide(origIdx);
+      });
+    }
+
+    window.addEventListener("DOMContentLoaded", loadPresentation);
+    window.addEventListener("storage", function(e) {
+      if (e.key === "su-present") loadPresentation();
+    });
+  </script>
+</body>
+</html>

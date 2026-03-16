@@ -258,17 +258,18 @@
 
         - name: Build benchmark_rccl_summary with SUMMARY STATISTICS and results matrix
           command:
-            - "{{ remote_results_dir }}/rccl_summary.sh"
-            - "{{ remote_results_dir }}"
-            - "{{ datetime }}"
-            - "{{ remote_details_dir }}"
-            - "{{ local_details_dir }}"
-            - "{{ min_bus_bw_256mb }}"
-            - "{{ pass_criteria_size }}"
-            - "{{ scale_sizes | join(' ') }}"
-            - "{{ num_benchmark_nodes }}"
-            - "{{ collectives[0] }}"
-            - "{{ pass_criteria_size_label }}"
+            argv:
+              - "{{ remote_results_dir }}/rccl_summary.sh"
+              - "{{ remote_results_dir }}"
+              - "{{ datetime }}"
+              - "{{ remote_details_dir }}"
+              - "{{ local_details_dir }}"
+              - "{{ min_bus_bw_256mb }}"
+              - "{{ pass_criteria_size }}"
+              - "{{ scale_sizes | join(' ') }}"
+              - "{{ num_benchmark_nodes }}"
+              - "{{ collectives[0] }}"
+              - "{{ pass_criteria_size_label }}"
           register: rccl_summary_out
           changed_when: false
           run_once: true

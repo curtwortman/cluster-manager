@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fabric — Scaleout Utilities</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
+  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
+    :root {
+      --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
+      --card: var(--ui-bg-soft, #172231); --muted: var(--ui-muted, #94a3b8);
+      --text: var(--ui-text, #e5e7eb); --accent: var(--ui-accent, #38bdf8);
+      --border: var(--ui-line, #243244); --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+    }
+    body { margin:0; font-family:ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:13px; }
+    .page { max-width:1300px; margin:0 auto; padding:14px; }
+    header { height:40px; padding:0 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; box-sizing:border-box; }
+    .title { font-size:16px; font-weight:700; }
+    .sub { color:var(--muted); font-size:12px; }
+    .section-title { font-size:13px; font-weight:700; margin:18px 0 8px; display:flex; align-items:center; gap:6px; }
+    .toolbar { display:flex; gap:8px; }
+    .run-btn { background:var(--accent); color:#000; border:none; border-radius:6px; padding:5px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+    .run-btn:hover { opacity:0.85; }
+    .run-btn.secondary { background:transparent; border:1px solid var(--border); color:var(--text); }
+    .run-btn.secondary:hover { border-color:var(--accent); }
+
+    .pipeline { display:flex; align-items:center; gap:0; margin-bottom:14px; }
+    .pipe-stage {
+      flex:1; background:var(--panel); border:1px solid var(--border); padding:14px;
+      text-align:center; position:relative; transition:border-color 0.2s;
+    }
+    .pipe-stage:first-child { border-radius:10px 0 0 10px; }
+    .pipe-stage:last-child { border-radius:0 10px 10px 0; }
+    .pipe-stage:hover { border-color:var(--accent); }
+    .pipe-stage.active { border-color:var(--accent); background:rgba(56,189,248,0.08); }
+    .pipe-arrow { color:var(--muted); font-size:18px; opacity:0.3; flex-shrink:0; margin:0 -1px; z-index:1; }
+    .pipe-icon { font-size:28px; color:var(--accent); margin-bottom:4px; }
+    .pipe-name { font-weight:700; font-size:12px; }
+    .pipe-desc { color:var(--muted); font-size:10px; margin-top:2px; }
+    .pipe-script { font-family:monospace; font-size:9px; color:var(--muted); opacity:0.6; margin-top:4px; }
+
+    .stats { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:14px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px; text-align:center; }
+    .stat .label { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; }
+    .stat .value { font-size:18px; font-weight:700; margin-top:2px; }
+
+    .two-col { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px; }
+    .panel-box { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }
+    .panel-title { font-weight:700; font-size:12px; margin-bottom:8px; display:flex; align-items:center; gap:6px; }
+
+    .topo-placeholder {
+      background:var(--card); border:1px solid var(--border); border-radius:8px;
+      min-height:200px; display:flex; align-items:center; justify-content:center;
+      color:var(--muted); font-size:12px; flex-direction:column; gap:8px;
+    }
+    .topo-placeholder .material-symbols-outlined { font-size:40px; opacity:0.2; }
+
+    .finding { padding:8px 10px; border-left:3px solid var(--ok); margin-bottom:6px; background:rgba(34,197,94,0.05); border-radius:0 6px 6px 0; font-size:11px; }
+    .finding.warn { border-left-color:var(--warn); background:rgba(245,158,11,0.05); }
+    .finding.error { border-left-color:var(--err); background:rgba(239,68,68,0.05); }
+    .finding-title { font-weight:700; }
+    .finding-detail { color:var(--muted); font-size:10px; margin-top:2px; }
+
+    .log-panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; font-family:monospace; font-size:11px; line-height:1.6; max-height:200px; overflow-y:auto; white-space:pre-wrap; color:var(--muted); }
+    .log-panel:empty::before { content:'Run the pipeline to see output.'; opacity:0.4; }
+
+    .pipe-status { width:8px; height:8px; border-radius:50%; display:inline-block; margin-left:4px; vertical-align:middle; }
+    .pipe-status.idle { background:var(--muted); opacity:0.2; }
+    .pipe-status.running { background:var(--warn); animation:pulse 1s infinite; }
+    .pipe-status.done { background:var(--ok); }
+    .pipe-status.error { background:var(--err); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+    .export-bar { display:flex; gap:8px; margin-top:14px; }
+  </style>
+  <script>
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Fabric Intelligence</div>
+      <div class="sub">Discover → Analyze → Report — end-to-end fabric topology pipeline</div>
+    </div>
+    <div class="toolbar">
+      <button class="run-btn" onclick="runPipeline()">
+        <span class="material-symbols-outlined" style="font-size:14px">play_arrow</span> Run Pipeline
+      </button>
+      <button class="run-btn secondary" onclick="presentFabric()">
+        <span class="material-symbols-outlined" style="font-size:14px">slideshow</span> Present
+      </button>
+      <button class="run-btn secondary" onclick="clearLog()">
+        <span class="material-symbols-outlined" style="font-size:14px">delete</span> Clear Log
+      </button>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">schema</span> Pipeline
+    </div>
+    <div class="pipeline">
+      <div class="pipe-stage active" data-stage="discover" onclick="selectStage('discover')">
+        <div class="pipe-icon"><span class="material-symbols-outlined">search</span></div>
+        <div class="pipe-name">Discover <span class="pipe-status idle" id="stage-dot-discover"></span></div>
+        <div class="pipe-desc">LLDP topology mapping</div>
+        <div class="pipe-script">fabric_discovery.py</div>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-stage" data-stage="analyze" onclick="selectStage('analyze')">
+        <div class="pipe-icon"><span class="material-symbols-outlined">analytics</span></div>
+        <div class="pipe-name">Analyze <span class="pipe-status idle" id="stage-dot-analyze"></span></div>
+        <div class="pipe-desc">Fault detection & checks</div>
+        <div class="pipe-script">fabric_analyzer.py + fabric_check.py</div>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-stage" data-stage="report" onclick="selectStage('report')">
+        <div class="pipe-icon"><span class="material-symbols-outlined">summarize</span></div>
+        <div class="pipe-name">Report <span class="pipe-status idle" id="stage-dot-report"></span></div>
+        <div class="pipe-desc">Generate fabric report</div>
+        <div class="pipe-script">fabric_report.py</div>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-stage" data-stage="visualize" onclick="selectStage('visualize')">
+        <div class="pipe-icon"><span class="material-symbols-outlined">hub</span></div>
+        <div class="pipe-name">Visualize <span class="pipe-status idle" id="stage-dot-visualize"></span></div>
+        <div class="pipe-desc">Interactive topology view</div>
+        <div class="pipe-script">fabric_dashboard.py</div>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="label">Nodes</div><div class="value" id="statNodes">—</div></div>
+      <div class="stat"><div class="label">Switches</div><div class="value" id="statSwitches">—</div></div>
+      <div class="stat"><div class="label">Links</div><div class="value" id="statLinks">—</div></div>
+      <div class="stat"><div class="label">Faults</div><div class="value" id="statFaults" style="color:var(--ok)">—</div></div>
+      <div class="stat"><div class="label">Rails</div><div class="value" id="statRails">—</div></div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel-box">
+        <div class="panel-title">
+          <span class="material-symbols-outlined" style="font-size:16px">account_tree</span> Topology Map
+        </div>
+        <div class="topo-placeholder" id="topoView">
+          <span class="material-symbols-outlined">hub</span>
+          <span>Run discovery to generate topology</span>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <div class="panel-title">
+          <span class="material-symbols-outlined" style="font-size:16px">checklist</span> Analysis Findings
+        </div>
+        <div id="findingsPanel">
+          <div style="color:var(--muted);font-size:11px;opacity:0.5">Run the pipeline to see analysis results</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <span class="material-symbols-outlined" style="font-size:16px">terminal</span> Pipeline Output
+    </div>
+    <div class="log-panel" id="logPanel"></div>
+
+    <div class="export-bar">
+      <button class="run-btn secondary" onclick="exportReport('md')">
+        <span class="material-symbols-outlined" style="font-size:14px">description</span> Export .md
+      </button>
+      <button class="run-btn secondary" onclick="exportReport('csv')">
+        <span class="material-symbols-outlined" style="font-size:14px">table_chart</span> Export .csv
+      </button>
+      <button class="run-btn secondary" onclick="exportReport('json')">
+        <span class="material-symbols-outlined" style="font-size:14px">data_object</span> Export .json
+      </button>
+    </div>
+  </div>
+
+  <script>
+    var STAGES = ["discover", "analyze", "report", "visualize"];
+    var activeStage = "discover";
+    var pipelineStatus = "idle";
+    var stageStatus = { discover:"idle", analyze:"idle", report:"idle", visualize:"idle" };
+    var fabricData = null;
+
+    function ts() { return new Date().toLocaleTimeString(); }
+
+    function api(path, method, body) {
+      var opts = { method: method || "GET", headers: {} };
+      if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+      return fetch(path, opts).then(function(r) { return r.json(); });
+    }
+
+    function appendLog(msg) {
+      var el = document.getElementById("logPanel");
+      el.textContent += msg + "\n";
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog() { document.getElementById("logPanel").textContent = ""; }
+
+    function selectStage(stage) {
+      activeStage = stage;
+      document.querySelectorAll(".pipe-stage").forEach(function(s) {
+        s.classList.toggle("active", s.getAttribute("data-stage") === stage);
+      });
+    }
+
+    function updateStageDots() {
+      STAGES.forEach(function(s) {
+        var dot = document.getElementById("stage-dot-" + s);
+        if (dot) dot.className = "pipe-status " + (stageStatus[s] || "idle");
+      });
+    }
+
+    function setAllStages(status) {
+      STAGES.forEach(function(s) { stageStatus[s] = status; });
+      updateStageDots();
+    }
+
+    function advanceStage(idx) {
+      if (idx < STAGES.length) {
+        stageStatus[STAGES[idx]] = "running";
+        for (var i = 0; i < idx; i++) stageStatus[STAGES[i]] = "done";
+        updateStageDots();
+      }
+    }
+
+    function runPipeline() {
+      pipelineStatus = "running";
+      setAllStages("idle");
+      advanceStage(0);
+      updatePipelineUI();
+      appendLog("[" + ts() + "] Starting fabric pipeline...");
+      appendLog("[" + ts() + "] Step 1: fabric_discovery.py — LLDP neighbor scan");
+      appendLog("CLI: ./network.sh discovery");
+
+      api("/api/fabric/discover", "POST", {})
+        .then(function(d) {
+          appendLog("[" + ts() + "] Discovery started (" + (d.cli || "./network.sh discovery") + ")");
+          pollFabricJob();
+        })
+        .catch(function() {
+          pipelineStatus = "idle";
+          setAllStages("idle");
+          updatePipelineUI();
+          appendLog("[" + ts() + "] API not available — run via CLI:");
+          appendLog("./network.sh discovery && python3 scripts/network/fabric_analyzer.py && python3 scripts/network/fabric_report.py");
+        });
+    }
+
+    function pollFabricJob() {
+      var iv = setInterval(function() {
+        api("/api/status").then(function(d) {
+          var job = d.jobs && d.jobs["network:discovery"];
+          if (!job) return;
+          if (job.status === "done") {
+            clearInterval(iv);
+            pipelineStatus = "done";
+            STAGES.forEach(function(s) { stageStatus[s] = "done"; });
+            updateStageDots();
+            updatePipelineUI();
+            appendLog("[" + ts() + "] Pipeline complete — all stages DONE");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+            loadFabricReport();
+          } else if (job.status === "error") {
+            clearInterval(iv);
+            pipelineStatus = "error";
+            stageStatus.discover = "error";
+            updateStageDots();
+            updatePipelineUI();
+            appendLog("[" + ts() + "] Discovery: ERROR");
+            if (job.output) appendLog(job.output.substring(0, 2000));
+          } else if (job.status === "running") {
+            advanceStage(0);
+          }
+        }).catch(function() {});
+      }, 3000);
+    }
+
+    function updatePipelineUI() {
+      document.querySelectorAll(".pipe-stage").forEach(function(s) {
+        s.style.opacity = pipelineStatus === "running" ? "0.6" : "1";
+      });
+    }
+
+    function loadFabricReport() {
+      api("/api/fabric/report").then(function(d) {
+        fabricData = d;
+        if (d.data) {
+          populateFromData(d.data);
+        } else if (d.files && d.files.length > 0) {
+          populateFromFiles(d);
+        }
+      }).catch(function() {});
+
+      api("/api/inventory").then(function(d) {
+        if (d.node_servers) document.getElementById("statNodes").textContent = d.node_servers.length;
+        if (d.switch_servers) document.getElementById("statSwitches").textContent = d.switch_servers.length;
+      }).catch(function() {});
+    }
+
+    function populateFromData(data) {
+      if (data.nodes) document.getElementById("statNodes").textContent = data.nodes;
+      if (data.switches) document.getElementById("statSwitches").textContent = data.switches;
+      if (data.links) document.getElementById("statLinks").textContent = data.links;
+      if (data.rails) document.getElementById("statRails").textContent = data.rails;
+      var faults = data.faults || 0;
+      document.getElementById("statFaults").textContent = faults;
+      document.getElementById("statFaults").style.color = faults === 0 ? "var(--ok)" : "var(--err)";
+
+      if (data.topology_ascii) {
+        document.getElementById("topoView").innerHTML =
+          '<pre style="font-size:10px;line-height:1.6;padding:12px;color:var(--text);margin:0">' + escHtml(data.topology_ascii) + '</pre>';
+      }
+
+      if (data.findings && data.findings.length > 0) {
+        document.getElementById("findingsPanel").innerHTML = data.findings.map(function(f) {
+          var cls = f.level === "warn" ? "finding warn" : f.level === "error" ? "finding error" : "finding";
+          return '<div class="' + cls + '">' +
+            '<div class="finding-title">' + escHtml(f.title || f.message || "") + '</div>' +
+            (f.detail ? '<div class="finding-detail">' + escHtml(f.detail) + '</div>' : '') +
+          '</div>';
+        }).join("");
+      }
+    }
+
+    function populateFromFiles(d) {
+      document.getElementById("statLinks").textContent = d.files.length + " files";
+      document.getElementById("topoView").innerHTML =
+        '<div style="text-align:center;padding:20px;font-size:11px;color:var(--muted)">' +
+        '<div style="margin-bottom:8px">Fabric data collected (' + d.files.length + ' files)</div>' +
+        d.files.slice(0, 5).map(function(f) {
+          return '<div style="font-family:monospace;font-size:10px;opacity:0.7">' + escHtml(f.name) + '</div>';
+        }).join("") +
+        (d.files.length > 5 ? '<div style="opacity:0.4;margin-top:4px">...and ' + (d.files.length - 5) + ' more</div>' : '') +
+        '</div>';
+    }
+
+    function escHtml(s) {
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    }
+
+    function exportReport(fmt) {
+      appendLog("[" + new Date().toLocaleTimeString() + "] Exporting fabric report as ." + fmt + " ...");
+      api("/api/fabric/report").then(function(d) {
+        var content = "";
+        var filename = "fabric_report." + fmt;
+        if (fmt === "json") {
+          content = JSON.stringify(d, null, 2);
+        } else if (fmt === "csv") {
+          content = "file,size,modified\n";
+          (d.files || []).forEach(function(f) {
+            content += '"' + f.name + '",' + f.size + ',"' + f.modified + '"\n';
+          });
+        } else {
+          content = "# Fabric Report\n\nGenerated: " + new Date().toISOString() + "\n\n";
+          content += "## Files\n\n";
+          (d.files || []).forEach(function(f) {
+            content += "- `" + f.name + "` (" + f.size + " bytes, " + f.modified + ")\n";
+          });
+          if (d.data) content += "\n## Data\n\n```json\n" + JSON.stringify(d.data, null, 2) + "\n```\n";
+        }
+        var blob = new Blob([content], { type: "text/plain" });
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        appendLog("[" + new Date().toLocaleTimeString() + "] Exported " + filename);
+      }).catch(function() {
+        appendLog("[" + new Date().toLocaleTimeString() + "] Export failed — no data available");
+      });
+    }
+
+    function presentFabric() {
+      appendLog("[" + new Date().toLocaleTimeString() + "] Building presentation slides from fabric report...");
+      api("/api/fabric/report").then(function(d) {
+        var slides = {
+          source: "fabric",
+          title: "Fabric Health Report",
+          generated: new Date().toISOString(),
+          data: d.data || null,
+          fileCount: d.files ? d.files.length : 0
+        };
+        try {
+          localStorage.setItem("su-present", JSON.stringify(slides));
+        } catch(_) {}
+        appendLog("[" + new Date().toLocaleTimeString() + "] Presentation data ready — switching to Present tab");
+        try {
+          if (window.parent && window.parent !== window) {
+            var btn = window.parent.document.querySelector('[data-tab="present"]');
+            if (btn) btn.click();
+          }
+        } catch(_) {}
+      }).catch(function() {
+        appendLog("[" + new Date().toLocaleTimeString() + "] No fabric data — run the pipeline first");
+      });
+    }
+
+    api("/api/inventory").then(function(d) {
+      if (d.node_servers) document.getElementById("statNodes").textContent = d.node_servers.length;
+      if (d.switch_servers) document.getElementById("statSwitches").textContent = d.switch_servers.length;
+    }).catch(function() {});
+    loadFabricReport();
+  </script>
+</body>
+</html>
