@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cluster Manager</title>
+  <link rel="icon" type="image/svg+xml" href='data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="%233872c4"/><path d="M18 20h8v8h-8zM38 20h8v8h-8zM28 36h8v8h-8z" fill="%23ffffff"/><path d="M26 24h12M22 28l10 8M42 28l-10 8" stroke="%23ffffff" stroke-width="3" fill="none" stroke-linecap="round"/></svg>' />
   <link rel="preload" href="../css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin />
   <style>
     @font-face {
@@ -34,6 +35,10 @@
   <style>
     html { height: 100%; }
     body { height: 100%; margin: 0; overflow: hidden; }
+    :root {
+      --side-nav-width: 180px;
+      --side-nav-collapsed-width: 46px;
+    }
     .shell-body {
       position: fixed; top: 0; left: 0; right: 0; bottom: 0;
       padding-top: 40px;
@@ -43,57 +48,183 @@
     .tab-panel.hidden { display: none; }
     .tab-frame { flex: 1; border: none; width: 100%; min-height: 0; }
     .workflow-arrow { color: var(--ui-muted); font-size: 11px; line-height: 40px; user-select: none; opacity: 0.3; }
+    .tab-label { display: inline; }
+    .bottom-label { display: none; }
+    .hero-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+      color: var(--ui-header);
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .hero-title .material-symbols-outlined {
+      font-size: 18px;
+      color: var(--ui-accent);
+      flex-shrink: 0;
+    }
+    body:not(.nav-side) .hero-toolbar .hero-icon-btn { color: var(--skin-tab-color, #d8e8ff); }
+    body:not(.nav-side) .hero-toolbar .hero-skin-wrap { border-left: none; }
+
+    .sidebar {
+      display: none;
+      position: fixed; top: 0; left: 0; bottom: 0;
+      width: var(--side-nav-width);
+      background: var(--skin-hero-bg, var(--ui-bg));
+      border-right: 1px solid var(--ui-line);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      z-index: 101;
+      flex-direction: column;
+      transition: width 0.2s ease;
+    }
+    .sidebar-brand {
+      display: flex; align-items: center; gap: 8px;
+      padding: 12px 10px; height: 40px;
+      border-bottom: 1px solid var(--ui-line);
+      overflow: hidden; white-space: nowrap;
+    }
+    .sidebar-brand h1 {
+      margin: 0; font-size: 0.95rem; line-height: 1;
+      letter-spacing: 0.3px; color: var(--ui-header);
+    }
+    .sidebar-brand .material-symbols-outlined {
+      font-size: 20px;
+      color: var(--ui-accent);
+      flex-shrink: 0;
+    }
+    .sidebar-nav {
+      flex: 1; display: flex; flex-direction: column;
+      padding: 8px 6px; gap: 1px;
+      overflow-y: auto; overflow-x: hidden;
+    }
+    .nav-btn {
+      all: unset; box-sizing: border-box;
+      display: flex; align-items: center; gap: 8px;
+      width: 100%; padding: 8px 8px;
+      border-radius: 6px; cursor: pointer;
+      font-size: 0.78rem; font-weight: 500;
+      color: var(--ui-muted);
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap; overflow: hidden;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,0.06); color: var(--ui-text); }
+    body[data-theme="light"] .nav-btn:hover { background: rgba(0,0,0,0.05); }
+    .nav-btn.active {
+      background: var(--skin-tab-active-bg, rgba(255,255,255,0.1));
+      color: var(--skin-tab-active-color, var(--ui-header));
+      font-weight: 600;
+    }
+    .nav-btn .material-symbols-outlined { font-size: 18px; flex-shrink: 0; }
+    .nav-label { overflow: hidden; text-overflow: ellipsis; }
+
+    .sidebar-bottom {
+      display: flex; flex-direction: column; gap: 1px;
+      padding: 6px; border-top: 1px solid var(--ui-line);
+    }
+    .util-btn {
+      all: unset; box-sizing: border-box;
+      display: flex; align-items: center; gap: 8px;
+      width: 100%; padding: 7px 8px;
+      border-radius: 6px; cursor: pointer;
+      font-size: 0.72rem; font-weight: 500;
+      color: var(--ui-muted);
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap; overflow: hidden;
+    }
+    .util-btn:hover { background: rgba(255,255,255,0.06); color: var(--ui-text); }
+    body[data-theme="light"] .util-btn:hover { background: rgba(0,0,0,0.05); }
+    .util-btn .material-symbols-outlined { font-size: 18px; flex-shrink: 0; }
+    .util-label { overflow: hidden; text-overflow: ellipsis; }
+
+    .side-nav-skin-list {
+      display: flex; flex-direction: column; gap: 1px;
+      padding: 6px 0 2px 28px;
+      margin-top: 2px;
+      border-top: 1px solid var(--ui-line);
+    }
+    .side-nav-skin-list[hidden] { display: none; }
+    .side-nav-skin-option {
+      all: unset;
+      padding: 5px 10px;
+      font-size: 0.72rem;
+      color: var(--ui-muted);
+      cursor: pointer;
+      transition: color 0.12s;
+      white-space: nowrap;
+    }
+    .side-nav-skin-option:hover { color: var(--ui-text); }
+    .side-nav-skin-option.active { color: var(--ui-accent); font-weight: 600; }
+    body.nav-collapsed .side-nav-skin-list { display: none !important; }
+
+    body.nav-side .hero { display: none; }
+    body.nav-side .sidebar { display: flex; }
+    body.nav-side .shell-body { padding-top: 0; left: var(--side-nav-width); }
+
+    body.nav-side.nav-collapsed .sidebar { width: var(--side-nav-collapsed-width); }
+    body.nav-side.nav-collapsed .shell-body { left: var(--side-nav-collapsed-width); }
+    body.nav-side.nav-collapsed .sidebar-brand h1,
+    body.nav-side.nav-collapsed .nav-label,
+    body.nav-side.nav-collapsed .util-label { display: none; }
+    body.nav-side.nav-collapsed .sidebar-brand { justify-content: center; padding: 12px 2px; }
+    body.nav-side.nav-collapsed .nav-btn,
+    body.nav-side.nav-collapsed .util-btn { justify-content: center; padding: 8px 0; gap: 0; }
+    body.nav-side.nav-collapsed .sidebar-nav { padding: 8px 2px; }
+    body.nav-side.nav-collapsed .sidebar-bottom { padding: 6px 2px; }
   </style>
 </head>
 <body data-skin="matte-dark" data-theme="dark">
 
   <header class="hero">
     <div class="hero-main">
-      <div><h1>Cluster Manager</h1></div>
+      <div class="hero-title">
+        <span class="material-symbols-outlined">hub</span>
+        <span class="hero-title-text">Cluster Manager</span>
+      </div>
       <div class="hero-tabs" role="tablist">
-        <button class="tab-btn active" role="tab" data-tab="install">
+        <button class="tab-btn active" role="tab" data-tab="install" title="Install">
           <span class="material-symbols-outlined" style="font-size:14px">install_desktop</span>
-          Install
+          <span class="tab-label">Install</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="network">
+        <button class="tab-btn" role="tab" data-tab="network" title="Network">
           <span class="material-symbols-outlined" style="font-size:14px">lan</span>
-          Network
+          <span class="tab-label">Network</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="test">
+        <button class="tab-btn" role="tab" data-tab="test" title="Test">
           <span class="material-symbols-outlined" style="font-size:14px">science</span>
-          Test
+          <span class="tab-label">Test</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="monitor">
+        <button class="tab-btn" role="tab" data-tab="monitor" title="Monitor">
           <span class="material-symbols-outlined" style="font-size:14px">monitor_heart</span>
-          Monitor
+          <span class="tab-label">Monitor</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="debug">
+        <button class="tab-btn" role="tab" data-tab="debug" title="Debug">
           <span class="material-symbols-outlined" style="font-size:14px">bug_report</span>
-          Debug
+          <span class="tab-label">Debug</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="fabric">
-          <span class="material-symbols-outlined" style="font-size:14px">hub</span>
-          Fabric
+        <button class="tab-btn" role="tab" data-tab="fabric" title="Fabric">
+          <span class="material-symbols-outlined" style="font-size:14px">device_hub</span>
+          <span class="tab-label">Fabric</span>
         </button>
-        <span class="workflow-arrow">→</span>
-        <button class="tab-btn" role="tab" data-tab="present">
+        <button class="tab-btn" role="tab" data-tab="present" title="Present">
           <span class="material-symbols-outlined" style="font-size:14px">slideshow</span>
-          Present
+          <span class="tab-label">Present</span>
         </button>
       </div>
     </div>
     <div class="hero-toolbar">
+      <button class="hero-icon-btn" id="navLayoutToggle" title="Switch to side navigation">
+        <span class="material-symbols-outlined">left_panel_open</span>
+        <span class="bottom-label" id="navLayoutLabel">Top-Bar</span>
+      </button>
       <button class="hero-icon-btn" id="themeToggle" title="Switch to light mode">
         <span class="material-symbols-outlined">dark_mode</span>
+        <span class="bottom-label" id="themeModeLabel">Light/Dark</span>
       </button>
       <div class="hero-skin-wrap">
         <button id="skinMenuBtn" class="hero-icon-btn" title="Theme" aria-haspopup="true" aria-expanded="false">
           <span class="material-symbols-outlined">settings</span>
+          <span class="bottom-label">Settings</span>
         </button>
         <div id="skinMenu" class="hero-skin-menu" hidden>
           <div class="hero-skin-menu-title">Skin</div>
@@ -107,6 +238,69 @@
       </div>
     </div>
   </header>
+
+  <nav class="sidebar">
+    <div class="sidebar-brand">
+      <span class="material-symbols-outlined">hub</span>
+      <h1>Cluster Manager</h1>
+    </div>
+    <div class="sidebar-nav" role="tablist">
+      <button class="nav-btn active" role="tab" aria-selected="true" data-tab="install" title="Install">
+        <span class="material-symbols-outlined">install_desktop</span>
+        <span class="nav-label">Install</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="network" title="Network">
+        <span class="material-symbols-outlined">lan</span>
+        <span class="nav-label">Network</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="test" title="Test">
+        <span class="material-symbols-outlined">science</span>
+        <span class="nav-label">Test</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="monitor" title="Monitor">
+        <span class="material-symbols-outlined">monitor_heart</span>
+        <span class="nav-label">Monitor</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="debug" title="Debug">
+        <span class="material-symbols-outlined">bug_report</span>
+        <span class="nav-label">Debug</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="fabric" title="Fabric">
+        <span class="material-symbols-outlined">device_hub</span>
+        <span class="nav-label">Fabric</span>
+      </button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="present" title="Present">
+        <span class="material-symbols-outlined">slideshow</span>
+        <span class="nav-label">Present</span>
+      </button>
+    </div>
+    <div class="sidebar-bottom">
+      <button class="util-btn" id="layoutToggleSide" title="Switch to top bar">
+        <span class="material-symbols-outlined">top_panel_open</span>
+        <span class="util-label">Top Bar</span>
+      </button>
+      <button class="util-btn" id="collapseToggleSide" title="Collapse sidebar">
+        <span class="material-symbols-outlined">left_panel_close</span>
+        <span class="util-label">Collapse</span>
+      </button>
+      <button class="util-btn" id="themeToggleSide" title="Switch to light mode">
+        <span class="material-symbols-outlined">dark_mode</span>
+        <span class="util-label">Light/Dark</span>
+      </button>
+      <button class="util-btn" id="skinToggleSide" title="Settings" aria-expanded="false">
+        <span class="material-symbols-outlined">settings</span>
+        <span class="util-label">Settings</span>
+      </button>
+      <div class="side-nav-skin-list" id="sideNavSkinList" hidden>
+        <button class="side-nav-skin-option active" data-skin="matte-dark">Matte Dark</button>
+        <button class="side-nav-skin-option" data-skin="blue">Corporate Blue</button>
+        <button class="side-nav-skin-option" data-skin="glass-dark">Glass Dark</button>
+        <button class="side-nav-skin-option" data-skin="amber">Amber</button>
+        <button class="side-nav-skin-option" data-skin="minimal-monochrome">Monochrome</button>
+        <button class="side-nav-skin-option" data-skin="soft-neutral-light">Soft Neutral</button>
+      </div>
+    </div>
+  </nav>
 
   <div class="shell-body">
     <div id="panel-install" class="tab-panel">
@@ -142,6 +336,10 @@
       "soft-neutral-light": "Soft Neutral"
     };
 
+    function getStored(key, fallback) {
+      try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; }
+    }
+
     function setSkin(skin) {
       if (!SKIN_LABELS[skin]) skin = "matte-dark";
       document.documentElement.setAttribute("data-skin", skin);
@@ -149,7 +347,7 @@
       var link = document.getElementById("skinStylesheet");
       if (link) link.href = "../css/skins/" + skin + ".css";
       try { localStorage.setItem("su-skin", skin); } catch (_) {}
-      document.querySelectorAll(".hero-skin-option").forEach(function(opt) {
+      document.querySelectorAll(".hero-skin-option, .side-nav-skin-option").forEach(function(opt) {
         opt.classList.toggle("active", opt.getAttribute("data-skin") === skin);
       });
     }
@@ -158,52 +356,94 @@
       document.documentElement.setAttribute("data-theme", theme);
       document.body.setAttribute("data-theme", theme);
       try { localStorage.setItem("su-theme", theme); } catch (_) {}
-      var icon = document.querySelector("#themeToggle .material-symbols-outlined");
-      if (icon) icon.textContent = theme === "dark" ? "dark_mode" : "light_mode";
-      document.getElementById("themeToggle").title =
-        theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+
+      document.querySelectorAll("#themeToggle .material-symbols-outlined, #themeToggleSide .material-symbols-outlined").forEach(function(icon) {
+        icon.textContent = theme === "dark" ? "dark_mode" : "light_mode";
+      });
+      var topBtn = document.getElementById("themeToggle");
+      var sideBtn = document.getElementById("themeToggleSide");
+      if (topBtn) topBtn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+      if (sideBtn) sideBtn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
     }
 
-    setSkin(localStorage.getItem("su-skin") || "matte-dark");
-    setTheme(localStorage.getItem("su-theme") || "dark");
-
-    document.getElementById("themeToggle").addEventListener("click", function() {
+    function toggleTheme() {
       var current = document.body.getAttribute("data-theme") || "dark";
       setTheme(current === "dark" ? "light" : "dark");
-    });
+    }
 
-    document.getElementById("skinMenuBtn").addEventListener("click", function() {
-      var menu = document.getElementById("skinMenu");
-      var shown = !menu.hidden;
-      menu.hidden = shown;
-      this.setAttribute("aria-expanded", String(!shown));
-    });
+    function isSideExpanded() {
+      return document.body.classList.contains("nav-side") && !document.body.classList.contains("nav-collapsed");
+    }
 
-    document.querySelectorAll(".hero-skin-option").forEach(function(opt) {
-      opt.addEventListener("click", function() {
-        setSkin(this.getAttribute("data-skin"));
-        document.getElementById("skinMenu").hidden = true;
-        document.getElementById("skinMenuBtn").setAttribute("aria-expanded", "false");
-      });
-    });
-
-    document.addEventListener("click", function(e) {
-      var wrap = document.querySelector(".hero-skin-wrap");
-      if (wrap && !wrap.contains(e.target)) {
-        document.getElementById("skinMenu").hidden = true;
-        document.getElementById("skinMenuBtn").setAttribute("aria-expanded", "false");
+    function syncSideSkinList() {
+      var list = document.getElementById("sideNavSkinList");
+      var btn = document.getElementById("skinToggleSide");
+      if (!list || !btn) return;
+      if (!isSideExpanded()) {
+        list.hidden = true;
       }
-    });
+      btn.setAttribute("aria-expanded", String(!list.hidden));
+    }
 
-    var TAB_ORDER = ["install","network","test","monitor","debug","fabric","present"];
-    var tabs = document.querySelectorAll(".hero-tabs .tab-btn");
+    function setLayout(layout) {
+      if (layout === "side") {
+        document.body.classList.add("nav-side");
+      } else {
+        document.body.classList.remove("nav-side");
+        document.body.classList.remove("nav-collapsed");
+      }
+      try { localStorage.setItem("su-nav-layout", layout); } catch (_) {}
 
-    function activateTab(target) {
-      tabs.forEach(function(t) { t.classList.remove("active"); });
-      var btn = document.querySelector('[data-tab="' + target + '"]');
-      if (btn) btn.classList.add("active");
+      var topLayoutBtn = document.getElementById("navLayoutToggle");
+      if (topLayoutBtn) {
+        topLayoutBtn.title = layout === "side" ? "Switch to top navigation" : "Switch to side navigation";
+        var i = topLayoutBtn.querySelector(".material-symbols-outlined");
+        if (i) i.textContent = layout === "side" ? "top_panel_open" : "left_panel_open";
+      }
+
+      syncSideSkinList();
+    }
+
+    function setCollapsed(collapsed) {
+      if (!document.body.classList.contains("nav-side")) return;
+      if (collapsed) {
+        document.body.classList.add("nav-collapsed");
+      } else {
+        document.body.classList.remove("nav-collapsed");
+      }
+      try { localStorage.setItem("su-nav-collapsed", collapsed ? "1" : "0"); } catch (_) {}
+      var btn = document.getElementById("collapseToggleSide");
+      if (btn) {
+        btn.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+        var icon = btn.querySelector(".material-symbols-outlined");
+        if (icon) icon.textContent = collapsed ? "left_panel_open" : "left_panel_close";
+        var label = btn.querySelector(".util-label");
+        if (label) label.textContent = collapsed ? "Expand" : "Collapse";
+      }
+      syncSideSkinList();
+    }
+
+    function toggleTopSkinMenu() {
+      var menu = document.getElementById("skinMenu");
+      if (!menu) return;
+      menu.hidden = !menu.hidden;
+      document.getElementById("skinMenuBtn").setAttribute("aria-expanded", String(!menu.hidden));
+    }
+    function closeTopSkinMenu() {
+      var menu = document.getElementById("skinMenu");
+      if (!menu) return;
+      menu.hidden = true;
+      document.getElementById("skinMenuBtn").setAttribute("aria-expanded", "false");
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll(".hero-tabs .tab-btn, .sidebar-nav .nav-btn").forEach(function(t) {
+        var target = t.getAttribute("data-tab") === tabId;
+        t.classList.toggle("active", target);
+        t.setAttribute("aria-selected", String(target));
+      });
       document.querySelectorAll(".tab-panel").forEach(function(p) { p.classList.add("hidden"); });
-      var panel = document.getElementById("panel-" + target);
+      var panel = document.getElementById("panel-" + tabId);
       if (panel) {
         panel.classList.remove("hidden");
         var frame = panel.querySelector("iframe[data-src]");
@@ -214,18 +454,79 @@
       }
     }
 
-    tabs.forEach(function(tab) {
+    setSkin(getStored("su-skin", "matte-dark"));
+    setTheme(getStored("su-theme", "dark"));
+    setLayout(getStored("su-nav-layout", "top"));
+    if (document.body.classList.contains("nav-side")) {
+      setCollapsed(getStored("su-nav-collapsed", "0") === "1");
+    }
+    if (!isSideExpanded()) {
+      var sideList = document.getElementById("sideNavSkinList");
+      if (sideList) sideList.hidden = true;
+    }
+
+    document.getElementById("themeToggle").addEventListener("click", toggleTheme);
+    document.getElementById("themeToggleSide").addEventListener("click", toggleTheme);
+
+    document.getElementById("navLayoutToggle").addEventListener("click", function() {
+      setLayout(document.body.classList.contains("nav-side") ? "top" : "side");
+      if (document.body.classList.contains("nav-side")) {
+        setCollapsed(getStored("su-nav-collapsed", "0") === "1");
+      }
+    });
+    document.getElementById("layoutToggleSide").addEventListener("click", function() { setLayout("top"); });
+    document.getElementById("collapseToggleSide").addEventListener("click", function() {
+      setCollapsed(!document.body.classList.contains("nav-collapsed"));
+    });
+
+    document.getElementById("skinMenuBtn").addEventListener("click", toggleTopSkinMenu);
+    document.querySelectorAll(".hero-skin-option").forEach(function(opt) {
+      opt.addEventListener("click", function() {
+        setSkin(this.getAttribute("data-skin"));
+        closeTopSkinMenu();
+      });
+    });
+    document.addEventListener("click", function(e) {
+      var wrap = document.querySelector(".hero-toolbar .hero-skin-wrap");
+      if (wrap && !wrap.contains(e.target)) closeTopSkinMenu();
+    });
+
+    document.getElementById("skinToggleSide").addEventListener("click", function() {
+      var list = document.getElementById("sideNavSkinList");
+      if (document.body.classList.contains("nav-side") &&
+          document.body.classList.contains("nav-collapsed")) {
+        setCollapsed(false);
+        list.hidden = false;
+        this.setAttribute("aria-expanded", "true");
+        return;
+      }
+      if (!isSideExpanded()) return;
+      list.hidden = !list.hidden;
+      this.setAttribute("aria-expanded", String(!list.hidden));
+    });
+    document.querySelectorAll(".side-nav-skin-option").forEach(function(opt) {
+      opt.addEventListener("click", function() { setSkin(this.getAttribute("data-skin")); });
+    });
+
+    document.querySelector(".sidebar").addEventListener("click", function(e) {
+      if (!document.body.classList.contains("nav-side")) return;
+      if (e.target.closest("button")) return;
+      if (e.target.closest(".side-nav-skin-option")) return;
+      setCollapsed(!document.body.classList.contains("nav-collapsed"));
+    });
+
+    document.querySelectorAll(".hero-tabs .tab-btn, .sidebar-nav .nav-btn").forEach(function(tab) {
       tab.addEventListener("click", function() {
-        if (this.disabled) return;
-        activateTab(this.getAttribute("data-tab"));
+        if (!this.disabled) switchTab(this.getAttribute("data-tab"));
       });
     });
 
+    var TAB_ORDER = ["install","network","test","monitor","debug","fabric","present"];
     document.addEventListener("keydown", function(e) {
       if (e.ctrlKey && e.key >= "1" && e.key <= "7") {
         e.preventDefault();
         var idx = parseInt(e.key, 10) - 1;
-        if (idx < TAB_ORDER.length) activateTab(TAB_ORDER[idx]);
+        if (idx < TAB_ORDER.length) switchTab(TAB_ORDER[idx]);
       }
     });
   </script>

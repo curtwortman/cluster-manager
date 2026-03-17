@@ -9,6 +9,7 @@ config/
 *.log
 *.png
 *.txt
+inventory.ini
 .agent
 __pycache__
 ! requirements.txt

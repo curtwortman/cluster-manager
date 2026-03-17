@@ -338,6 +338,52 @@ Every page must include the `@font-face` declaration for the self-hosted icon fo
 **Workflow arrows**: `<span class="workflow-arrow">→</span>` between header tabs.
 - Color: `var(--ui-muted)`, `opacity: 0.3`, `font-size: 11px`
 
+### 6.2A Shell Sidebar Navigation (Reusable)
+
+The shell supports two interchangeable nav layouts:
+
+- **Top bar mode** (default): horizontal tab flow in the header.
+- **Side bar mode**: vertical left rail with tabs near the top and utility controls near the bottom.
+
+Use CSS variables so widths can be tuned per project:
+
+```css
+:root {
+  --side-nav-width: 120px;
+  --side-nav-collapsed-width: 40px;
+}
+```
+
+Recommended behavior contract:
+
+- Add `nav-side` class on `<body>` to switch to side mode.
+- Add `nav-collapsed` class on `<body>` for compact icon-only rail.
+- In side mode:
+  - Pin tab stack to top (`justify-content: flex-start`).
+  - Hide workflow arrows.
+  - Use flat tab rows (no pill/oval button chrome).
+  - Keep bottom utility controls in a vertical group with divider lines.
+- In collapsed mode:
+  - Hide labels, keep icons centered.
+  - Use the collapsed width variable for both sidebar and content offset.
+
+Utility controls pattern:
+
+- Include controls for: layout toggle, collapse/expand, theme toggle, settings.
+- In expanded side mode, show one-word labels (`Top-Bar`, `Collapse`, `Light/Dark`, `Settings`).
+- In collapsed side mode, hide labels and keep icon-only controls.
+
+Interaction/persistence pattern:
+
+- Persist layout preference to `localStorage` (example: `su-nav-layout` = `top|side`).
+- Persist collapse preference to `localStorage` (example: `su-nav-collapsed` = `1|0`).
+- Rehydrate both on load before binding event handlers.
+
+Tooltip pattern:
+
+- Use `title` on each shell tab button for short purpose text.
+- Keep in-header descriptive copy minimal; put long descriptions in tooltips.
+
 ### 6.3 Mode Tabs (In-Page)
 
 - Used in: `network.html`
@@ -1084,6 +1130,20 @@ function clearLog() { document.getElementById("logPanel").textContent = ""; }
 | IM Benchmark | `im` | Plan → Deploy → Analyze → Profile → Report → Present | `~/workspace/im-benchmark` |
 | Cluster Manager | `su` | Install → Network → Test → Monitor → Debug → Fabric → Present | `~/workspace/cluster-manager` |
 | GPU Planner | `gp` | Plan → Compare → Network → Rack → TCO → BOM → Present | `~/workspace/gpu-planner` |
+
+### 12.9 Sidebar Transfer Recipe (Any Project)
+
+Use this when porting the shell to another product:
+
+- [ ] Add `--side-nav-width` and `--side-nav-collapsed-width` CSS variables.
+- [ ] Add `nav-side` and `nav-collapsed` body classes with matching layout rules.
+- [ ] Offset shell content (`.shell-body`) by the same width variables.
+- [ ] Convert side-mode tabs to flat nav rows (no pill/oval outlines).
+- [ ] Add bottom utility controls with optional one-word labels in expanded mode.
+- [ ] Hide labels automatically in collapsed mode.
+- [ ] Add tab tooltips via `title` for concise behavior descriptions.
+- [ ] Store layout/collapse state in project-prefixed localStorage keys.
+- [ ] Keep top mode untouched so projects can switch layouts at runtime.
 
 ## 13) Recommended Styling Rules for Future Work
 
