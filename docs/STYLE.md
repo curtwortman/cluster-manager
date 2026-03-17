@@ -1,8 +1,8 @@
 ---
-title: Scaleout Utilities UI Style Guide
+title: Cluster Manager UI Style Guide
 category: design
 tags:
-  - scaleout-utils
+  - cluster-manager
   - design/style-guide
   - css
   - ui
@@ -19,9 +19,9 @@ related:
   - "[[README]]"
 ---
 
-# Scaleout Utilities UI Style Guide
+# Cluster Manager UI Style Guide
 
-This document captures the UI and CSS style system implemented across the Scaleout Utilities dashboard. It also serves as the **canonical style transfer reference** — Section 12 provides the complete recipe for applying this design system to any new project.
+This document captures the UI and CSS style system implemented across the Cluster Manager dashboard. It also serves as the **canonical style transfer reference** — Section 12 provides the complete recipe for applying this design system to any new project.
 
 ### Document sections
 
@@ -683,7 +683,7 @@ This section provides the complete recipe for adopting this design system in any
 ```text
 your-project/
 ├── css/
-│   ├── base.css                          ← copy from scaleout-utils/css/base.css
+│   ├── base.css                          ← copy from cluster-manager/css/base.css
 │   ├── fonts/
 │   │   └── material-symbols-outlined.woff2  ← copy from css/fonts/
 │   └── skins/
@@ -1082,7 +1082,7 @@ function clearLog() { document.getElementById("logPanel").textContent = ""; }
 | Project | Prefix | Tabs | Source |
 | :--- | :--- | :--- | :--- |
 | IM Benchmark | `im` | Plan → Deploy → Analyze → Profile → Report → Present | `~/workspace/im-benchmark` |
-| Scaleout Utilities | `su` | Install → Network → Test → Monitor → Debug → Fabric → Present | `~/workspace/scaleout-utils` |
+| Cluster Manager | `su` | Install → Network → Test → Monitor → Debug → Fabric → Present | `~/workspace/cluster-manager` |
 | GPU Planner | `gp` | Plan → Compare → Network → Rack → TCO → BOM → Present | `~/workspace/gpu-planner` |
 
 ## 13) Recommended Styling Rules for Future Work

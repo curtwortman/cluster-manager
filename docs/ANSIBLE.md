@@ -1,6 +1,6 @@
-# Ansible Handbook: Scaleout Utilities
+# Ansible Handbook: Cluster Manager
 
-This handbook acts as a comprehensive guide for using Ansible within the Scaleout Utilities project. It covers core concepts, setup, common workflows, and troubleshooting.
+This handbook acts as a comprehensive guide for using Ansible within the Cluster Manager project. It covers core concepts, setup, common workflows, and troubleshooting.
 
 ## 1. Introduction
 
@@ -43,7 +43,7 @@ Always start by ensuring your environment is set up:
 
 ```bash
 ./setup.sh
-source .scaleout-utils-venv/bin/activate
+source .cluster-manager-venv/bin/activate
 ```
 
 This installs Ansible and dependencies into a local virtual environment.
@@ -181,7 +181,7 @@ When using the `synchronize` module (rsync) with proxies, standard Ansible SSH a
 
 **"Module not found"**
 
-- Ensure you activated the venv: `source .scaleout-utils-venv/bin/activate`
+- Ensure you activated the venv: `source .cluster-manager-venv/bin/activate`
 
 **"Undefined variable"**
 

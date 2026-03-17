@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ansible Custom Fact: scaleout_net
+# Ansible Custom Fact: cluster_net
 # Gathers generic networking information (nicctl, lshw) that is commonly used
 # across different playbooks (net_info, net_debug).
 

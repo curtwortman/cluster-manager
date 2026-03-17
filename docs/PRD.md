@@ -1,4 +1,4 @@
-# Scaleout Utilities — Product Requirements Document
+# Cluster Manager — Product Requirements Document
 
 > **Version**: 1.0
 > **Last updated**: 2026-03-09
@@ -7,7 +7,7 @@
 
 ## 1. Purpose
 
-Scaleout Utilities is a production-ready automation toolkit that manages the full lifecycle of AMD ROCm and AI-NIC (Pollara) clusters — from bare-metal provisioning through fabric diagnostics and performance benchmarking.
+Cluster Manager is a production-ready automation toolkit that manages the full lifecycle of AMD ROCm and AI-NIC (Pollara) clusters — from bare-metal provisioning through fabric diagnostics and performance benchmarking.
 
 **Problem**: Deploying and operating large-scale AMD GPU clusters involves dozens of interdependent configuration steps across BIOS, OS, drivers, networking, and runtime tuning. Manual execution is error-prone, slow, and impossible to reproduce at scale.
 
@@ -201,7 +201,7 @@ Three primary host groups drive all playbook targeting:
 
 | Variable | Purpose |
 | :--- | :--- |
-| `PROJECT` | Project identifier (`scaleout-utils`) |
+| `PROJECT` | Project identifier (`cluster-manager`) |
 | `RESULTS_DIR` | Root directory for all output (`results/`) |
 | `CONFIG_DIR` | Configuration directory (`config/`) |
 
@@ -309,7 +309,7 @@ All playbooks write to `results/` with a consistent directory structure:
 ## 11. Project Structure
 
 ```text
-scaleout-utils/
+cluster-manager/
 ├── setup.sh                        # Environment bootstrap
 ├── install.sh                      # Installation runner
 ├── network.sh                      # Network/fabric runner

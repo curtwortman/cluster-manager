@@ -1,5 +1,5 @@
 #!/bin/bash
-# .project_rc - Project-specific shell enhancements for Scaleout Utilities
+# .project_rc - Project-specific shell enhancements for Cluster Manager
 
 # "ap" = smart ansible-playbook
 # Automatically finds the project root and pivots there to run the playbook.

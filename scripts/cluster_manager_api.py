@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight HTTP API server for the Scaleout Utilities dashboard.
+"""Lightweight HTTP API server for the Cluster Manager dashboard.
 
 Mirrors the im-benchmark regression_queue_api.py pattern: stdlib http.server
 with ThreadingHTTPServer, single-origin serving of static files + REST API.
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-log = logging.getLogger("scaleout-api")
+log = logging.getLogger("cluster-manager-api")
 
 # Runner scripts and their valid modes
 _RUNNERS: Dict[str, Dict[str, Any]] = {
@@ -54,7 +54,7 @@ _jobs_lock = threading.Lock()
 
 
 def _run_script(repo_root: Path, domain: str, mode: str) -> None:
-    """Execute a runner script in a background thread, tracking status."""
+    """Execute a runner script in a background thread, streaming output."""
     key = f"{domain}:{mode}"
     script = repo_root / _RUNNERS[domain]["script"]
     cmd = ["bash", str(script), mode]
@@ -70,25 +70,33 @@ def _run_script(repo_root: Path, domain: str, mode: str) -> None:
         }
 
     try:
-        proc = subprocess.run(
-            cmd, cwd=repo_root, capture_output=True, text=True, timeout=3600,
+        proc = subprocess.Popen(
+            cmd, cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
         )
+        buf: List[str] = []
+        for line in proc.stdout:  # type: ignore[union-attr]
+            buf.append(line)
+            if len(buf) > 2000:
+                buf = buf[-1500:]
+            with _jobs_lock:
+                _jobs[key]["output"] = "".join(buf)
+        proc.wait(timeout=3600)
         with _jobs_lock:
+            _jobs[key]["output"] = "".join(buf)
             _jobs[key]["status"] = "done" if proc.returncode == 0 else "error"
             _jobs[key]["exit_code"] = proc.returncode
-            _jobs[key]["output"] = proc.stdout[-8000:] if proc.stdout else ""
-            if proc.stderr:
-                _jobs[key]["output"] += "\n--- stderr ---\n" + proc.stderr[-4000:]
     except subprocess.TimeoutExpired:
+        proc.kill()
         with _jobs_lock:
             _jobs[key]["status"] = "error"
             _jobs[key]["exit_code"] = -1
-            _jobs[key]["output"] = "Timed out after 3600s"
+            _jobs[key]["output"] += "\nTimed out after 3600s"
     except Exception as exc:
         with _jobs_lock:
             _jobs[key]["status"] = "error"
             _jobs[key]["exit_code"] = -1
-            _jobs[key]["output"] = str(exc)
+            _jobs[key]["output"] += f"\n{exc}"
 
 
 def _parse_inventory(repo_root: Path) -> Dict[str, Any]:
@@ -214,13 +222,25 @@ def _scan_results(results_dir: Path, domain: str) -> Dict[str, Any]:
     return {"domain": domain, "files": files, "data": latest}
 
 
-class ScaleoutApiHandler(BaseHTTPRequestHandler):
-    server_version = "ScaleoutAPI/0.1"
+class ClusterManagerApiHandler(BaseHTTPRequestHandler):
+    server_version = "ClusterManagerAPI/0.1"
+
+    def _cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _json(self, code: int, payload: Dict[str, Any]) -> None:
         body = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self._cors_headers()
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -322,6 +342,22 @@ class ScaleoutApiHandler(BaseHTTPRequestHandler):
             return
 
         parts = [p for p in path.split("/") if p]
+
+        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "output":
+            job_key = parts[2].replace("-", ":", 1)
+            with _jobs_lock:
+                job = _jobs.get(job_key)
+            if not job:
+                self._json(HTTPStatus.NOT_FOUND, {"error": f"no job: {job_key}"})
+            else:
+                self._json(HTTPStatus.OK, {
+                    "key": job_key,
+                    "status": job["status"],
+                    "output": job["output"],
+                    "exit_code": job["exit_code"],
+                })
+            return
+
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "results":
             domain = parts[2]
             result = _scan_results(self._results_dir(), domain)
@@ -386,7 +422,7 @@ class ScaleoutApiHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="HTTP API for Scaleout Utilities dashboard")
+    ap = argparse.ArgumentParser(description="HTTP API for Cluster Manager dashboard")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8686)
     ap.add_argument("--repo-root", default=".")
@@ -399,12 +435,12 @@ def main() -> int:
     repo_root = Path(args.repo_root).resolve()
     results_dir = Path(args.results_dir).resolve() if args.results_dir else repo_root / "results"
 
-    server = ThreadingHTTPServer((args.host, args.port), ScaleoutApiHandler)
+    server = ThreadingHTTPServer((args.host, args.port), ClusterManagerApiHandler)
     server.repo_root = repo_root  # type: ignore[attr-defined]
     server.results_dir = results_dir  # type: ignore[attr-defined]
     server.start_time = time.time()  # type: ignore[attr-defined]
 
-    print(f"Scaleout API listening on http://{args.host}:{args.port}")
+    print(f"Cluster Manager API listening on http://{args.host}:{args.port}")
     print(f"Dashboard: http://{args.host}:{args.port}/dashboard")
     print(f"Repo root: {repo_root}")
     print(f"Results:   {results_dir}")

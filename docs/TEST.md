@@ -1,8 +1,8 @@
-# Scaleout Utils: Test & Verification Handbook
+# Cluster Manager: Test & Verification Handbook
 
 ## Overview
 
-This guide covers how to validate the system health, verify the installation, and benchmark the performance of the Scaleout Utils environment. It serves as a handbook for ensuring your cluster is operating at peak efficiency.
+This guide covers how to validate the system health, verify the installation, and benchmark the performance of the Cluster Manager environment. It serves as a handbook for ensuring your cluster is operating at peak efficiency.
 
 ## Usage
 

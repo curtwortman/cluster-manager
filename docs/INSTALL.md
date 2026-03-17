@@ -1,8 +1,8 @@
-# Scaleout Utils: Installation Guide & Handbook
+# Cluster Manager: Installation Guide & Handbook
 
 ## Overview
 
-This comprehensive guide details the installation process for the Scaleout Utils suite. It is designed to take a fresh system from zero to a fully configured environment ready for AI/HPC workloads with AMD GPUs and high-performance networking.
+This comprehensive guide details the installation process for the Cluster Manager suite. It is designed to take a fresh system from zero to a fully configured environment ready for AI/HPC workloads with AMD GPUs and high-performance networking.
 
 ## Prerequisites
 
@@ -39,7 +39,7 @@ The `setup.sh` script is the entry point. It prepares your local control environ
 **What it does:**
 
 - Installs base system dependencies (`sshpass`, `ipmitool`, `python3-venv`).
-- Creates a Python virtual environment (`.scaleout-utils-venv`).
+- Creates a Python virtual environment (`.cluster-manager-venv`).
 - Installs Python requirements from `requirements.txt`.
 - Generates a default `.env` file for project variables (`RESULTS_DIR`, `CONFIG_DIR`).
 - Generates a local Ansible inventory at `config/inventory.ini`.

@@ -60,10 +60,10 @@
       become: yes
       tags: [always]
 
-    - name: Deploy scaleout network fact script
+    - name: Deploy cluster network fact script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/network/scaleout_net.fact"
-        dest: /etc/ansible/facts.d/scaleout_net.fact
+        src: "{{ playbook_dir }}/../../scripts/network/cluster_net.fact"
+        dest: /etc/ansible/facts.d/cluster_net.fact
         mode: '0755'
       become: yes
       register: fact_script
@@ -311,10 +311,10 @@
           host: "{{ ansible_host | default(inventory_hostname) }}"
           timestamp: "{{ datetime }}"
           basic_summary: "{{ basic_info.stdout_lines | default([]) }}"
-          lshw_businfo: "{{ ansible_local.scaleout_net.lshw_businfo | default([]) }}"
-          interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
-          port: "{{ ansible_local.scaleout_net.port | default({}) }}"
-          port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
+          lshw_businfo: "{{ ansible_local.cluster_net.lshw_businfo | default([]) }}"
+          interfaces: "{{ ansible_local.cluster_net.interfaces | default([]) }}"
+          port: "{{ ansible_local.cluster_net.port | default({}) }}"
+          port_stats: "{{ ansible_local.cluster_net.port_stats | default({}) }}"
       tags: [detailed, detailed_json, basic, always]
 
     - name: Ensure per-host results directory exists

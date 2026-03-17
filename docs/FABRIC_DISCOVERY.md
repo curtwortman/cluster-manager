@@ -272,7 +272,7 @@ python3 scripts/networking/fabric_report.py \
 ### 1. Run the Complete Pipeline
 
 ```bash
-cd /path/to/scaleout-utils
+cd /path/to/cluster-manager
 ansible-playbook -i config/inventory.ini fabric_discovery.yaml
 ```
 
@@ -565,7 +565,7 @@ links:
 
 ```bash
 # Cron job for daily health checks
-0 6 * * * cd /path/to/scaleout-utils && \
+0 6 * * * cd /path/to/cluster-manager && \
   ansible-playbook -i config/iansible-playbook playbooks/networking/fabric_discovery.yaml --tags validatel -s "Fabric Health Report" admin@example.com < results/fabric_discovery/fabric_report.md
 ```
 

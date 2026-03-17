@@ -67,9 +67,9 @@ def get_safe_value(data, key):
         return val.get('value')
     return val
 
-def parse_scaleout_ip(ip, pattern=None):
+def parse_cluster_ip(ip, pattern=None):
     """
-    Parse ScaleOut IP address into components using path pattern or standard heuristics.
+    Parse cluster IP address into components using path pattern or standard heuristics.
     pattern: e.g. "172.<RailSubnet>.<LeafGroup>.<HostID>"
     """
     if not ip or ip == 'N/A': return None
@@ -265,10 +265,10 @@ def analyze_fabric(hostvars):
         # Phase 1: Ingest Hosts
         if 'node_servers' in group_names:
             # Extract custom network facts if available
-            scaleout_net = vars.get('ansible_local', {}).get('scaleout_net', {})
-            bonding_info = scaleout_net.get('bonding', {})
-            pause_params = scaleout_net.get('pause_params', {})
-            nic_interfaces = scaleout_net.get('interfaces', [])
+            cluster_net = vars.get('ansible_local', {}).get('cluster_net', {})
+            bonding_info = cluster_net.get('bonding', {})
+            pause_params = cluster_net.get('pause_params', {})
+            nic_interfaces = cluster_net.get('interfaces', [])
 
             # Custom Port Aggregator Linkage
             # Helper to find metrics for an interface
@@ -295,7 +295,7 @@ def analyze_fabric(hostvars):
 
                     # 2. Find Port UUID via properties matching (mirrors nic_summary.py)
                     # nicctl output structure: {'nic': [{'id': 'uuid', 'port': [{'status': {'mac_address': '...', ...}}]}]}
-                    port_data = scaleout_net.get('port', {})
+                    port_data = cluster_net.get('port', {})
                     matched_uuid = None
                     matched_status = {}
 
@@ -329,7 +329,7 @@ def analyze_fabric(hostvars):
                         identity['LinkSM'] = matched_status.get('link_fsm_state', 'N/A')
 
                         # 3. Stats - Structure: {'nic': [{'id': 'uuid', 'port': [{'statistics': {...}}]}]}
-                        stats_data = scaleout_net.get('port_stats', {})
+                        stats_data = cluster_net.get('port_stats', {})
                         matched_stats = {}
 
                         for nic in stats_data.get('nic', []):
@@ -1857,7 +1857,7 @@ def validate_fabric(model, output_dir=None):
             details = l.get('details', {}).get('Host Interface', {})
             ip = details.get('IP Address', 'N/A')
 
-            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
+            parsed = parse_cluster_ip(ip, pattern=val_rules.get('ip_pattern'))
             if not parsed: continue
 
             leaf_grp = parsed['group']
@@ -1916,7 +1916,7 @@ def validate_fabric(model, output_dir=None):
                      summary['warnings'] += 1
                      continue
                  if expected_subnet:
-                     parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
+                     parsed = parse_cluster_ip(ip, pattern=val_rules.get('ip_pattern'))
                      if parsed:
                          actual_subnet = parsed['tier']
                          if actual_subnet != expected_subnet:
@@ -2030,7 +2030,7 @@ def validate_fabric(model, output_dir=None):
                 return (int(nums[-1]) // 4) + 1
 
             # Check 1: Leaf Group (IP Based)
-            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
+            parsed = parse_cluster_ip(ip, pattern=val_rules.get('ip_pattern'))
             if parsed:
                  leaf_grp = parsed['group'] # 1 or 2
                  expected_suffix = f"-L{leaf_grp}"
@@ -2079,7 +2079,7 @@ def validate_fabric(model, output_dir=None):
             ip = details.get('IP Address', 'N/A')
             iface = details.get('Interface', 'Unknown')
 
-            parsed = parse_scaleout_ip(ip, pattern=val_rules.get('ip_pattern'))
+            parsed = parse_cluster_ip(ip, pattern=val_rules.get('ip_pattern'))
             if parsed:
                  leaf_grp = parsed['group'] # 1 or 2
 
@@ -2243,11 +2243,11 @@ def hydrate_hostvars_from_disk(hostvars, output_dir):
                              vars['lldp_info'] = {'lldp': {'interface': interfaces}}
                  except: pass
 
-             # Populate scaleout_net facts
+             # Populate cluster_net facts
              if 'ansible_local' not in vars: vars['ansible_local'] = {}
-             if 'scaleout_net' not in vars['ansible_local']: vars['ansible_local']['scaleout_net'] = {}
+             if 'cluster_net' not in vars['ansible_local']: vars['ansible_local']['cluster_net'] = {}
 
-             sn = vars['ansible_local']['scaleout_net']
+             sn = vars['ansible_local']['cluster_net']
              sn['port'] = vars.get('node_ports', {})
              sn['port_stats'] = vars.get('node_counters', {})
 

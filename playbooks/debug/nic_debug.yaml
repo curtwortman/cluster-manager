@@ -77,8 +77,8 @@
 
     - name: Copy custom fact script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/network/scaleout_net.fact"
-        dest: /etc/ansible/facts.d/scaleout_net.fact
+        src: "{{ playbook_dir }}/../../scripts/network/cluster_net.fact"
+        dest: /etc/ansible/facts.d/cluster_net.fact
         mode: "0755"
       register: fact_script
       tags: [always]
@@ -2063,20 +2063,20 @@
     # ==========================================
     - name: "[Matrix] Collect Interface Matrix Data (port JSON from facts)"
       copy:
-        content: "{{ ansible_local.scaleout_net.port | default({}) | to_nice_json }}"
+        content: "{{ ansible_local.cluster_net.port | default({}) | to_nice_json }}"
         dest: "{{ remote_results_dir }}/matrix_port.json"
       tags: [always]
 
     - name: "[Matrix] Collect Interface Matrix Data (stats JSON from facts)"
       copy:
-        content: "{{ ansible_local.scaleout_net.port_stats | default({}) | to_nice_json }}"
+        content: "{{ ansible_local.cluster_net.port_stats | default({}) | to_nice_json }}"
         dest: "{{ remote_results_dir }}/matrix_stats.json"
       tags: [always]
 
     - name: Copy custom fact script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/network/scaleout_net.fact"
-        dest: /etc/ansible/facts.d/scaleout_net.fact
+        src: "{{ playbook_dir }}/../../scripts/network/cluster_net.fact"
+        dest: /etc/ansible/facts.d/cluster_net.fact
         mode: '0755'
       register: fact_script
 
@@ -2087,7 +2087,7 @@
 
     - name: "[Matrix] Collect Interface Matrix Data (interfaces JSON)"
       copy:
-        content: "{{ ansible_local.scaleout_net.interfaces | default([]) | to_nice_json }}"
+        content: "{{ ansible_local.cluster_net.interfaces | default([]) | to_nice_json }}"
         dest: "{{ remote_results_dir }}/matrix_interfaces.json"
       tags: [always]
 
@@ -2186,9 +2186,9 @@
           all_checks: "{{ nic_debug_summary }}"
           failed_checks: "{{ nic_debug_summary | select('search', 'FAIL') | list }}"
           warning_checks: "{{ nic_debug_summary | select('search', 'WARN') | list }}"
-          interfaces: "{{ ansible_local.scaleout_net.interfaces | default([]) }}"
-          port: "{{ ansible_local.scaleout_net.port | default({}) }}"
-          port_stats: "{{ ansible_local.scaleout_net.port_stats | default({}) }}"
+          interfaces: "{{ ansible_local.cluster_net.interfaces | default([]) }}"
+          port: "{{ ansible_local.cluster_net.port | default({}) }}"
+          port_stats: "{{ ansible_local.cluster_net.port_stats | default({}) }}"
           interface_matrix: "{{ (matrix_json_slurp.content | b64decode | from_json) if matrix_json_slurp.content is defined else {} }}"
           lldp_neighbors: "{{ (lldp_json_slurp.content | b64decode | from_json) if lldp_json_slurp.content is defined else {} }}"
       tags: [always]

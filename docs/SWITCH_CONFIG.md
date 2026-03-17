@@ -410,7 +410,7 @@ Schedule daily configuration exports:
 
 ```bash
 # Cron entry example: Daily at 2 AM
-0 2 * * * cd /path/to/scaleout-utils && ansible-playbook switch_config.yaml
+0 2 * * * cd /path/to/cluster-manager && ansible-playbook switch_config.yaml
 ```
 
 ### Pre-Change Backup
@@ -830,7 +830,7 @@ show logging | tail -50
 
 3. **Schedule regular backups**
    - Daily automated exports for disaster recovery
-   - Use cron: `0 2 * * * cd /path/to/scaleout-utils && ansible-playbook switch_config.yaml`
+   - Use cron: `0 2 * * * cd /path/to/cluster-manager && ansible-playbook switch_config.yaml`
 
 4. **Version control your configs**
    - Store exported configs in Git for change tracking

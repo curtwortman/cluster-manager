@@ -1,10 +1,10 @@
-# Scaleout Utilities
+# Cluster Manager
 
 A comprehensive collection of Ansible playbooks and scripts for efficiently installing, configuring, validating, and benchmarking AMD ROCm and AI-NIC (Pollara) clusters.
 
 ## Overview
 
-The **Scaleout Utilities** suite is a production-ready automation toolkit designed for high-performance AI clusters.
+The **Cluster Manager** suite is a production-ready automation toolkit designed for high-performance AI clusters.
 
 - **Motivation**: Managing large-scale AMD GPU and Pollara AI-NIC clusters involves complex, multi-layered configurations. Manual setup is error-prone and difficult to reproduce.
 - **Objective**: To provide a unified, repeatable, and scalable framework that automates the entire cluster lifecycle—from initial "bare-metal" provisioning to deep-dive fabric diagnostics and performance benchmarking.
@@ -122,7 +122,7 @@ Run the setup script to create a Python virtual environment, install dependencie
 
 ```bash
 ./setup.sh
-source .scaleout-utils-venv/bin/activate
+source .cluster-manager-venv/bin/activate
 ```
 
 > **Smart Alias**: Once activated, you can use the **`ap`** command instead of `ansible-playbook`. It automatically pivots to the project root, allowing you to run playbooks from any subdirectory without path errors.
@@ -157,7 +157,7 @@ ansible node_servers -m ping
 Always ensure the virtual environment is active before running scripts manually:
 
 ```bash
-source .scaleout-utils-venv/bin/activate
+source .cluster-manager-venv/bin/activate
 ```
 
 ### Inventory Groups

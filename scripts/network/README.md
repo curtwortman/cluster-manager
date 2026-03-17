@@ -22,7 +22,7 @@ Tools for fabric configuration, discovery, and network-specific monitoring.
 | `switch_config.py`  | Generate switch configurations from specs.    |
 | `switch_compare.py` | Compare running config against golden config. |
 | `rdma-tune.sh`      | Apply kernel tuning for RDMA performance.     |
-| `scaleout_net.fact` | Ansible custom fact for topology detection.   |
+| `cluster_net.fact` | Ansible custom fact for topology detection.   |
 
 ### Monitoring & Status
 

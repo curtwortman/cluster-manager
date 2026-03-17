@@ -3,7 +3,7 @@ title: Dashboard Architecture & Recreation Guide
 description: How the multi-tab dashboard, theming system, and API server work — and how to adapt them for new cluster projects
 date: 2026-03-09
 status: active
-owner: scaleout-team
+owner: cluster-team
 category: architecture
 tags:
   - dashboard
@@ -17,7 +17,7 @@ tags:
 
 # Dashboard Architecture & Recreation Guide
 
-This document explains the design decisions, file layout, theming system, and page structure that power the Scaleout Utilities dashboard. It follows the same patterns established in the IM Benchmark dashboard and can be used as a blueprint for similar multi-page tool dashboards.
+This document explains the design decisions, file layout, theming system, and page structure that power the Cluster Manager dashboard. It follows the same patterns established in the IM Benchmark dashboard and can be used as a blueprint for similar multi-page tool dashboards.
 
 ## Table of Contents
 
@@ -74,7 +74,7 @@ All requests go to a single origin. The API server routes:
 ## File Layout
 
 ```text
-scaleout-utils/
+cluster-manager/
 ├── pages/                          # All HTML pages
 │   ├── index.html                  # Shell: tabs + theme controls
 │   ├── install.html                # Tab 1: install phase orchestrator

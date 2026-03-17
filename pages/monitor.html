@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Monitor — Scaleout Utilities</title>
-  <link rel="stylesheet" href="css/base.css" />
-  <link rel="stylesheet" id="skinStylesheet" href="css/skins/matte-dark.css" />
-  <link rel="preload" href="css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
+  <title>Monitor — Cluster Manager</title>
+  <link rel="stylesheet" href="../css/base.css" />
+  <link rel="stylesheet" id="skinStylesheet" href="../css/skins/matte-dark.css" />
+  <link rel="preload" href="../css/fonts/material-symbols-outlined.woff2" as="font" type="font/woff2" crossorigin>
   <style>
-    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(css/fonts/material-symbols-outlined.woff2) format('woff2'); }
+    @font-face { font-family:'Material Symbols Outlined'; font-style:normal; font-weight:100 700; font-display:block; src:url(../css/fonts/material-symbols-outlined.woff2) format('woff2'); }
     .material-symbols-outlined { font-family:'Material Symbols Outlined'; font-weight:normal; font-style:normal; font-size:20px; line-height:1; display:inline-block; direction:ltr; -webkit-font-smoothing:antialiased; }
     :root {
       --bg: var(--ui-bg, #0b0f14); --panel: var(--skin-panel-bg, var(--ui-panel, #111923));
@@ -46,7 +46,7 @@
     .log-panel:empty::before { content:'Click a monitor card to collect data.'; opacity:0.4; }
   </style>
   <script>
-    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
+    (function(){function a(){var s="matte-dark",t="dark";try{s=localStorage.getItem("su-skin")||s}catch(_){}try{t=localStorage.getItem("su-theme")||t}catch(_){}try{if(window.parent&&window.parent!==window){var p=window.parent.document;s=p.documentElement.getAttribute("data-skin")||s;t=p.documentElement.getAttribute("data-theme")||t}}catch(_){}document.documentElement.setAttribute("data-skin",s);document.documentElement.setAttribute("data-theme",t);if(document.body){document.body.setAttribute("data-skin",s);document.body.setAttribute("data-theme",t)}var l=document.getElementById("skinStylesheet");if(l)l.href="../css/skins/"+s+".css"}a();window.addEventListener("storage",a);window.addEventListener("DOMContentLoaded",function(){a();setInterval(a,1000)})})();
   </script>
 </head>
 <body>
@@ -119,10 +119,18 @@
 
     function ts() { return new Date().toLocaleTimeString(); }
 
+    var API_BASE = "";
+    (function() {
+      var port = window.location.port;
+      if (port && port !== "8686") {
+        API_BASE = window.location.protocol + "//" + window.location.hostname + ":8686";
+      }
+    })();
+
     function api(path, method, body) {
       var opts = { method: method || "GET", headers: {} };
       if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
-      return fetch(path, opts).then(function(r) { return r.json(); });
+      return fetch(API_BASE + path, opts).then(function(r) { return r.json(); });
     }
 
     function appendLog(msg) {

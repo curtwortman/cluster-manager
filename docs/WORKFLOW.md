@@ -3,7 +3,7 @@ title: Workflow & Architecture Guide
 description: End-to-end cluster lifecycle workflow — from bare-metal provisioning through fabric validation, executive presentation, and continuous operations
 date: 2026-03-09
 status: active
-owner: scaleout-team
+owner: cluster-team
 category: architecture
 tags:
   - workflow
@@ -43,7 +43,7 @@ Related documentation:
 
 ## Scope
 
-Scaleout Utilities automates the full lifecycle of AMD ROCm and AI-NIC (Pollara) clusters:
+Cluster Manager automates the full lifecycle of AMD ROCm and AI-NIC (Pollara) clusters:
 
 | Scope | What | Triggered by |
 | :--- | :--- | :--- |

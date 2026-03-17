@@ -1,6 +1,6 @@
 #!/bin/bash
 
-export PROJECT="scaleout-utils"
+export PROJECT="cluster-manager"
 
 # Ensure no environment is active
 [ -n "$VIRTUAL_ENV" ] && deactivate
@@ -11,28 +11,40 @@ echo "Setup: ${PROJECT}"
 echo "========================================"
 
 echo "Installing System Dependencies"
-sudo apt update
-sudo apt install -y sshpass ipmitool python3-venv python3-pip
+if ! timeout 300s sudo apt update; then
+    echo -e "\033[91m✖ apt update timed out or failed\033[0m"
+    return 1 2>/dev/null || exit 1
+fi
+if ! timeout 600s sudo apt install -y sshpass ipmitool python3-venv python3-pip; then
+    echo -e "\033[91m✖ apt install timed out or failed\033[0m"
+    return 1 2>/dev/null || exit 1
+fi
 
 echo "Setup Python Virtual Environment"
 VENV=".${PROJECT}-venv"
 if [ ! -d "$VENV" ]; then
     python3 -m venv $VENV
 fi
-source $VENV/bin/activate
-
-# Add project alias to venv activation
-if ! grep -q "source .project_rc" $VENV/bin/activate; then
-    echo "source \"$WORKDIR/.project_rc\"" >> $VENV/bin/activate
-fi
+source "$VENV/bin/activate"
 
 export WORKSPACE=${WORKSPACE:-"$HOME/workspace"}
 export WORKDIR="$PWD"
 
+# Add project alias to venv activation
+if ! grep -q "source .*\.project_rc" "$VENV/bin/activate"; then
+    echo "source \"$WORKDIR/.project_rc\"" >> "$VENV/bin/activate"
+fi
+
 echo "========================================"
 echo "Installing Python Dependencies"
-pip install --upgrade pip wheel setuptools
-pip install --upgrade -r requirements.txt
+if ! timeout 300s pip install --upgrade pip wheel setuptools; then
+    echo -e "\033[91m✖ bootstrap pip install timed out or failed\033[0m"
+    return 1 2>/dev/null || exit 1
+fi
+if ! timeout 1200s pip install --upgrade -r requirements.txt; then
+    echo -e "\033[91m✖ requirements install timed out or failed\033[0m"
+    return 1 2>/dev/null || exit 1
+fi
 
 pip list
 
@@ -44,29 +56,19 @@ DEFAULT_CONFIG_DIR="${PROJECT_ROOT}/config"
 echo "========================================"
 echo "Setup Environment Variables"
 
-# Check if .env exists, if not create it
-if [ ! -f .env ]; then
-    echo "Creating .env file..."
-    touch .env
-fi
-
-# Function to add variable to .env if not exists
-add_env_var() {
-    local key=$1
-    local value=$2
-    if ! grep -q "^${key}=" .env; then
-        echo "${key}=${value}" >> .env
-        echo "Added ${key} to .env"
-    fi
-}
-
-add_env_var "PROJECT" "${PROJECT}"
-add_env_var "RESULTS_DIR" "${DEFAULT_RESULTS_DIR}"
-add_env_var "CONFIG_DIR" "${DEFAULT_CONFIG_DIR}"
+# Write .env with current values (always overwrite to prevent stale config)
+cat > .env << ENVEOF
+PROJECT=${PROJECT}
+RESULTS_DIR=${DEFAULT_RESULTS_DIR}
+CONFIG_DIR=${DEFAULT_CONFIG_DIR}
+ENVEOF
 
 echo ".env file content:"
 cat .env
-source .env
+source .env || {
+    echo -e "\033[91m✖ Failed to source .env\033[0m"
+    return 1 2>/dev/null || exit 1
+}
 export CONFIG_DIR RESULTS_DIR
 
 echo "========================================"
@@ -107,11 +109,11 @@ DASHBOARD_LOG="/tmp/${PROJECT}-dashboard.log"
 echo "Stopping any existing server on port ${DASHBOARD_PORT}..."
 fuser -k ${DASHBOARD_PORT}/tcp 2>/dev/null || true
 sleep 1
-pkill -f "scaleout_api" 2>/dev/null || true
+pkill -f "cluster_manager_api" 2>/dev/null || true
 sleep 1
 
 echo "Starting HTTP Server (Port ${DASHBOARD_PORT}) in background..."
-nohup ./${VENV}/bin/python3 scripts/scaleout_api.py \
+nohup ./${VENV}/bin/python3 scripts/cluster_manager_api.py \
   --host 0.0.0.0 \
   --port "$DASHBOARD_PORT" \
   --repo-root . \
@@ -122,7 +124,7 @@ echo "Waiting for server to initialize..."
 MAX_RETRIES=10
 COUNT=0
 while [ $COUNT -lt $MAX_RETRIES ]; do
-    if curl -s "http://localhost:${DASHBOARD_PORT}/api/health" > /dev/null 2>&1; then
+    if curl -s --max-time 2 "http://localhost:${DASHBOARD_PORT}/api/health" > /dev/null 2>&1; then
         echo -e "\033[92m✔ Dashboard is UP at http://localhost:${DASHBOARD_PORT}/dashboard\033[0m"
         break
     fi

@@ -1,8 +1,8 @@
-# Scaleout Utils: Debugging Guide & Handbook
+# Cluster Manager: Debugging Guide & Handbook
 
 ## Overview
 
-This master handbook details the unified debugging workflow used to identify and resolve issues across the Scaleout Utils environment. It serves as the central entry point for diagnosing health, configuration, and performance issues across Compute (CPU/GPU) and Network (NIC/Switch) subsystems.
+This master handbook details the unified debugging workflow used to identify and resolve issues across the Cluster Manager environment. It serves as the central entry point for diagnosing health, configuration, and performance issues across Compute (CPU/GPU) and Network (NIC/Switch) subsystems.
 
 The workflow is orchestrated by `debug.sh`, which triggers specific Ansible playbooks to collect data, validate configurations against baselines, and flag potential hardware or software failures.
 

@@ -29,10 +29,10 @@
         mode: "0755"
       become: yes
 
-    - name: Deploy scaleout network fact script
+    - name: Deploy cluster network fact script
       copy:
-        src: "{{ playbook_dir }}/../../scripts/network/scaleout_net.fact"
-        dest: /etc/ansible/facts.d/scaleout_net.fact
+        src: "{{ playbook_dir }}/../../scripts/network/cluster_net.fact"
+        dest: /etc/ansible/facts.d/cluster_net.fact
         mode: '0755'
       become: yes
       register: fact_script

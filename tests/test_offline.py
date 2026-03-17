@@ -174,9 +174,9 @@ class TestServerStaticServing(unittest.TestCase):
     def setUpClass(cls):
         import sys
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
-        from scaleout_api import ScaleoutApiHandler
+        from cluster_manager_api import ClusterManagerApiHandler
 
-        cls.server = HTTPServer(("127.0.0.1", 0), ScaleoutApiHandler)
+        cls.server = HTTPServer(("127.0.0.1", 0), ClusterManagerApiHandler)
         cls.server.repo_root = REPO_ROOT
         cls.server.start_time = time.time()
         cls.port = cls.server.server_address[1]

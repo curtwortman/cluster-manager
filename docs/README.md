@@ -1,6 +1,6 @@
 # Documentation
 
-This directory contains detailed guides, architecture documents, and reference materials for the Scaleout Utilities suite.
+This directory contains detailed guides, architecture documents, and reference materials for the Cluster Manager suite.
 
 ## Guides
 

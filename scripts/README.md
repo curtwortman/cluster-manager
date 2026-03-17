@@ -51,7 +51,7 @@ Tools for fabric discovery, switch management, and network troubleshooting.
 | [`switch_config.py`](network/switch_config.py)               | Generate switch configurations                 |
 | [`switch_summary.py`](network/switch_summary.py)             | Aggregate switch health metrics                |
 | [`rdma-tune.sh`](network/rdma-tune.sh)                       | Apply kernel tuning for RDMA performance       |
-| [`scaleout_net.fact`](network/scaleout_net.fact)             | Ansible custom fact for topology detection     |
+| [`cluster_net.fact`](network/cluster_net.fact)             | Ansible custom fact for topology detection     |
 | [`connection_breakdown.py`](network/connection_breakdown.py) | Analyze heavy connections and errors           |
 | [`count_connections.py`](network/count_connections.py)       | Count active RDMA/TCP connections              |
 
