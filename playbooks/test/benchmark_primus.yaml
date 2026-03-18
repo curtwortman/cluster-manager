@@ -41,7 +41,7 @@
       - { key: "RCCL_HOME_DIR", value: "/opt/rccl" }
       - { key: "NCCL_SOCKET_IFNAME", value: "eno0" }
       - { key: "GLOO_SOCKET_IFNAME", value: "eno0" }
-      - { key: "HF_TOKEN", value: "\"{{ lookup("env", "HF_TOKEN") | default("", true) }}\"" }
+      - { key: "HF_TOKEN", value: "\"{{ lookup('env', 'HF_TOKEN') | default('', true) }}\"" }
       - { key: "CPUS_PER_TASK", value: "$(nproc)" }
       - { key: "FP8", value: "{{ FP8 }}" }
       - { key: "NNODES", value: "{{ NNODES }}" }
