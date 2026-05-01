@@ -1,0 +1,29 @@
+name: Deploy Cluster Manager
+on:
+  push:
+    branches:
+      - main
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Prepare Files
+        run: |
+          mkdir -p dist
+          cp -r pages/* dist/ || true
+          cp -r assets dist/ 2>/dev/null || true
+          cp -r scripts dist/ 2>/dev/null || true
+
+      - name: Deploy to Hostinger via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.HOSTINGER_HOST }}
+          username: ${{ secrets.HOSTINGER_USERNAME }}
+          key: ${{ secrets.HOSTINGER_SSH_KEY }}
+          port: ${{ secrets.HOSTINGER_PORT }}
+          source: "dist/*"
+          target: "domains/curt.wortman.ai/public_html/cluster-manager"
+          strip_components: 1
